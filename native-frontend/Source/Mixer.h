@@ -40,10 +40,14 @@ public:
         name.setColour(juce::Label::textColourId,colors[index]);for(auto* s:{&trim,&hi,&mid,&low,&filter,&fader})s->setColour(juce::Slider::rotarySliderFillColourId,colors[index]);}
     void paint(juce::Graphics& g)override{g.setColour(juce::Colour(0xff191b1e));g.fillRoundedRectangle(getLocalBounds().toFloat().reduced(1),5);}
     void resized()override{auto r=getLocalBounds().reduced(6);name.setBounds(r.removeFromTop(20));
-        const auto pair=[](juce::Rectangle<int> area,juce::Label& label,juce::Slider& slider){label.setBounds(area.removeFromTop(15));slider.setBounds(area);};
-        const int knobRow=getHeight()<260?55:65;auto eq=r.removeFromTop(knobRow);const auto third=eq.getWidth()/3;pair(eq.removeFromLeft(third),hiLabel,hi);pair(eq.removeFromLeft(third),midLabel,mid);pair(eq,lowLabel,low);
+        const int cueHeight=getHeight()<200?20:26;
+        const int preferredKnobRow=getHeight()<260?55:65;
+        constexpr int faderReserve=36,faderVerticalInsets=6;
+        const int knobRow=juce::jlimit(26,preferredKnobRow,(r.getHeight()-cueHeight-faderVerticalInsets-faderReserve)/2);
+        const auto pair=[knobRow](juce::Rectangle<int> area,juce::Label& label,juce::Slider& slider){label.setBounds(area.removeFromTop(knobRow<45?12:15));slider.setBounds(area);};
+        auto eq=r.removeFromTop(knobRow);const auto third=eq.getWidth()/3;pair(eq.removeFromLeft(third),hiLabel,hi);pair(eq.removeFromLeft(third),midLabel,mid);pair(eq,lowLabel,low);
         auto tone=r.removeFromTop(knobRow);pair(tone.removeFromLeft(tone.getWidth()/2),trimLabel,trim);pair(tone,filterLabel,filter);
-        cue.setBounds(r.removeFromTop(26));r.reduce(10,3);meter.setBounds(r.removeFromRight(9));r.removeFromRight(10);fader.setBounds(r);}
+        cue.setBounds(r.removeFromTop(cueHeight));r.reduce(10,3);meter.setBounds(r.removeFromRight(9));r.removeFromRight(10);fader.setBounds(r);}
 };
 inline juce::var mixerParam(juce::String node,juce::String name,double value){return object({{"t","param"},{"node",node},{"name",name},{"op","value"},{"value",value}});}
 }
