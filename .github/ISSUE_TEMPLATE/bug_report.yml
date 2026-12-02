@@ -1,0 +1,30 @@
+name: Bug report
+description: Report a reproducible problem in Syzygy
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: input
+    id: build
+    attributes:
+      label: Syzygy build and operating system
+      placeholder: "Windows r43, Windows 11"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the deck, library source, controller, or room setup if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Share a synthetic fixture or a sanitized diagnostic report. Remove credentials, private paths and personal data.

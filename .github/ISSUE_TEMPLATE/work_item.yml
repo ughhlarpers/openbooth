@@ -1,0 +1,15 @@
+name: Development task
+description: Describe a scoped change that someone can pick up
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal and scope
+      description: Describe the problem, the part of Syzygy this touches, and how to tell when it is done.
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: Verification and dependencies
+      description: List relevant tests, related issues or PRs, and any hardware or access needed.

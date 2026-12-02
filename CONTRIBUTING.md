@@ -1,17 +1,48 @@
 # Contributing to Syzygy
 
-## Branches and review
+## Choose a task
 
-Start each change from `main` on a short-lived topic branch. Use `codex/<topic>` for integration, audio, MIDI and shared-booth work and `deepseek/<topic>` for waveform and library UI performance. Use separate local worktrees. Open a draft pull request early with the affected code, current baseline, evidence, and outstanding checks. Keep unrelated changes in separate pull requests. The release integrator reviews changes before they land on `main`. Use issues for cross-cutting work and record ownership before working in overlapping files.
+Start in [Discussions](https://github.com/ughhlarpers/syzygy/discussions) for questions and ideas. Use [Issues](https://github.com/ughhlarpers/syzygy/issues) for bugs and defined tasks. Check [open pull requests](https://github.com/ughhlarpers/syzygy/pulls) before starting. Comment on an issue with what you plan to change. For a large change, sketch how it should work so maintainers and other contributors can spot overlap early.
 
-Provide exact build and test commands, expected output, the source commit, and whether the test used real devices, loopback, or simulation. For performance changes include baseline and candidate measurements under the same load. Generate test tracks and libraries. Keep profiles, actual recordings, credentials, imported archives, and private test evidence local.
+## Get a working copy
 
-## Windows development
+During private development, contributors with access can use a topic branch in the shared repo. After the public launch, contributors can fork the repository and send a pull request without write access to the original. Choose **Fork** on GitHub, clone your fork, and add the original as `upstream`.
 
-Use Visual Studio 2022 Build Tools with C++ x64, CMake 3.22 or newer, JUCE 8.0.12, Python 3, Node 24 with SQLite support, and the project's verified native-engine runtime obtained from the maintainer. Place external tools and untracked fixtures under a local directory. Configure the GUI and policy targets from `native-frontend/CMakeLists.txt`. For portable development builds use `python native-frontend/tools/build.py --help` and supply the paths to those dependencies. The room service can be tested independently with `node --test services/private/server.test.mjs services/private/public.test.mjs`.
+```sh
+git clone https://github.com/YOUR-LOGIN/syzygy.git
+cd syzygy
+git remote add upstream https://github.com/ughhlarpers/syzygy.git
+git fetch upstream
+git switch -c your-login/short-topic upstream/main
+```
 
-The project verifies the local product identity policy before packaging. Copy the approved policy to `provenance/product-identity-policy.json` from the maintainer's development checkout, or pass its path with `--source-policy` to the build helper. Use a private profile and software-only tests when unattended. Do not open physical devices or deploy the public room service from a test.
+Replace `YOUR-LOGIN` and `your-login/short-topic` with your GitHub login and branch name. If you work directly in the shared repo, branch from `origin/main` and use a separate worktree when you have another task in progress.
 
-## Acceptance
+## Find the code
 
-A successful unit test, offline audio render, or local room test establishes only its own scope. Record which physical MIDI, audio routing, listening, separate-network and macOS checks remain. Avoid changing the pinned engine, protocol or release bundle as part of unrelated UI work.
+| Area | Path |
+| --- | --- |
+| Decks, mixer, waveforms and MIDI | `native-frontend/Source/` |
+| Library and analysis | `native-frontend/Library/` |
+| Shared transport | `native-frontend/Network/` |
+| Room service | `services/private/` |
+
+## Build and test
+
+**Room-service changes** need Node 24. Run this from the repository root. It starts isolated loopback servers and requires no accounts or room-service deployment.
+
+```sh
+node --test services/private/server.test.mjs services/private/public.test.mjs
+```
+
+**Windows desktop changes** need Visual Studio 2022 Build Tools with C++ x64, CMake 3.22 or newer, JUCE 8.0.12, Python 3, and Node 24 with SQLite support. The development build also needs the verified engine runtime and identity policy from a maintainer. Run `python native-frontend/tools/build.py --help` for the exact dependency flags. The buildable engine is part of the work toward the public source release.
+
+Test with an isolated profile and synthetic audio. Report whether you used loopback, simulation, or physical devices. For performance changes, compare the baseline and candidate under the same load. Keep credentials, user profiles, real recordings, and private test evidence off GitHub.
+
+## Send a change
+
+1. Push your topic branch. On GitHub, open a draft PR against `ughhlarpers/syzygy:main`.
+2. Link the issue and explain the user-facing change. Include the test commands, outcomes, and any checks that still need hardware, another network, or macOS.
+3. Request review when the patch is ready. Maintainers review and merge changes into `main`. Keep the PR up to date instead of opening a second one for the same task.
+
+If you hand the work to someone else, leave a PR comment with the branch, latest commit, working tests, and next step. For AI-assisted work, point your coding agent to [AGENTS.md](AGENTS.md), the issue and the active PR. Review the patch and its evidence before submitting.

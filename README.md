@@ -18,6 +18,8 @@ Windows development builds have automated playback, recording, library, MIDI, an
 
 Syzygy's goal is a fully open-source application that anyone can build and contribute to. The current development build still uses a separately supplied native audio runtime. The source release will need a buildable engine, documented dependencies and a project license.
 
-## Contributing
+## Join development
 
-Start with [the development workflow](CONTRIBUTING.md) for branch ownership, Windows build requirements, and test expectations. The desktop frontend lives in `native-frontend/`. The room service lives in `services/private/`.
+- **Ask a question or suggest a feature.** Start in [Discussions](https://github.com/ughhlarpers/syzygy/discussions).
+- **Report a bug or find work.** Check [Issues](https://github.com/ughhlarpers/syzygy/issues) and [open pull requests](https://github.com/ughhlarpers/syzygy/pulls).
+- **Contribute a change.** Follow the [human contribution guide](CONTRIBUTING.md). Coding agents should start with [AGENTS.md](AGENTS.md).

@@ -1,9 +1,15 @@
-## What changed
+## Summary
 
-## How it was verified
+Describe the change and link the issue or discussion.
 
-List the commands, base and candidate commits, and the relevant results. For performance changes include measurements under the same workload.
+## Verification
+
+List the base and candidate commits, commands run, and results. For performance changes compare equivalent workloads.
 
 ## Remaining checks
 
-Distinguish software-only evidence from hardware, listening, separate-network, and macOS acceptance.
+Identify unverified hardware, listening, separate-network or macOS behavior when relevant.
+
+## Handoff
+
+If this is a draft, record the next action and any known blocker.
