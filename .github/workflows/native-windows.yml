@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'native-frontend/**'
+      - 'services/private/**'
       - '.github/workflows/native-windows.yml'
   workflow_dispatch:
 
@@ -64,4 +65,37 @@ jobs:
         with:
           name: native-layout-windows
           path: ci-evidence/layout
+          retention-days: 7
+      - name: Verify native playback, private CUE and recording recovery
+        run: |
+          New-Item -ItemType Directory -Path ci-evidence/playback | Out-Null
+          $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path (Resolve-Path ci-evidence/playback).Path 'profile'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $out = Join-Path (Resolve-Path ci-evidence/playback).Path 'result.json'
+          $proc = Start-Process -FilePath $exe -ArgumentList @('--source-playback-test', ('"' + $out + '"')) -WindowStyle Hidden -PassThru
+          if (-not $proc.WaitForExit(60000)) {
+            $proc.Kill()
+            throw 'Native source playback check exceeded 60 seconds'
+          }
+          if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
+          $result = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
+          if ($result.status -ne 'PASS' -or $result.audioDeviceOpened -isnot [bool] -or $result.audioDeviceOpened -or
+              $true -cne $result.privateCueSeparated -or $true -cne $result.recordedProgrammeOnly -or
+              $true -cne $result.recoveredRecording) {
+            throw 'Playback, CUE or recording recovery was not verified without a physical audio device'
+          }
+      - name: Verify two native booths over direct loopback
+        run: |
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          python native-frontend/tools/shared-track-playback-acceptance.py --exe "$exe" --out ci-evidence/shared-direct --source-software --direct
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: native-playback-windows
+          path: |
+            ci-evidence/playback/result.json
+            ci-evidence/shared-direct/result.json
+            ci-evidence/shared-direct/a.json
+            ci-evidence/shared-direct/b.json
           retention-days: 7
