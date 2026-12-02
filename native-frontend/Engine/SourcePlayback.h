@@ -149,10 +149,16 @@ public:
                 [this, frame](const auto& decks, auto& plans) noexcept { resolve(frame, decks, plans); },ProgrammeRenderStage::quantum,frame);
         });
     }
+    struct Placement {
+        std::uint64_t requested=0,applied=0;
+        double target=0,landed=0,preStartSeconds=0;
+        bool immediate=false;
+    };
     struct Position {
         double seconds = 0, raw = 0, trim = 1;
         std::uint64_t identity = 0;
         bool playing = false, classic = false, jogging = false;
+        Placement placement;
     };
     // Read by the consumer after process() returns. The value corresponds to
     // the end of the generated quantum, which can be ahead of delivery.
@@ -189,6 +195,7 @@ private:
         LoopSampleWindow loop;
         std::uint64_t epoch = 0, frame = 0;
         ResolvedDeckMotion gesture;
+        Placement placement;
         double trim = 1;
         bool masterTempo = false, stretching = false, gestureBound = false, cdj = false, restartCue = false;
     };
@@ -308,6 +315,8 @@ private:
                     state.transport.position=state.loop.enabled?position:std::clamp(position,0.,command.duration);
                 }
             }
+            state.placement={command.deadline.frame,frame,command.motion.position,state.transport.position,
+                             command.deadline.preStartSeconds,command.deadline.immediate};
             state.frame = frame;
             state.gestureBound = false;
             state.restartCue = true;
@@ -409,6 +418,7 @@ private:
             const auto& command = state.transport;
             latest.identity = info.identity;
             if(state.epoch != info.epoch) continue;
+            latest.placement=state.placement;
             latest.raw = command.position;
             latest.seconds = std::clamp(state.loop.wrap(latest.raw),0.,static_cast<double>(info.frames)/info.rate);
             latest.trim = state.trim;

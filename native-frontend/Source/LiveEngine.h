@@ -469,7 +469,10 @@ private:
                         NativeServoSample sample;
                         sample.deck=static_cast<int>(i);sample.trackId=static_cast<int>(p.identity);
                         sample.sequence=++state.servoSamples;sample.position=p.seconds;sample.rawPosition=p.raw;
-                        sample.contextSeconds=static_cast<double>(report.clock.frame+(report.stamp-report.clock.hostNs)*state.rate/1e9)/state.rate;
+                        sample.contextSeconds=static_cast<double>(report.renderedFrame)/state.rate;
+                        const auto& placement=p.placement;
+                        sample.sourcePlacement={placement.requested,placement.applied,report.renderedFrame,placement.target,
+                                                placement.landed,placement.preStartSeconds,placement.immediate};
                         sample.trim=p.trim;sample.renderHostNs=static_cast<double>(report.stamp);
                         sample.receivedMonoNs=monoNs();sample.jogging=p.jogging;sample.correlated=true;
                         state.servoLatest[i]=sample;

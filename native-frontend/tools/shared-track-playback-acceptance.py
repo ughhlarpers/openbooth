@@ -91,6 +91,9 @@ try:
   r=report(name);assert not source_software or (r['sourceSoftware'] and not r['audioDeviceOpened'] and not r['engineSimulation']);assert r['status']=='CAPTURED' and not r['errors'] and r['mainsPeak']==0 and r['nativeServoDropped']==0 and sum(s['snaps'] for s in r['servo'])==0,r
   issued=[row for row in r['nativeProtocol'] if row['direction']=='sent']
   assert issued and all(row['frameAnchor']>0 and row['frameAnchorHostNs']>0 for row in issued),issued
+  if source_software:
+   launches=[row['message'] for row in issued if row['message'].get('t')=='transport' and row['message'].get('playing') and 'at_ns' in row['message']]
+   assert launches and all(command.get('immediate') is False for command in launches), 'Shared source launches must preserve late placement compensation'
   evidence[name+'-nativePlacementReadiness']=issued
   if name=='b':
    cold=next(row for row in issued if row['epoch']==2 and row['message'].get('t')=='transport' and row['message']['deck']==0 and row['message']['playing']);assert cold['frameAnchor']>0 and cold['message']['ramp'];evidence['coldRestartPlacement']=cold

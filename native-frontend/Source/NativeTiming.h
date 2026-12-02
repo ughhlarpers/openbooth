@@ -20,6 +20,11 @@ struct NativeServoSample {
     double position=0,rawPosition=0,contextSeconds=0,trim=std::numeric_limits<double>::quiet_NaN(),renderHostNs=0;
     juce::int64 receivedMonoNs=0;
     bool jogging=false,correlated=false;
+    struct SourcePlacement {
+        uint64_t requested=0,applied=0,rendered=0;
+        double target=0,landed=0,preStartSeconds=0;
+        bool immediate=false;
+    } sourcePlacement;
 };
 inline std::optional<NativeServoSample> nativeServoSample(const juce::var& event,const NativeFrameAnchor& anchor,int trackId,uint64_t sequence,juce::int64 received){
     if(event["t"].toString()!="deck"||event["r"].toString()!="pos")return {};

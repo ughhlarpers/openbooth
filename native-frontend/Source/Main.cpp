@@ -639,7 +639,7 @@ public:
     void publishSharedLoop(size_t,const String&);bool triggerSharedHot(size_t,size_t);
     std::array<bool,4> localPreparing{};
     std::array<double,4> localLoadAt{};
-    struct ServoRuntime{syzygy::ServoState policy;int trackId=0;double notBeforeHostNs=0;uint64_t samples=0,trims=0,snaps=0,deferred=0,ignoredReadiness=0,ignoredJog=0,ignoredLoop=0,ignoredOld=0,ignoredClock=0;double maxDriftMs=0,lastSampleAgeMs=0,reportedTrim=std::numeric_limits<double>::quiet_NaN();};
+    struct ServoRuntime{syzygy::ServoState policy;int trackId=0;double notBeforeHostNs=0;uint64_t samples=0,trims=0,snaps=0,deferred=0,ignoredReadiness=0,ignoredJog=0,ignoredLoop=0,ignoredOld=0,ignoredClock=0;double maxDriftMs=0,lastSampleAgeMs=0,reportedTrim=std::numeric_limits<double>::quiet_NaN();Array<var> sourceSnaps;};
     std::array<ServoRuntime,4> sharedServo;
     bool servoWasShared=false;
     void resetSharedServo(size_t);void tickSharedServo();var sharedServoDiagnostics()const;
@@ -1404,7 +1404,10 @@ public:
             for(std::size_t i=0;i<2;++i){
                 auto track=std::make_shared<Track>();
                 track->pcm=booth->tempRoot.getChildFile(i?"source-test-b.f32":"source-test-a.f32");
-                track->sampleRate=48000;track->duration=5;track->frames=240000;track->channels=2;
+                // Keep the source signal present through the 12-second acceptance window.
+                constexpr int fixtureSeconds=20;
+                track->sampleRate=48000;track->duration=fixtureSeconds;
+                track->frames=48000*fixtureSeconds;track->channels=2;
                 track->grid={120,0,{},false};track->bpm=120;
                 const std::array<float,2> signal=i?std::array<float,2>{.25f,.375f}:std::array<float,2>{.125f,-.0625f};
                 {
