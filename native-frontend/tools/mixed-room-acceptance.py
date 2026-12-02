@@ -51,9 +51,9 @@ def wait(check, label, seconds, process=None):
     raise TimeoutError(label)
 
 
-def fixture(path):
+def fixture(path, seconds=16):
     samples = array.array("h")
-    for i in range(24000 * 16):
+    for i in range(24000 * seconds):
         t = i / 24000
         kick = 0.6 * math.exp(-(t % 0.5) * 35) * math.sin(2 * math.pi * 100 * t)
         samples.extend(int(24000 * (kick + 0.06 * math.sin(2 * math.pi * hz * t)))
@@ -98,15 +98,17 @@ def app_probe(args):
     host = args.role == "host"
     direct = args.path == "direct"
     source = out / "synthetic-track.wav"
-    track = fixture(source) if host else read(args.rendezvous)["track"]
+    rendezvous = {} if host else read(args.rendezvous)
+    track = fixture(source, 24 if args.recover else 16) if host else rendezvous["track"]
+    guest_peer = secrets.token_hex(4) if host else rendezvous["guestPeer"]
     config = {
         "service": args.service, "mode": "host" if host else "join",
-        "peer": secrets.token_hex(4), "name": f"Syzygy CI {args.role}",
+        "peer": secrets.token_hex(4) if host else guest_peer, "name": f"Syzygy CI {args.role}",
         "durationMs": 60000, "sharedTracks": True, "sourceSoftware": True,
         "sourcePublicRoom": args.service == PUBLIC_SERVICE, "sourceDirect": direct,
     }
     if not host:
-        config["code"] = read(args.rendezvous)["room"]
+        config["code"] = rendezvous["room"]
     write(out / "config.json", config)
     state_path = out / "capture.json"
     commands = []
@@ -125,6 +127,59 @@ def app_probe(args):
             return state if predicate(state) else None
         return wait(check, label, seconds, process)
 
+    def playback_samples(label):
+        samples = []
+        for _ in range(24):
+            row = observe(label, lambda s: s["decks"][0]["position"] > 0.25)
+            position, session = row["decks"][0], row["session"]
+            assert session["transportPath"] == args.path and position["nativePlaying"]
+            assert row["privateCue"][0] is (not host)
+            raw_session = session["sessionNow"] + (position["rawHostNs"] - row["nativeNowNs"]) / 1e6
+            samples.append({
+                "sessionMs": raw_session, "nativePosition": position["rawPosition"],
+                "rate": position["rate"], "rttMs": session["rttMs"], "jitterMs": session["jitterMs"],
+            })
+            time.sleep(0.1)
+        return samples
+
+    def has_fader(state, value, peer):
+        return any(control["path"] == "ch3.fader" and control["peer"] == peer and
+                   math.isclose(control["value"], value, abs_tol=0.0001)
+                   for control in state["session"]["controls"])
+
+    def recover_room(host_peer):
+        # Use real shared controls on the empty fourth deck to order the two
+        # probes without introducing a separate synchronization channel.
+        if host:
+            issue(t="ui-control", path="ch3.fader", value=0.37)
+            observe("guest fader after reconnect", lambda s: has_fader(s, 0.62, guest_peer))
+            issue(t="handoff", peer=guest_peer)
+            reconnect_ms = None
+        else:
+            observe("host ready for guest reconnect", lambda s: has_fader(s, 0.37, host_peer))
+            started = time.monotonic()
+            issue(t="reconnect")
+            observe("guest reconnect started", lambda s: s["session"]["phase"] == "reconnecting")
+            observe("guest restored peer and carrier", lambda s: s["session"]["phase"] == "joined" and
+                    s["session"]["compatiblePeers"] == 1 and s["session"]["clockSynced"] and
+                    s["session"]["transportPath"] == args.path and s["decks"][0]["nativePlaying"])
+            reconnect_ms = (time.monotonic() - started) * 1000
+            issue(t="ui-control", path="ch3.fader", value=0.62)
+
+        recovered = observe("guest authority with playback", lambda s: s["session"]["authority"] == guest_peer and
+                            s["session"]["clockSynced"] and s["decks"][0]["nativePlaying"])
+        assert recovered["decks"][0]["identity"] == track["identity"]
+        assert recovered["privateCue"][0] is (not host)
+        if host:
+            # Signal only once the new follower has synchronized its clock.
+            issue(t="ui-control", path="ch3.fader", value=0.83)
+            observe("new authority received shared fader", lambda s: has_fader(s, 0.91, guest_peer))
+        else:
+            observe("former authority synchronized", lambda s: has_fader(s, 0.83, host_peer))
+            issue(t="ui-control", path="ch3.fader", value=0.91)
+        return {"reconnectMs": reconnect_ms, "guestIsAuthority": True, "sharedFader": 0.91,
+                "samples": playback_samples("playback after authority handoff")}
+
     try:
         process = subprocess.Popen(
             [str(args.exe), "--shared-mixer-probe", str(out / "config.json"), str(state_path)],
@@ -134,7 +189,8 @@ def app_probe(args):
         )
         joined = observe("join", lambda s: s.get("recording") and s["session"]["phase"] == "joined")
         if host:
-            write(args.rendezvous, {"room": joined["session"]["room"], "track": track})
+            write(args.rendezvous, {"room": joined["session"]["room"], "track": track, "guestPeer": guest_peer})
+        host_peer = joined["session"]["authority"]
         observe("peer clock", lambda s: s["session"]["clockSynced"] and
                 s["session"]["compatiblePeers"] == 1, 30)
         observe("required carrier", lambda s: s["session"]["transportPath"] == args.path, 15)
@@ -153,17 +209,7 @@ def app_probe(args):
             issue(t="play", deck=0)
         observe("guest PLAY", lambda s: s["decks"][0]["nativePlaying"] and
                 s["privateCue"][0] is (not host))
-        samples = []
-        for _ in range(24):
-            row = observe("steady playback", lambda s: s["decks"][0]["position"] > 0.25)
-            position, session = row["decks"][0], row["session"]
-            assert session["transportPath"] == args.path and position["nativePlaying"]
-            raw_session = session["sessionNow"] + (position["rawHostNs"] - row["nativeNowNs"]) / 1e6
-            samples.append({
-                "sessionMs": raw_session, "nativePosition": position["rawPosition"],
-                "rate": position["rate"], "rttMs": session["rttMs"], "jitterMs": session["jitterMs"],
-            })
-            time.sleep(0.1)
+        samples = playback_samples("steady playback")
         issue(t="transport-evidence")
         route = observe("bulk carrier counters", lambda s: isinstance(s.get("transportEvidence"), dict))
         transport = route["transportEvidence"]
@@ -182,6 +228,7 @@ def app_probe(args):
                 carrier_issues.append("expected one direct peer")
             elif "relay" in (links[0].get("localType"), links[0].get("remoteType")):
                 carrier_issues.append("selected relay candidate")
+        recovery = recover_room(host_peer) if args.recover else None
         stage = "final programme"
         assert process.wait(timeout=65) == 0
         final = read(state_path)
@@ -198,6 +245,7 @@ def app_probe(args):
             "servoSnaps": sum(servo["snaps"] for servo in final["servo"]),
             "programme": wav_evidence(out / "capture.wav", final["recordingReport"]),
             "samples": samples,
+            "recovery": recovery,
         }
         write(out / "result.json", result)
     except Exception as error:
@@ -215,20 +263,34 @@ def app_probe(args):
             process.wait(timeout=5)
 
 
-def compare(host_path, guest_path, out):
-    host, guest = read(host_path), read(guest_path)
-    for key in ("track", "analysisHash", "gridBpm", "gridOrigin", "path"):
-        assert host[key] == guest[key], key
+def alignment_differences(host_samples, guest_samples):
     differences = []
-    for h in host["samples"]:
-        g = min(guest["samples"], key=lambda row: abs(row["sessionMs"] - h["sessionMs"]))
+    for h in host_samples:
+        g = min(guest_samples, key=lambda row: abs(row["sessionMs"] - h["sessionMs"]))
         separation = h["sessionMs"] - g["sessionMs"]
         if abs(separation) <= 150:
             guest_at_host = g["nativePosition"] + separation * g["rate"] / 1000
             differences.append(abs(h["nativePosition"] - guest_at_host) * 1000)
     assert len(differences) >= 5, "Insufficient overlapping native playhead samples"
+    return differences
+
+
+def compare(host_path, guest_path, out, expect_recovery=False):
+    host, guest = read(host_path), read(guest_path)
+    for key in ("track", "analysisHash", "gridBpm", "gridOrigin", "path"):
+        assert host[key] == guest[key], key
+    differences = alignment_differences(host["samples"], guest["samples"])
+    recovery = None
+    if expect_recovery:
+        assert host.get("recovery") and guest.get("recovery"), "Both clients must exercise recovery"
+    if host.get("recovery") or guest.get("recovery"):
+        h, g = host["recovery"], guest["recovery"]
+        assert h["guestIsAuthority"] and g["guestIsAuthority"] and h["sharedFader"] == g["sharedFader"]
+        recovered = alignment_differences(h["samples"], g["samples"])
+        recovery = {"reconnectMs": g["reconnectMs"], "matchedSamples": len(recovered),
+                    "maxNativeDifferenceMs": max(recovered), "differencesMs": recovered}
     carrier_issues = {role: report.get("carrierIssues", []) for role, report in (("host", host), ("guest", guest))}
-    alignment_passed = max(differences) <= 50
+    alignment_passed = max(differences) <= 50 and (recovery is None or recovery["maxNativeDifferenceMs"] <= 50)
     carrier_passed = not any(carrier_issues.values())
     result = {
         "status": "PASS" if alignment_passed and carrier_passed else "FAIL",
@@ -236,6 +298,7 @@ def compare(host_path, guest_path, out):
         "carrierIssues": carrier_issues,
         "matchedSamples": len(differences), "maxNativeDifferenceMs": max(differences),
         "differencesMs": differences,
+        "recovery": recovery,
     }
     write(out, result)
     assert result["status"] == "PASS", result
@@ -250,12 +313,14 @@ def main():
             mode.add_argument(f"--{arg}", type=lambda value: Path(value).resolve(), required=True)
         mode.add_argument("--service", dest="service", default=PUBLIC_SERVICE)
         mode.add_argument("--path", choices=("direct", "relay"), default="relay")
+        mode.add_argument("--recover", action="store_true", help="Reconnect the guest and hand off authority during playback")
     summary = modes.add_parser("compare")
     for arg in ("host", "guest", "out"):
         summary.add_argument(f"--{arg}", type=Path, required=True)
+    summary.add_argument("--expect-recovery", action="store_true")
     args = parser.parse_args()
     if args.role == "compare":
-        compare(args.host, args.guest, args.out)
+        compare(args.host, args.guest, args.out, args.expect_recovery)
     else:
         app_probe(args)
 
