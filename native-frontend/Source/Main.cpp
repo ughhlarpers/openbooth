@@ -2332,6 +2332,10 @@ public:
                     }
                     for(auto* component:std::initializer_list<Component*>{&d.title,&d.metadata,&d.hot[0],&d.hot[7],&d.play,&d.loopSize,&d.edit,&d.overview,&d.minus,&d.plus,&d.vinyl,&d.loopIn,&d.loopOut,&d.jumpBack,&d.jumpForward,&d.jumpSize})valid&=d.getLocalBounds().contains(component->getBounds());}
                 valid&=booth->getLocalBounds().contains(booth->library.getBounds())&&booth->getLocalBounds().contains(booth->outputDevice.getBounds());
+                if(booth->library.isVisible()){
+                    const auto& table=booth->library.table;
+                    valid&=table.getHeight()-table.getHeaderHeight()>=table.getRowHeight();
+                }
                 if(effects){valid&=booth->fx.getLocalBounds().contains(booth->fx.color.getBounds());for(auto& b:booth->fx.color.select)valid&=booth->fx.color.getLocalBounds().contains(b.getBounds());valid&=booth->fx.color.getLocalBounds().contains(booth->fx.color.parameter.getBounds());for(auto& b:booth->fx.color.select)for(auto* knob:{&booth->fx.time,&booth->fx.depth})valid&=!booth->fx.getLocalArea(&booth->fx.color,b.getBounds()).intersects(knob->getBounds());}if(effects)for(auto* c:std::initializer_list<Component*>{&booth->fx.effect,&booth->fx.on,&booth->fx.depth,&booth->fx.time,&booth->fx.beats,&booth->fx.assign[4],&booth->fx.frequency[2]})valid&=booth->fx.getLocalBounds().contains(c->getBounds());
                 if(size.x==1024&&!single&&effects){
                     const auto snapshot=grid?out.withFileExtension("png"):out.getSiblingFile(out.getFileNameWithoutExtension()+"-library-fx.png");
