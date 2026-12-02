@@ -171,8 +171,10 @@ jobs:
         with:
           pattern: '*-evidence'
       - run: |
-          python3 native-frontend/tools/mixed-room-acceptance.py compare --host host-evidence/result.json --guest guest-evidence/result.json --out alignment.json
+          status=0
+          python3 native-frontend/tools/mixed-room-acceptance.py compare --host host-evidence/result.json --guest guest-evidence/result.json --out alignment.json || status=$?
           cat alignment.json
+          exit "$status"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

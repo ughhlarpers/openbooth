@@ -167,19 +167,21 @@ def app_probe(args):
         issue(t="transport-evidence")
         route = observe("bulk carrier counters", lambda s: isinstance(s.get("transportEvidence"), dict))
         transport = route["transportEvidence"]
-        assert transport["path"] == args.path
         actual = transport["bulk"]
+        carrier_issues = []
+        if transport["path"] != args.path:
+            carrier_issues.append("unexpected transport path after playback")
+        required_key, other_key = ("directBytes", "relayBytes") if direct else ("relayBytes", "directBytes")
+        if actual[other_key] != 0:
+            carrier_issues.append("bulk bytes used the other carrier")
+        if host and actual[required_key] < track["bytes"]:
+            carrier_issues.append("required carrier did not account for the full audio payload")
         if direct:
-            assert actual["relayBytes"] == 0, actual
-            assert len(transport["links"]) == 1 and transport["links"][0]["path"] == "direct"
-            assert transport["links"][0].get("localType") != "relay"
-            assert transport["links"][0].get("remoteType") != "relay"
-            if host:
-                assert actual["directBytes"] >= track["bytes"], actual
-        else:
-            assert actual["directBytes"] == 0, actual
-            if host:
-                assert actual["relayBytes"] >= track["bytes"], actual
+            links = transport["links"]
+            if len(links) != 1 or links[0]["path"] != "direct":
+                carrier_issues.append("expected one direct peer")
+            elif "relay" in (links[0].get("localType"), links[0].get("remoteType")):
+                carrier_issues.append("selected relay candidate")
         stage = "final programme"
         assert process.wait(timeout=65) == 0
         final = read(state_path)
@@ -189,7 +191,8 @@ def app_probe(args):
         result = {
             "status": "PASS", "role": args.role, "os": platform.system(),
             "architecture": platform.machine(), "exeSha256": hashlib.sha256(args.exe.read_bytes()).hexdigest(),
-            "path": args.path, "transport": transport, "track": track, "loadToReadyMs": load_to_ready_ms,
+            "path": args.path, "transport": transport, "carrierIssues": carrier_issues,
+            "track": track, "loadToReadyMs": load_to_ready_ms,
             "analysisHash": deck["analysisHash"], "gridBpm": deck["gridBpm"],
             "gridOrigin": deck["gridOrigin"], "privateCue": not host,
             "servoSnaps": sum(servo["snaps"] for servo in final["servo"]),
@@ -224,8 +227,13 @@ def compare(host_path, guest_path, out):
             guest_at_host = g["nativePosition"] + separation * g["rate"] / 1000
             differences.append(abs(h["nativePosition"] - guest_at_host) * 1000)
     assert len(differences) >= 5, "Insufficient overlapping native playhead samples"
+    carrier_issues = {role: report.get("carrierIssues", []) for role, report in (("host", host), ("guest", guest))}
+    alignment_passed = max(differences) <= 50
+    carrier_passed = not any(carrier_issues.values())
     result = {
-        "status": "PASS" if max(differences) <= 50 else "FAIL",
+        "status": "PASS" if alignment_passed and carrier_passed else "FAIL",
+        "alignmentPassed": alignment_passed, "carrierPassed": carrier_passed,
+        "carrierIssues": carrier_issues,
         "matchedSamples": len(differences), "maxNativeDifferenceMs": max(differences),
         "differencesMs": differences,
     }

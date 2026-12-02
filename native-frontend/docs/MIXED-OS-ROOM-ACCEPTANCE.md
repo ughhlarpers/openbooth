@@ -4,7 +4,7 @@ The private-repository workflow builds and archives the source-only Windows and 
 
 The workflow supports a required carrier of direct or relay. On a pull request it requires direct transfer with the normal client STUN configuration. Both hosts must report the same audio identity, analysis hash and grid, separate private CUE state, and non-silent stereo recordings with exact frame accounting. The sender must report at least the size of the fixture on the required carrier. Both clients must report zero bulk bytes on the other carrier. This counts outbound application bulk traffic, including lane framing and retransmission, separately from connection signaling. The direct route also reports selected candidate types when available without recording addresses.
 
-The comparison uses overlapping native playhead samples mapped into session time. The initial smoketest limit is 50 ms. This is a playhead estimate and makes no claim about DAC timing or audible alignment.
+The comparison uses overlapping native playhead samples mapped into session time. The initial smoketest limit is 50 ms. This is a playhead estimate and makes no claim about DAC timing or audible alignment. A carrier mismatch fails that qualification and keeps both clients running long enough to validate their recordings and report the byte totals.
 
 The private rendezvous artifact expires after one day. Persistent result artifacts contain measurements, executable hashes and synthetic fixture identity. No profile, recording or room code is included in those result artifacts.
 
