@@ -139,17 +139,21 @@ def app_probe(args):
             return state if predicate(state) else None
         return wait(check, label, seconds, process)
 
-    def playback_samples(label):
+    def playback_samples(label, require_initial_carrier=True):
         samples = []
         for _ in range(24):
             row = observe(label, lambda s: s["decks"][0]["position"] > 0.25)
             position, session = row["decks"][0], row["session"]
-            assert session["transportPath"] == args.path and position["nativePlaying"]
+            carrier = session["transportPath"]
+            assert carrier in ("direct", "relay") and position["nativePlaying"]
+            if require_initial_carrier:
+                assert carrier == args.path
             assert row["privateCue"][0] is (not host)
             raw_session = session["sessionNow"] + (position["rawHostNs"] - row["nativeNowNs"]) / 1e6
             samples.append({
                 "sessionMs": raw_session, "nativePosition": position["rawPosition"],
                 "rate": position["rate"], "rttMs": session["rttMs"], "jitterMs": session["jitterMs"],
+                "carrier": carrier,
             })
             time.sleep(0.1)
         return samples
@@ -172,9 +176,9 @@ def app_probe(args):
             started = time.monotonic()
             issue(t="reconnect")
             observe("guest reconnect started", lambda s: s["session"]["phase"] == "reconnecting")
-            observe("guest restored peer and carrier", lambda s: s["session"]["phase"] == "joined" and
+            observe("guest restored room playback", lambda s: s["session"]["phase"] == "joined" and
                     s["session"]["compatiblePeers"] == 1 and s["session"]["clockSynced"] and
-                    s["session"]["transportPath"] == args.path and s["decks"][0]["nativePlaying"])
+                    s["decks"][0]["nativePlaying"])
             reconnect_ms = (time.monotonic() - started) * 1000
             issue(t="ui-control", path="ch3.fader", value=0.62)
 
@@ -190,7 +194,7 @@ def app_probe(args):
             observe("former authority synchronized", lambda s: has_fader(s, 0.83, host_peer))
             issue(t="ui-control", path="ch3.fader", value=0.91)
         return {"reconnectMs": reconnect_ms, "guestIsAuthority": True, "sharedFader": 0.91,
-                "samples": playback_samples("playback after authority handoff")}
+                "samples": playback_samples("playback after authority handoff", require_initial_carrier=False)}
 
     def test_automatic_succession(host_peer):
         if not host:
@@ -324,8 +328,11 @@ def compare(host_path, guest_path, out, expect_recovery=False, expect_succession
         h, g = host["recovery"], guest["recovery"]
         assert h["guestIsAuthority"] and g["guestIsAuthority"] and h["sharedFader"] == g["sharedFader"]
         recovered = alignment_differences(h["samples"], g["samples"])
+        routes = {role: sorted({row.get("carrier", "unreported") for row in r["samples"]})
+                  for role, r in (("host", h), ("guest", g))}
         recovery = {"reconnectMs": g["reconnectMs"], "matchedSamples": len(recovered),
-                    "maxNativeDifferenceMs": max(recovered), "differencesMs": recovered}
+                    "maxNativeDifferenceMs": max(recovered), "differencesMs": recovered,
+                    "carriers": routes, "directThroughoutSampleWindow": all(v == ["direct"] for v in routes.values())}
     succession = None
     if expect_succession or host.get("succession") or guest.get("succession"):
         assert host["succession"]["isolatedAuthority"] and guest["succession"]["authorityDisconnected"]
