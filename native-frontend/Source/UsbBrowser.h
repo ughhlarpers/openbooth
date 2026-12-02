@@ -63,10 +63,26 @@ public:
     }
     size_t searchIndexEntries()const{return searchIndex.size();}
     size_t trackIndexEntries()const{return trackIndexById.size();}
-    void setCatalog(juce::var data,bool preserve=false){juce::String selectedPlaylist,selectedTrack;const int oldList=playlists.getSelectedId()-2;const int oldRow=table.getSelectedRow();if(preserve){if(auto* lists=catalog["playlists"].getArray())if(oldList>=0&&oldList<lists->size())selectedPlaylist=(*lists)[oldList]["contentId"].toString();if(auto* tracks=catalog["tracks"].getArray())if(oldRow>=0&&oldRow<getNumRows())selectedTrack=(*tracks)[visible[static_cast<size_t>(oldRow)]]["contentId"].toString();}
+    // Worker-side preparation. The catalogue var is immutable after the reader
+    // returns it, so the background catalogue job can build the same index the
+    // UI would otherwise build on the first keystroke.
+    static void buildIndex(const juce::var& data,std::vector<juce::String>& search,
+                           std::unordered_map<int,int>& ids){
+        search.clear();ids.clear();auto* tracks=data["tracks"].getArray();if(!tracks)return;
+        search.reserve(static_cast<size_t>(tracks->size()));
+        ids.reserve(static_cast<size_t>(tracks->size()));
+        for(int i=0;i<tracks->size();++i){const auto& track=(*tracks)[i];
+            search.push_back((track["title"].toString()+" "+track["artist"].toString()).toLowerCase());
+            ids[static_cast<int>(track["id"])]=i;}
+    }
+    void setCatalog(juce::var data,bool preserve=false,std::vector<juce::String>* preparedSearch=nullptr,
+                    std::unordered_map<int,int>* preparedIds=nullptr){juce::String selectedPlaylist,selectedTrack;const int oldList=playlists.getSelectedId()-2;const int oldRow=table.getSelectedRow();if(preserve){if(auto* lists=catalog["playlists"].getArray())if(oldList>=0&&oldList<lists->size())selectedPlaylist=(*lists)[oldList]["contentId"].toString();if(auto* tracks=catalog["tracks"].getArray())if(oldRow>=0&&oldRow<getNumRows())selectedTrack=(*tracks)[visible[static_cast<size_t>(oldRow)]]["contentId"].toString();}
         const bool sameCatalog=data.isObject()&&data.getDynamicObject()==catalog.getDynamicObject();
         catalog=std::move(data);
-        if(!sameCatalog){
+        if(preparedSearch&&preparedIds){
+            searchIndex=std::move(*preparedSearch);trackIndexById=std::move(*preparedIds);
+            searchIndexValid=true;trackIndexValid=true;
+        }else if(!sameCatalog){
             // A different catalogue must not keep the previous search strings
             // or id map alive, even when no filter is active to rebuild them.
             std::vector<juce::String>().swap(searchIndex);
