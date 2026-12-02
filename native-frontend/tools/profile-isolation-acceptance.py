@@ -1,11 +1,77 @@
-"""Verify automatic CLI profile isolation before exercising MIDI Learn."""
-import argparse,hashlib,json,os,pathlib,subprocess
-p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False)
-env=dict(os.environ);env.pop('SYZYGY_NATIVE_PREVIEW_HOME',None);default=pathlib.Path(os.environ['APPDATA'])/'SyzygyNativePreview/midi-v1.json';digest=lambda:hashlib.sha256(default.read_bytes()).hexdigest() if default.exists() else None;before=digest()
-def run(args,environment):subprocess.run([str(exe),*map(str,args)],env=environment,check=True,timeout=20,creationflags=subprocess.CREATE_NO_WINDOW)
-# This mode never opens a MIDI panel or persists a mapping. Require its guard
-# and registry evidence before running any unconfigured persistence test.
-probe=out/'probe.json';run(['--acceptance-profile-probe','--midi-picker-test',probe],env);r=json.loads(probe.read_text(encoding='utf-8'));assert r['targetIsAcceptance'] and r['automaticTestProfile'] and r['configuredProfile']==r['automaticTestProfile'];assert not pathlib.Path(r['automaticTestProfile']).exists()
-auto=out/'automatic.json';run(['--midi-picker-test',auto],env);r=json.loads(auto.read_text(encoding='utf-8'));assert r['status']=='PASS' and r['soundColorPicker'] and r['automaticTestProfile'];assert not pathlib.Path(r['automaticTestProfile']).exists() and digest()==before
-provided=out/'provided-profile';file=out/'provided.json';run(['--midi-picker-test',file],{**env,'SYZYGY_NATIVE_PREVIEW_HOME':str(provided)});r=json.loads(file.read_text(encoding='utf-8'));assert r['status']=='PASS' and not r['automaticTestProfile'];assert (provided/'SyzygyNativePreview/midi-v1.json').exists() and digest()==before
-result={'status':'PASS','automaticProfileRemoved':True,'explicitProfileRespected':True,'defaultPreviewProfileUnchanged':True,'audioDeviceOpened':False,'physicalMIDI':False};(out/'result.json').write_text(json.dumps(result,indent=2),encoding='utf-8');print(json.dumps(result,indent=2))
+"""Exercise MIDI Learn and profile persistence without opening a device."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--exe', required=True, type=Path)
+parser.add_argument('--out', required=True, type=Path)
+parser.add_argument('--reload', action='store_true', help='Exercise the learned profile in a fresh app launch')
+args = parser.parse_args()
+exe, out = args.exe.resolve(strict=True), args.out.resolve()
+out.mkdir(parents=True, exist_ok=False)
+windows = sys.platform == 'win32'
+default_root = Path(os.environ['APPDATA']) if windows else Path.home() / 'Library'
+relative_profile = Path('SyzygyNativePreview/midi-v1.json')
+default_profile = default_root / relative_profile
+env = dict(os.environ)
+env.pop('SYZYGY_NATIVE_PREVIEW_HOME', None)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+
+
+def run(arguments, environment):
+    subprocess.run([str(exe), *map(str, arguments)], env=environment, check=True, timeout=20,
+                   creationflags=subprocess.CREATE_NO_WINDOW if windows else 0)
+    return json.loads(Path(arguments[-1]).read_text(encoding='utf-8'))
+
+
+def verify_picker(report):
+    assert report['status'] == 'PASS'
+    for key in ('hoverHighlight', 'pickDoesNotChangeControl', 'mappingLearned', 'learnDoesNotChangeControl',
+                'mappedControlWorks', 'escapeCancels', 'soundColorPicker'):
+        assert report[key], key
+    assert report['audioDeviceOpened'] is False and report['midiDeviceOpened'] is False
+
+
+before = digest(default_profile)
+# Check the CLI guard before any unconfigured persistence test.
+probe = run(['--acceptance-profile-probe', '--midi-picker-test', out / 'probe.json'], env)
+assert probe['targetIsAcceptance'] and probe['automaticTestProfile']
+assert probe['configuredProfile'] == probe['automaticTestProfile']
+assert not Path(probe['automaticTestProfile']).exists()
+
+automatic = run(['--midi-picker-test', out / 'automatic.json'], env)
+verify_picker(automatic)
+assert automatic['automaticTestProfile'] and not Path(automatic['automaticTestProfile']).exists()
+assert digest(default_profile) == before
+
+provided = out / 'provided-profile'
+profile_env = {**env, 'SYZYGY_NATIVE_PREVIEW_HOME': str(provided)}
+configured = run(['--midi-picker-test', out / 'provided.json'], profile_env)
+verify_picker(configured)
+assert not configured['automaticTestProfile']
+written = provided / relative_profile
+written_digest = digest(written)
+assert written_digest and digest(default_profile) == before
+
+result = {'status': 'PASS', 'automaticProfileRemoved': True, 'explicitProfileRespected': True,
+          'defaultPreviewProfileUnchanged': True, 'hoverHighlight': True, 'soundColorPicker': True,
+          'audioDeviceOpened': False, 'physicalMIDI': False}
+if args.reload:
+    reloaded = run(['--midi-profile-reload-test', out / 'reloaded.json'], profile_env)
+    assert reloaded['status'] == 'PASS' and reloaded['savedBindings'] == 3
+    assert all(reloaded[key] for key in ('mixerEQ', 'soundColorParameter', 'soundColorSelector'))
+    assert reloaded['audioDeviceOpened'] is False and reloaded['midiDeviceOpened'] is False
+    assert digest(written) == written_digest and digest(default_profile) == before
+    result['reloadedMappings'] = reloaded['savedBindings']
+    result['savedProfileSha256'] = written_digest
+
+(out / 'result.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
+print(json.dumps(result, indent=2))

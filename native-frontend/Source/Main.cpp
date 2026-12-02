@@ -1323,7 +1323,7 @@ public:
     void initialise(const String& commandLine) override {
         StringArray args;args.addTokens(commandLine,true);args.trim();for(auto& a:args)a=a.unquoted();
         // Explicit acceptance modes never fall through to the user's profile.
-        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--wave-columns","--wave-raster-tests","--wave-window-profile","--library-window-profile","--library-source-profile"};
+        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--wave-columns","--wave-raster-tests","--wave-window-profile","--library-window-profile","--library-source-profile"};
         if(!args.isEmpty()&&acceptanceModes.contains(args[0])&&SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","").isEmpty()){
             temporaryTestProfile=File::getSpecialLocation(File::tempDirectory).getChildFile("SyzygyNative-acceptance-"+Uuid().toString());
             if(temporaryTestProfile.createDirectory().failed()){setApplicationReturnValue(1);quit();return;}
@@ -2106,6 +2106,29 @@ public:
             const auto selectorPoint=booth->getLocalArea(&booth->fx.color.select[0],booth->fx.color.select[0].getLocalBounds()).getCentre();booth->midiPanel->pick.onClick();booth->midiPicker.selectAt(selectorPoint);booth->midiPanel->enqueue({0,0,24,127});booth->midiPanel->drain();const bool selectSilent=booth->fx.color.selectedType==5;booth->midiPanel->enqueue({0,0,24,0});booth->midiPanel->drain();booth->midiPanel->enqueue({0,0,24,127});booth->midiPanel->drain();
             const bool colorPicker=colorHighlight&&colorSilent&&selectSilent&&booth->fx.color.parameter.getValue()==1&&booth->fx.color.selectedType==0&&booth->midiPanel->router.bindings.size()==3;
             const bool pass=highlighted&&noAction&&bound&&learnSilent&&acts&&cancel&&colorPicker;syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"midiDeviceOpened",false},{"hoverHighlight",highlighted},{"pickDoesNotChangeControl",noAction},{"mappingLearned",bound},{"learnDoesNotChangeControl",learnSilent},{"mappedControlWorks",acts},{"escapeCancels",cancel},{"soundColorPicker",colorPicker},{"automaticTestProfile",temporaryTestProfile.getFullPathName()}}));if(!pass)setApplicationReturnValue(1);quit();return;
+        }
+        if(args.size()==2&&args[0]=="--midi-profile-reload-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());
+            booth->showMidi();
+            auto& panel=*booth->midiPanel;
+            const auto savedCount=panel.router.bindings.size();
+            const auto beforeEq=booth->channels[0].hi.getValue();
+            const auto beforeParam=booth->fx.color.parameter.getValue();
+            const auto beforeColor=booth->fx.color.selectedType;
+            panel.enqueue({1,0,22,127});
+            panel.enqueue({1,0,23,127});
+            panel.enqueue({0,0,24,127});
+            panel.drain();
+            const bool eq=beforeEq!=1&&booth->channels[0].hi.getValue()==1;
+            const bool param=beforeParam!=1&&booth->fx.color.parameter.getValue()==1;
+            const bool color=beforeColor!=0&&booth->fx.color.selectedType==0;
+            const bool passed=savedCount==3&&eq&&param&&color;
+            syzygy::writeJson(File(args[1]),syzygy::object({{"status",passed?"PASS":"FAIL"},
+                {"savedBindings",static_cast<int>(savedCount)},{"mixerEQ",eq},{"soundColorParameter",param},
+                {"soundColorSelector",color},{"audioDeviceOpened",false},{"midiDeviceOpened",false}}));
+            if(!passed)setApplicationReturnValue(1);
+            quit();
+            return;
         }
         if(args.size()==2&&(args[0]=="--midi-controls-test"||args[0]=="--inpulse-500-test"||args[0]=="--midi-inputs-test"||args[0]=="--club-midi-test")){
             const bool clubMidi=args[0]=="--club-midi-test";
