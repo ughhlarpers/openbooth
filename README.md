@@ -12,7 +12,11 @@ Load tracks from audio files, a rekordbox collection, or a USB export. Play and 
 
 ## Development status
 
-Windows development builds have automated playback, recording, library, MIDI, and local shared-booth coverage. Separate-network sessions, physical hardware behavior, audio quality under live use, and macOS support are still being validated. A public 1.0 release is in development.
+Windows development builds have automated playback, recording, library, MIDI, and local shared-booth coverage. Separate-network sessions, physical hardware behavior, audio quality under live use, and macOS support are still being validated. The 1.0 release is in development.
+
+## Open-source release
+
+Syzygy's goal is a fully open-source application that anyone can build and contribute to. The current development build still uses a separately supplied native audio runtime. The source release will need a buildable engine, documented dependencies and a project license.
 
 ## Contributing
 
