@@ -24,7 +24,7 @@ jobs:
         run: |
           staging="$RUNNER_TEMP/relay-runtime"
           network="$staging/native-frontend/Network"
-          PYTHONPATH=native-frontend/tools python3 -c 'import sys; from pathlib import Path; from network_runtime import stage_network; stage_network(Path("native-frontend/Network"), Path(sys.argv[1]), native_peer=False)' "$network"
+          PYTHONPATH=native-frontend/tools python3 -c 'import sys; from pathlib import Path; from network_runtime import stage_network; stage_network(Path("native-frontend/Network"), Path(sys.argv[1]), native_peer=None)' "$network"
           test ! -e "$network/vendor/rtc"
           cp native-frontend/Network/room-client.test.mjs "$network/"
           ln -s "$PWD/services" "$staging/services"

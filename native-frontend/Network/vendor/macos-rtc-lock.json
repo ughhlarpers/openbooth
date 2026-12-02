@@ -1,0 +1,15 @@
+{
+  "version": "0.33.2",
+  "archives": {
+    "arm64": {
+      "package": "darwin-arm64",
+      "bytes": 3593259,
+      "integrity": "sha512-EwBGiaMh3MX6zjYoZHuK02Q6hmQQIvR39335Kb/ZnP3fXZU0/VWx6ksHLM6K0XFFYRfP+yJeVgU79g++xoeQpw=="
+    },
+    "x86_64": {
+      "package": "darwin-x64",
+      "bytes": 3202655,
+      "integrity": "sha512-a1nvL6MiskSjV3TWTNXdVpI/2kHNIOP2AbuBZjR5eC7VSrH/6hCFfHIBW4SFKXGFm8LOGliY9Df10UnJUutjwA=="
+    }
+  }
+}

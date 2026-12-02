@@ -42,12 +42,17 @@ jobs:
           test -x "$contents/MacOS/Syzygy Native Preview"
           test -x "$contents/MacOS/node"
           test -f "$contents/Resources/Network/vendor/ws/wrapper.mjs"
-          test ! -e "$contents/Resources/Network/vendor/rtc"
+          test -f "$contents/Resources/Network/vendor/rtc/node_modules/@node-datachannel/darwin-arm64/node_datachannel.node"
           shasum -a 256 "$contents/MacOS/Syzygy Native Preview"
       - name: Launch the app and check loopback rooms
         run: |
           exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
           python3 native-frontend/tools/room-transport-acceptance.py --exe "$exe" --out ci-evidence/room
+      - name: Check Apple Silicon direct and relayed shared playback
+        run: |
+          exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
+          python3 native-frontend/tools/shared-track-playback-acceptance.py --exe "$exe" --out ci-evidence/direct --source-software --direct
+          python3 native-frontend/tools/shared-track-playback-acceptance.py --exe "$exe" --out ci-evidence/relay --source-software
       - name: Check the source DSP independently of desktop timing
         run: |
           c++ -std=c++20 -O2 -pthread native-frontend/Engine/SourcePlaybackTests.cpp -o "$RUNNER_TEMP/source-playback-tests"

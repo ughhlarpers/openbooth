@@ -18,10 +18,13 @@ for i in range(24000*24):
  data.extend((int(25000*(kick+.06*math.sin(2*math.pi*440*t))),int(25000*(kick+.06*math.sin(2*math.pi*660*t)))))
 with wave.open(str(source),'wb') as f:f.setnchannels(2);f.setsampwidth(2);f.setframerate(24000);f.writeframes(data.tobytes())
 source_software,direct=a.source_software,a.direct
-if source_software and (exe.parent/'syzygy-engine-x64.exe').exists():
+windows=os.name=='nt'
+process_flags=subprocess.CREATE_NO_WINDOW if windows else 0
+node=exe.parent/('node.exe' if windows else 'node')
+if source_software and (exe.parent/('syzygy-engine-x64.exe' if windows else 'syzygy-engine')).exists():
  raise ValueError("Use an isolated source-only build")
 identity=hashlib.sha256(source.read_bytes()).hexdigest();override=out/'b-profile/SyzygyNativePreview/grids-v1'/f'{identity}.json';override.parent.mkdir(parents=True);override.write_text(json.dumps({'bpm':90,'origin':.75,'variable':False,'beats':[]}))
-service=subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs'),*(['--metrics'] if a.direct else [])],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW)
+service=subprocess.Popen([str(node),str(root/'native-frontend/tools/room-test-service.mjs'),*(['--metrics'] if a.direct else [])],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=process_flags)
 clients={};commands={};evidence={}
 def report(name):
  end=time.monotonic()+2
@@ -50,7 +53,7 @@ def command(name,c):
    time.sleep(.025)
 def launch(name,mode,code=None):
  config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':name*4,'name':name,'durationMs':40000,'sharedTracks':True,**({'sourceSoftware':True,'sourceDirect':direct} if source_software else {})}));commands[name]=[]
- clients[name]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(name+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))},creationflags=subprocess.CREATE_NO_WINDOW)
+ clients[name]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(name+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))},creationflags=process_flags)
  wait(lambda:report(name).get('audioReady') and report(name).get('recording') and state(name)['phase']=='joined')
 def capture_marks(playing=True):
  marks={}

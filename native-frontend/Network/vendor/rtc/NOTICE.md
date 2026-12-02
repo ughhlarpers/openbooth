@@ -14,5 +14,6 @@ type declarations, source maps, build tools and alternate entry points are omitt
 dependency-lock.json records exact registry archive SHA-512 identities and SHA-256
 hashes of all included runtime files. check-rtc-dependency.py verifies the latter
 before a build. No install scripts run when the application starts or is built.
-Only Windows x64 is bundled here; other platforms require their matching binding
-and actual platform validation. The application relay works if loading fails.
+The checked-in binding is Windows x64. The macOS builder retrieves an unmodified
+binding for each bundled Node architecture using the versions and archive hashes
+in macos-rtc-lock.json. The application relay works if native loading fails.

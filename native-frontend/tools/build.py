@@ -1,6 +1,6 @@
 """Build the native migration candidate; never replace the Electron baseline."""
 import argparse, hashlib, json, pathlib, shutil, subprocess, sys
-from network_runtime import stage_network
+from network_runtime import prepare_macos_rtc, stage_network
 
 NATIVE=pathlib.Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser()
@@ -47,11 +47,16 @@ else:
  identity_report.parent.mkdir(parents=True,exist_ok=True)
  identity_report.write_text(json.dumps(source_identity,indent=2),encoding='utf-8')
 
-if not mac:
- subprocess.run([sys.executable,str(NATIVE/'tools/check-rtc-dependency.py')],check=True)
-else:
+subprocess.run([sys.executable,str(NATIVE/'tools/check-rtc-dependency.py')],check=True)
+rtc_vendor=NATIVE/'Network/vendor'
+rtc_source=rtc_vendor/'rtc'
+if mac:
  subprocess.run([str(a.node.resolve()),'--input-type=module','-e',
   "import {DatabaseSync} from 'node:sqlite'; if (+process.versions.node.split('.')[0] !== 24) process.exit(1); new DatabaseSync(':memory:').close();"],check=True)
+ def architectures(path):
+  return set(subprocess.check_output(['/usr/bin/lipo','-archs',str(path)],text=True).split())
+ node_architectures=architectures(a.node)
+ rtc_source=prepare_macos_rtc(rtc_vendor,build/'rtc-downloads',node_architectures)
 engine_hash=hashlib.sha256(a.engine.read_bytes()).hexdigest() if a.engine else None
 if a.engine and engine_hash!='b51973375012e3370bdcbfa638c4898dae86e36ec43b34300fbaad1d1e2f368f':
  raise SystemExit('Refusing to bundle a changed native engine')
@@ -61,9 +66,7 @@ subprocess.run([a.cmake,'-S',str(NATIVE),'-B',str(build),
 subprocess.run([a.cmake,'--build',str(build),'--config','Release','--parallel','4','--target','SyzygyNative',*(['SyzygyPolicyTests'] if a.policy_tests else [])],check=True)
 if mac:
  executable=runtime_dir/'Syzygy Native Preview'
- def architectures(path):
-  return set(subprocess.check_output(['/usr/bin/lipo','-archs',str(path)],text=True).split())
- if not architectures(executable)<=architectures(a.node):
+ if not architectures(executable)<=node_architectures:
   raise SystemExit('Use a Node runtime that matches the app architecture')
  output.mkdir(exist_ok=True)
 if a.engine:
@@ -79,7 +82,7 @@ shutil.copy2(NATIVE/'tools/collection-library.mjs',output/'collection-library.mj
 shutil.copy2(NATIVE/'tools/live-stub.cjs',output/'live-stub.cjs')
 for name in ('analysis-worker.cjs','rekordbox-pdb.mjs','rekordbox-analysis.mjs','collection-reader.mjs','collection-db.mjs','collection-sqlite.mjs','collection-cipher.mjs','collection-colors.mjs','onelibrary.mjs'):
  shutil.copy2(NATIVE/'Library'/name,output/name)
-stage_network(NATIVE/'Network',output/'Network',native_peer=not mac)
+stage_network(NATIVE/'Network',output/'Network',native_peer=rtc_source)
 if source_files()!=sources:raise SystemExit('Native source changed during the build; rebuild before packaging')
 if policy is not None and hashlib.sha256(policy.read_bytes()).hexdigest()!=source_identity['policySHA256']:raise SystemExit('Source identity policy changed during the build; rebuild before packaging')
 worker=(NATIVE/'Library/analysis-worker.cjs').read_text(encoding='utf-8')
