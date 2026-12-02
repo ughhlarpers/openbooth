@@ -21,10 +21,21 @@ void Booth::tickSharedServo(){
         input.sessionAtRender=sessionAtRender;input.sessionNow=shared->clock.now(local);input.localNow=local;input.lastClockStep=shared->lastClockStepPerf;input.targetSpreadMs=shared->clock.targetSpreadMs();input.jitterMs=shared->clock.jitter();input.pendingCorrectionMs=shared->clock.pendingCorrectionMs();input.correlated=report.correlated;input.settled=shared->clock.settled();input.stepPending=shared->clock.stepPending();input.held=shared->clock.held;
         const auto action=syzygy::servo(policy,input);++rt.samples;rt.maxDriftMs=std::max(rt.maxDriftMs,std::abs(policy.driftMs));
         if(action==syzygy::ServoAction::trim){++rt.trims;engine.command(syzygy::object({{"t","trim"},{"deck",report.deck},{"value",policy.clockTrim}}));}
-        else if(action==syzygy::ServoAction::snap){++rt.snaps;applySharedTransport(i,true);}
+        else if(action==syzygy::ServoAction::snap){
+            ++rt.snaps;
+            const auto& p=report.sourcePlacement;
+            if(p.rendered&&rt.sourceSnaps.size()<8){
+                rt.sourceSnaps.add(syzygy::object({{"transport",transport.clone()},{"driftMs",policy.driftMs},
+                    {"sessionAtRender",sessionAtRender},{"rawPosition",report.rawPosition},{"trim",report.trim},
+                    {"requestedFrame",static_cast<int64>(p.requested)},{"appliedFrame",static_cast<int64>(p.applied)},
+                    {"renderedFrame",static_cast<int64>(p.rendered)},{"targetPosition",p.target},
+                    {"landedPosition",p.landed},{"preStartSeconds",p.preStartSeconds},{"immediate",p.immediate}}));
+            }
+            applySharedTransport(i,true);
+        }
         else if(action==syzygy::ServoAction::deferred)++rt.deferred;
     }
 }
 var Booth::sharedServoDiagnostics()const{
-    Array<var> rows;for(size_t i=0;i<4;++i){const auto& rt=sharedServo[i];rows.add(syzygy::object({{"deck",static_cast<int>(i)},{"trackId",rt.trackId},{"samples",static_cast<int64>(rt.samples)},{"trims",static_cast<int64>(rt.trims)},{"snaps",static_cast<int64>(rt.snaps)},{"deferred",static_cast<int64>(rt.deferred)},{"driftMs",rt.policy.driftMs},{"maximumDriftMs",rt.maxDriftMs},{"trim",rt.policy.clockTrim},{"reportedTrim",std::isfinite(rt.reportedTrim)?var(rt.reportedTrim):var{}},{"renderedTrim",rt.policy.engineSeen?var(rt.policy.engineSeen->trim):var{}},{"ignoredReadiness",static_cast<int64>(rt.ignoredReadiness)},{"ignoredJog",static_cast<int64>(rt.ignoredJog)},{"ignoredLoop",static_cast<int64>(rt.ignoredLoop)},{"ignoredOld",static_cast<int64>(rt.ignoredOld)},{"ignoredClock",static_cast<int64>(rt.ignoredClock)},{"sampleAgeMs",rt.lastSampleAgeMs}}));}return rows;
+    Array<var> rows;for(size_t i=0;i<4;++i){const auto& rt=sharedServo[i];rows.add(syzygy::object({{"deck",static_cast<int>(i)},{"trackId",rt.trackId},{"samples",static_cast<int64>(rt.samples)},{"trims",static_cast<int64>(rt.trims)},{"snaps",static_cast<int64>(rt.snaps)},{"deferred",static_cast<int64>(rt.deferred)},{"driftMs",rt.policy.driftMs},{"maximumDriftMs",rt.maxDriftMs},{"trim",rt.policy.clockTrim},{"reportedTrim",std::isfinite(rt.reportedTrim)?var(rt.reportedTrim):var{}},{"renderedTrim",rt.policy.engineSeen?var(rt.policy.engineSeen->trim):var{}},{"ignoredReadiness",static_cast<int64>(rt.ignoredReadiness)},{"ignoredJog",static_cast<int64>(rt.ignoredJog)},{"ignoredLoop",static_cast<int64>(rt.ignoredLoop)},{"ignoredOld",static_cast<int64>(rt.ignoredOld)},{"ignoredClock",static_cast<int64>(rt.ignoredClock)},{"sampleAgeMs",rt.lastSampleAgeMs},{"sourceSnaps",rt.sourceSnaps}}));}return rows;
 }

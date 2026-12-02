@@ -4,6 +4,9 @@
 #include "EngineHealth.h"
 #include "ProgrammeRecorder.h"
 #include "NativeTiming.h"
+#if defined(SYZYGY_SOURCE_ONLY)
+#include "SourceDeviceCallback.h"
+#endif
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -18,14 +21,14 @@
 #endif
 
 namespace syzygy {
-// Process/IPC adapter only. All audio rendering remains in the pinned Rust
-// process. Threads here are not audio callbacks; no I/O enters the JUCE UI loop.
+// The standard build uses the pinned engine process. The source-only build
+// also has an explicit software output for desktop acceptance.
 class LiveEngine {
 public:
     ProgrammeRecorder recorder;
     ProgrammeOutput programmeOutput;
     struct Position {double pos=0;bool playing=false;juce::int64 hostNs=0;int trackId=0;};
-    struct State {EngineHealth health;bool ready=false;juce::String error,device;int channels=0;double rate=48000,peak=0,programmePeak=0,mainsPeak=0;juce::int64 programmeFrames=0;uint64_t positionReports=0;std::array<Position,4> decks;std::array<double,4> channelPeaks{};juce::var positionDiagnostic,deviceHello;std::array<NativeServoSample,4> servoLatest;uint64_t servoSamples=0,servoDropped=0,anchorSamples=0,anchorDropped=0;std::array<NativeAnchorSample,4> anchorLatest;};
+    struct State {EngineHealth health;bool ready=false;juce::String error,device;int channels=0;double rate=48000,peak=0,programmePeak=0,mainsPeak=0;juce::int64 programmeFrames=0;uint64_t positionReports=0;std::array<Position,4> decks;std::array<double,4> channelPeaks{};juce::var positionDiagnostic,deviceHello;std::array<NativeServoSample,4> servoLatest;uint64_t servoSamples=0,servoDropped=0,anchorSamples=0,anchorDropped=0;std::array<NativeAnchorSample,4> anchorLatest;uint64_t sourceRenders=0,sourceLateBlocks=0;double sourceMaxLagMs=0,sourceMaxRenderGapMs=0;juce::int64 sourceMaxLagAtMonoNs=0,sourceMaxRenderGapAtMonoNs=0,sourceMaxLagAtUnixMs=0,sourceMaxRenderGapAtUnixMs=0,servoFirstDropMonoNs=0,servoLastDropMonoNs=0,servoFirstDropUnixMs=0,servoLastDropUnixMs=0;uint64_t servoSamplesPrior=0,servoDroppedPrior=0,sourceRendersPrior=0,sourceLateBlocksPrior=0;double sourceMaxLagMsPrior=0,sourceMaxRenderGapMsPrior=0;juce::int64 sourceMaxLagAtUnixMsPrior=0,sourceMaxRenderGapAtUnixMsPrior=0,servoFirstDropUnixMsPrior=0,servoLastDropUnixMsPrior=0;uint32_t graphStarts=0;};
     static juce::int64 monoNs(){return static_cast<juce::int64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
     LiveEngine()=default;
     ~LiveEngine(){stop();}
@@ -48,7 +51,12 @@ public:
         stop();state={};servoQueue.clear();anchorQueue.clear();frameAnchor={};for(auto& id:expectedTracks)id=0;offsetNs=0;offsets.clear();for(auto& p:probeSent)p=0;
         ++protocolEpoch;
         // A test stub can only be selected explicitly by the bounded CLI tests.
-        if(!simulation){EngineFileHost verified(engine);}
+        if(!simulation){
+            if constexpr(EngineFileHost::sourceOnly)
+                throw std::runtime_error("This source-only build supports file rendering. Live audio is unavailable.");
+            else
+                EngineFileHost verified(engine);
+        }
        #if JUCE_WINDOWS
         SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES),nullptr,TRUE};HANDLE inputRead=nullptr,outputWrite=nullptr;
         if(!CreatePipe(&inputRead,&inputWrite,&security,0)||!CreatePipe(&outputRead,&outputWrite,&security,0)){
@@ -74,6 +82,125 @@ public:
         juce::ignoreUnused(engine,simulation,simulationArgs);throw std::runtime_error("Live process adapter currently requires Windows");
        #endif
     }
+   #if defined(SYZYGY_SOURCE_ONLY)
+    void startSourceSoftware(bool testRoom=false) {
+        stop();
+        startSourceGraph("Source engine / software output",4,48000,testRoom);
+    }
+
+    void startSourceDevice(juce::String name,int channels) {
+        stop();
+        try {
+            sourceType=sourceAudioDeviceType();
+            if(!sourceType)throw std::runtime_error("No JUCE source output backend for this platform");
+            sourceType->scanForDevices();
+            const auto names=sourceType->getDeviceNames(false);
+            if(name.isEmpty())name=names[sourceType->getDefaultDeviceIndex(false)];
+            if(name.isEmpty()||!names.contains(name))throw std::runtime_error("Selected audio output is unavailable");
+            sourceDevice.reset(sourceType->createDevice(name,{}));
+            if(!sourceDevice)throw std::runtime_error("Cannot create selected JUCE audio output");
+            if(sourceDevice->getOutputChannelNames().size()<channels)
+                throw std::runtime_error(channels==4?"Private CUE needs a four-channel output":"Stereo output needs two channels");
+            juce::BigInteger mask;
+            mask.setRange(0,channels,true);
+            const auto error=sourceDevice->open({},mask,0,0);
+            if(error.isNotEmpty())throw std::runtime_error(error.toStdString());
+            const auto rate=sourceDevice->getCurrentSampleRate();
+            if(sourceDevice->getActiveOutputChannels()!=mask || !std::isfinite(rate) || rate<8000 || rate>192000)
+                throw std::runtime_error("The device did not provide the requested channels and a supported sample rate");
+            startSourceGraph(name,channels,rate);
+            sourceDevice->start(sourceCallback.get());
+            if(!sourceDevice->isPlaying()||sourceCallback->faulted())
+                throw std::runtime_error("The selected audio device did not start");
+        } catch(...) {
+            stop();
+            throw;
+        }
+    }
+
+    static juce::StringArray sourceDeviceNames() {
+       #if JUCE_WINDOWS
+        struct COMScope {
+            HRESULT result=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+            ~COMScope(){if(SUCCEEDED(result))CoUninitialize();}
+        } com;
+       #endif
+        auto type=sourceAudioDeviceType();
+        if(!type)return {};
+        type->scanForDevices();
+        return type->getDeviceNames(false);
+    }
+
+    bool interruptSoftwareOutputForTest() noexcept {
+        if (!sourceCallback || sourceDevice) return false;
+        sourceCallback->audioDeviceStopped();
+        return true;
+    }
+
+    bool sourceClassicActive(std::size_t deck) {
+        std::scoped_lock lock(stateMutex);
+        return sourceClassic[deck];
+    }
+
+    bool sourceJogging(std::size_t deck) {
+        std::scoped_lock lock(stateMutex);
+        return sourceJog[deck];
+    }
+
+    double sourcePhonesPeak() {
+        std::scoped_lock lock(stateMutex);
+        return phonesPeak;
+    }
+
+private:
+    void startSourceGraph(const juce::String& name,int channels,double rate,bool testRoom=false) {
+        {
+            std::scoped_lock lock(stateMutex);
+            auto previous=state;
+            state = {};
+            state.servoSamplesPrior=previous.servoSamplesPrior+previous.servoSamples;
+            state.servoDroppedPrior=previous.servoDroppedPrior+previous.servoDropped;
+            state.sourceRendersPrior=previous.sourceRendersPrior+previous.sourceRenders;
+            state.sourceLateBlocksPrior=previous.sourceLateBlocksPrior+previous.sourceLateBlocks;
+            state.sourceMaxLagMsPrior=std::max(previous.sourceMaxLagMsPrior,previous.sourceMaxLagMs);
+            state.sourceMaxRenderGapMsPrior=std::max(previous.sourceMaxRenderGapMsPrior,previous.sourceMaxRenderGapMs);
+            state.sourceMaxLagAtUnixMsPrior=previous.sourceMaxLagMsPrior>=previous.sourceMaxLagMs?previous.sourceMaxLagAtUnixMsPrior:previous.sourceMaxLagAtUnixMs;
+            state.sourceMaxRenderGapAtUnixMsPrior=previous.sourceMaxRenderGapMsPrior>=previous.sourceMaxRenderGapMs?previous.sourceMaxRenderGapAtUnixMsPrior:previous.sourceMaxRenderGapAtUnixMs;
+            state.servoFirstDropUnixMsPrior=previous.servoFirstDropUnixMsPrior?previous.servoFirstDropUnixMsPrior:previous.servoFirstDropUnixMs;
+            state.servoLastDropUnixMsPrior=std::max(previous.servoLastDropUnixMsPrior,previous.servoLastDropUnixMs);
+            state.graphStarts=previous.graphStarts+1;
+            state.device = name;
+            state.channels = channels;
+            state.rate = rate;
+            phonesPeak = 0;
+            sourceClassic = {};
+            sourceJog = {};
+            sourceClock = {};
+            frameAnchor = {};
+            servoQueue.clear();
+            anchorQueue.clear();
+        }
+        for(auto& id : expectedTracks) id = 0;
+        ++protocolEpoch;
+        offsetNs = 0;
+        source = std::make_unique<experimental::SourcePlayback>(rate, sourcePcmBudget);
+        sourceCallback = std::make_unique<SourceDeviceCallback>(*source,channels,rate,recorder,programmeOutput);
+        sourceTracks = {};
+        sourceStrips = {};
+        sourceMonitor = {};
+        sourceFx = {};
+        intentionalStop = false;
+        active = true;
+        try {
+            writer = std::thread([this]{writeLoop();});
+            reader = std::thread([this,testRoom]{sourceLoop(sourceDevice==nullptr,testRoom);});
+        } catch(...) {
+            stop();
+            throw;
+        }
+    }
+public:
+   #endif
     void send(juce::var message){enqueue([this,message=std::move(message)]{writeJson(message);});}
     void command(juce::var message,double delaySec=0){
         // Stamp when the action is issued, not later when a PCM packet yields
@@ -87,7 +214,28 @@ public:
         enqueue([this,upload]{uploadChunk(upload);});
     }
     void stop(){
-        intentionalStop=true;programmeOutput.stop();
+        intentionalStop=true;
+       #if defined(SYZYGY_SOURCE_ONLY)
+        if(source||sourceDevice||sourceType){
+            active = false;
+            wake.notify_all();
+            if(sourceDevice){
+                sourceDevice->stop();
+                sourceDevice->close();
+            }
+            if(writer.joinable()) writer.join();
+            if(reader.joinable()) reader.join();
+            sourceCallback.reset();
+            if(source){
+                source->requestStop();
+                source->finishStop();
+                source.reset();
+            }
+            sourceDevice.reset();
+            sourceType.reset();
+        }
+       #endif
+        programmeOutput.stop();
        #if JUCE_WINDOWS
         if(active){send(object({{"t","quit"}}));if(process)WaitForSingleObject(process,300);}
         active=false;wake.notify_all();
@@ -121,6 +269,9 @@ private:
     void uploadChunk(const std::shared_ptr<Upload>& u){
         if(!active||u->epoch!=epochs[static_cast<size_t>(u->deck)]){u->finish(false);return;}
         try{
+           #if defined(SYZYGY_SOURCE_ONLY)
+            if(source){loadSource(u);return;}
+           #endif
             if(!u->input){u->input=std::make_unique<juce::FileInputStream>(u->pcm);if(!u->input->openedOk())throw std::runtime_error("Cannot read decoded PCM");
                 u->id=++nextTrack;expectedTracks[static_cast<size_t>(u->deck)]=u->id;writeJson(object({{"t","alloc"},{"deck",u->deck},{"id",u->id},{"frames",u->frames},{"rate",u->rate}}));}
             const auto count=static_cast<int>(std::min<juce::int64>(16384,u->frames-u->offset));
@@ -134,6 +285,239 @@ private:
             if(u->offset<u->frames)enqueue([this,u]{uploadChunk(u);});else u->finish(true);
         }catch(const std::exception& e){fail(e.what());u->finish(false);}
     }
+   #if defined(SYZYGY_SOURCE_ONLY)
+    static constexpr std::size_t sourcePcmBudget = 512ull * 1024 * 1024;
+    std::unique_ptr<juce::AudioIODeviceType> sourceType;
+    std::unique_ptr<juce::AudioIODevice> sourceDevice;
+    std::unique_ptr<SourceDeviceCallback> sourceCallback;
+    std::unique_ptr<experimental::SourcePlayback> source;
+    std::array<std::uint64_t,4> sourceTracks;
+    std::array<experimental::SourcePlayback::Strip,4> sourceStrips;
+    experimental::SourcePlayback::Monitor sourceMonitor;
+    experimental::SourcePlayback::Fx sourceFx;
+    double phonesPeak = 0; // stateMutex
+    experimental::SourceFrameClock sourceClock; // stateMutex
+    std::array<bool,4> sourceClassic{},sourceJog{}; // stateMutex
+
+    void loadSource(const std::shared_ptr<Upload>& upload) {
+        const auto deck = static_cast<std::size_t>(upload->deck);
+        const auto frames = upload->frames;
+        const auto channels = upload->channels;
+        if(frames<4 || channels<1 || channels>2 ||
+           frames > static_cast<juce::int64>(sourcePcmBudget / (sizeof(float) * channels)) ||
+           upload->pcm.getSize() != frames * channels * static_cast<juce::int64>(sizeof(float))){
+            upload->finish(false);
+            return;
+        }
+        auto pcm = std::make_unique<experimental::PreparedDeckPcm>();
+        pcm->identity = static_cast<std::uint64_t>(++nextTrack);
+        pcm->sampleRate = upload->rate;
+        pcm->left.resize(static_cast<std::size_t>(frames));
+        if(channels==2) pcm->right.resize(static_cast<std::size_t>(frames));
+        juce::FileInputStream input(upload->pcm);
+        for(auto* lane : {&pcm->left,&pcm->right}){
+            const int bytes = static_cast<int>(lane->size()*sizeof(float));
+            if(bytes && input.read(lane->data(),bytes)!=bytes){upload->finish(false);return;}
+        }
+        if(!active || upload->epoch!=epochs[deck]){upload->finish(false);return;}
+        const auto id = static_cast<int>(pcm->identity);
+        const auto epoch = source->load(deck,std::move(pcm));
+        if(!epoch){upload->finish(false);return;}
+        sourceTracks[deck] = epoch;
+        expectedTracks[deck] = id;
+        upload->finish(true);
+    }
+
+    void sourceCommand(const juce::var& m) {
+        const auto kind = m["t"].toString();
+        if(kind=="grid"){
+            const double bps=m["bps"];
+            if(std::isfinite(bps)&&bps>0){
+                sourceFx.beatSeconds=std::clamp(1/bps,.15,3.);
+                const auto deadline=sourceDeadline(m);
+                const double phase=m["phase"];
+                if(deadline.frame&&std::isfinite(phase)){
+                    sourceFx.gridFrame=deadline.frame;
+                    sourceFx.phase=phase+deadline.preStartSeconds/sourceFx.beatSeconds;
+                }
+                submitSourceFx();
+            }
+            return;
+        }
+        const int deck = m.hasProperty("deck") ? static_cast<int>(m["deck"]) : -1;
+        if(deck>=0 && deck<4){
+            const auto i = static_cast<std::size_t>(deck);
+            auto& epoch = sourceTracks[i];
+            if(kind=="unload"){
+                if(!source->unload(i))throw std::runtime_error("Source unload queue is full");
+                epoch = 0;
+            }else if(kind=="trim" && epoch){
+                if(!source->setClockTrim(i,epoch,m["value"]))
+                    throw std::runtime_error("Source clock trim was rejected");
+            }else if(kind=="mt" && epoch){
+                if(!source->setMasterTempo(i,epoch,static_cast<bool>(m["on"])))
+                    throw std::runtime_error("Source Master Tempo command was rejected");
+            }else if(kind=="loop" && epoch){
+                if(!source->setLoop(i,epoch,static_cast<bool>(m["active"]),m["startSec"],m["endSec"],sourceDeadline(m)))
+                    throw std::runtime_error("Source loop command was rejected");
+            }else if(kind=="jog" && epoch){
+                if(!source->jog(i,epoch,m["active"],m["scratch"],m["hand"],m["deadStop"]))
+                    throw std::runtime_error("Source jog command was rejected");
+            }else if(kind=="jogmode" && epoch){
+                if(!source->setCdjMode(i,epoch,m["cdj"]))
+                    throw std::runtime_error("Source jog mode command was rejected");
+            }else if(kind=="transport" && epoch){
+                experimental::SourcePlayback::Transport plan;
+                plan.position = m["pos"];
+                plan.rate = m["rate"];
+                plan.playing = m["playing"];
+                if(!source->transport(i,epoch,plan,sourceDeadline(m)))
+                    throw std::runtime_error("Source transport was rejected");
+            }
+            return;
+        }
+        if(kind!="param")return;
+        const auto node = m["node"].toString(), name = m["name"].toString();
+        const double value = m["value"];
+        if(node=="fx"){
+            using Mode=experimental::BeatDelay::Mode;
+            if(name=="fx"){
+                constexpr std::array available{Mode::delay,Mode::echo,Mode::pingPong,Mode::spiral,
+                    Mode::helix,Mode::reverb,Mode::shimmer,Mode::flanger,Mode::phaser,Mode::filter,
+                    Mode::trans,Mode::roll,Mode::pitch,Mode::vinylBrake,Mode::tripletFilter,Mode::tripletRoll};
+                sourceFx.mode=value>=0&&value<available.size()&&std::floor(value)==value
+                    ?available[static_cast<std::size_t>(value)]:Mode::bypass;
+            }
+            else if(name=="on")sourceFx.on=value>=.5;
+            else if(name=="beats")sourceFx.beats=value;
+            else if(name=="depth")sourceFx.depth=value;
+            else if(name=="timeMul")sourceFx.time=value;
+            else if(name=="fLow"||name=="fMid"||name=="fHi")
+                setSourceFxBit(sourceFx.bands,name=="fLow"?0:name=="fMid"?1:2,value>=.5);
+            else return;
+            submitSourceFx();
+        }else if(name=="gain"&&(node=="masterFxSend"||
+                    (node.length()==7&&node.startsWith("fxSend")&&node[6]>='0'&&node[6]<='3'))){
+            setSourceFxBit(sourceFx.assignments,node=="masterFxSend"?4:node[6]-'0',value>=.5);
+            submitSourceFx();
+        }else if(node.length()==6 && node.startsWith("strip") && node[5]>='0' && node[5]<='3'){
+            const auto i = static_cast<std::size_t>(node[5]-'0');
+            auto& strip = sourceStrips[i];
+            if(name=="trim")strip.trim=value;
+            else if(name=="eqLo")strip.low=value;
+            else if(name=="eqMidHi")strip.mid=value;
+            else if(name=="eqHi")strip.high=value;
+            else if(name=="fader")strip.fader=value;
+            else if(name=="color")strip.colorAmount=value;
+            else if(name=="colorParam")strip.colorParameter=value;
+            else if(name=="colorOn")strip.colorOn=value>=.5;
+            else if(name=="colorType"){
+                using Color=experimental::ThreeBandChannelStrip::Color;
+                constexpr std::array modes{Color::space,Color::dubEcho,Color::crush,Color::sweep,Color::noise,Color::filter};
+                strip.color=value>=0&&value<modes.size()&&std::floor(value)==value
+                    ?modes[static_cast<std::size_t>(value)]:Color::off;
+            }else return;
+            if(!source->channel(i,strip))throw std::runtime_error("Source mixer queue rejected a control");
+        }else if(name=="gain"){
+            if(node=="monitorGain")sourceMonitor.master=value;
+            else if(node=="phones")sourceMonitor.phones=value;
+            else if(node=="phonesCueBlend")sourceMonitor.mix=std::acos(std::clamp(value,0.,1.))*2/3.14159265358979323846;
+            else if(node.length()==4 && node.startsWith("cue") && node[3]>='0' && node[3]<='3')
+                sourceMonitor.cue[static_cast<std::size_t>(node[3]-'0')]=value>.5;
+            else return;
+            if(!source->monitor(sourceMonitor))throw std::runtime_error("Source monitoring queue rejected a control");
+        }
+    }
+
+    experimental::SourcePlayback::Deadline sourceDeadline(const juce::var& command) {
+        if(command["at_ns"].isVoid())return {};
+        const auto stamp=static_cast<juce::int64>(command["at_ns"]);
+        const auto now=monoNs();
+        std::scoped_lock lock(stateMutex);
+        double preStart=0;
+        if(const auto frame=sourceClock.at(stamp,now,&preStart))
+            return {*frame,static_cast<bool>(command["immediate"]),preStart};
+        if(stamp>now)throw std::runtime_error("Source render clock is not ready for future commands");
+        return {};
+    }
+    static void setSourceFxBit(unsigned& bits,int bit,bool enabled) noexcept {
+        const auto mask=1u<<bit;
+        if(enabled)bits|=mask;else bits&=~mask;
+    }
+    void submitSourceFx(){
+        if(!source->effect(sourceFx))throw std::runtime_error("Source FX queue rejected a control");
+    }
+
+    void sourceLoop(bool software,bool testRoom) {
+        constexpr int frames = 480;
+        std::array<std::array<float,frames>,4> lanes{};
+        float* output[]{lanes[0].data(),lanes[1].data(),lanes[2].data(),lanes[3].data()};
+        auto deadline = std::chrono::steady_clock::now();
+        auto lastRender = deadline;
+        while(active){
+            const auto renderNow=std::chrono::steady_clock::now();
+            const auto lagMs=std::chrono::duration<double,std::milli>(renderNow-deadline).count();
+            const auto renderGapMs=std::chrono::duration<double,std::milli>(renderNow-lastRender).count();
+            lastRender=renderNow;
+            if(lagMs>50.||renderGapMs>50.){
+                const auto atMono=monoNs();const auto atUnix=juce::Time::getCurrentTime().toMilliseconds();
+                std::scoped_lock lock(stateMutex);
+                ++state.sourceLateBlocks;
+                if(lagMs>state.sourceMaxLagMs){state.sourceMaxLagMs=lagMs;state.sourceMaxLagAtMonoNs=atMono;state.sourceMaxLagAtUnixMs=atUnix;}
+                if(renderGapMs>state.sourceMaxRenderGapMs){state.sourceMaxRenderGapMs=renderGapMs;state.sourceMaxRenderGapAtMonoNs=atMono;state.sourceMaxRenderGapAtUnixMs=atUnix;}
+            }
+            if(software){
+                if(testRoom)sourceCallback->renderAt(output,4,frames,
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(deadline.time_since_epoch()).count());
+                else sourceCallback->audioDeviceIOCallbackWithContext(nullptr,0,output,4,frames,{});
+            }
+            SourceDeviceCallback::Report report;
+            bool fresh=false;
+            while(sourceCallback->pop(report))fresh=true;
+            if(fresh){
+                std::scoped_lock lock(stateMutex);
+                state.ready = true;
+                state.peak = state.programmePeak = report.programme;
+                state.mainsPeak = report.mains;
+                phonesPeak = report.phones;
+                state.programmeFrames = static_cast<juce::int64>(report.frames);
+                sourceClock=report.clock;
+                if(testRoom)frameAnchor={report.clock.hostNs,static_cast<double>(report.clock.frame),state.rate,true};
+                ++state.positionReports;++state.sourceRenders;
+                for(std::size_t i=0;i<report.positions.size();++i){
+                    const auto& p=report.positions[i];
+                    state.decks[i]={p.seconds,p.playing,report.stamp,static_cast<int>(p.identity)};
+                    sourceClassic[i]=p.classic;
+                    sourceJog[i]=p.jogging;
+                    if(testRoom&&p.identity&&p.playing){
+                        NativeServoSample sample;
+                        sample.deck=static_cast<int>(i);sample.trackId=static_cast<int>(p.identity);
+                        sample.sequence=++state.servoSamples;sample.position=p.seconds;sample.rawPosition=p.raw;
+                        sample.contextSeconds=static_cast<double>(report.renderedFrame)/state.rate;
+                        const auto& placement=p.placement;
+                        sample.sourcePlacement={placement.requested,placement.applied,report.renderedFrame,placement.target,
+                                                placement.landed,placement.preStartSeconds,placement.immediate};
+                        sample.trim=p.trim;sample.renderHostNs=static_cast<double>(report.stamp);
+                        sample.receivedMonoNs=monoNs();sample.jogging=p.jogging;sample.correlated=true;
+                        state.servoLatest[i]=sample;
+                        if(servoQueue.size()>=256){servoQueue.pop_front();++state.servoDropped;
+                            const auto dropMono=monoNs();const auto dropUnix=juce::Time::getCurrentTime().toMilliseconds();
+                            if(state.servoFirstDropMonoNs==0){state.servoFirstDropMonoNs=dropMono;state.servoFirstDropUnixMs=dropUnix;}
+                            state.servoLastDropMonoNs=dropMono;state.servoLastDropUnixMs=dropUnix;}
+                        servoQueue.push_back(sample);
+                    }
+                }
+            }
+            if(sourceCallback->faulted()){
+                if(active)fail("Audio output stopped or its format changed. Check the output and press PLAY to retry.");
+                break;
+            }
+            deadline+=std::chrono::milliseconds(software?10:4);
+            if(!testRoom)deadline=std::max(deadline,std::chrono::steady_clock::now());
+            std::this_thread::sleep_until(deadline);
+        }
+    }
+   #endif
     std::atomic_bool protocolTraceEnabled=false;
     uint64_t protocolEpoch=0;
     std::deque<juce::var> protocolRows;
@@ -174,9 +558,29 @@ private:
         juce::ignoreUnused(data,size);
        #endif
     }
-    void writeJson(const juce::var& message){if(protocolTraceEnabled&&(message["t"].toString()=="transport"||message["t"].toString()=="loop"||message["t"].toString()=="jog"))traceProtocol("sent",message);const auto line=juce::JSON::toString(message,true)+"\n";write(line.toRawUTF8(),line.getNumBytesAsUTF8());}
+    void writeJson(const juce::var& message){
+        if(protocolTraceEnabled&&(message["t"].toString()=="transport"||message["t"].toString()=="loop"||message["t"].toString()=="jog"))
+            traceProtocol("sent",message);
+       #if defined(SYZYGY_SOURCE_ONLY)
+        if(source){sourceCommand(message);return;}
+       #endif
+        const auto line=juce::JSON::toString(message,true)+"\n";
+        write(line.toRawUTF8(),line.getNumBytesAsUTF8());
+    }
     void writeLoop(){while(active){std::function<void()> task;{
-            std::unique_lock lock(queueMutex);wake.wait(lock,[this]{return !active||!queue.empty();});if(!active)break;task=std::move(queue.front());queue.pop_front();}
+            std::unique_lock lock(queueMutex);
+            const auto ready=[this]{return !active||!queue.empty();};
+           #if defined(SYZYGY_SOURCE_ONLY)
+            if(source&&!wake.wait_for(lock,std::chrono::milliseconds(50),ready)){
+                lock.unlock();
+                source->collect();
+                continue;
+            }
+           #endif
+            wake.wait(lock,ready);
+            if(!active)break;
+            task=std::move(queue.front());queue.pop_front();
+        }
         try{task();}catch(const std::exception& e){fail(e.what());}
     }}
     void message(const juce::var& m){const auto kind=m["t"].toString();

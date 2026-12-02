@@ -1,0 +1,185 @@
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <span>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+#if defined(SYZYGY_GRAIN_PROFILE)
+#include <chrono>
+#endif
+
+namespace syzygy::experimental {
+
+// Experimental replacement for the grain-boundary search only. It never owns
+// samples, advances transport, changes a clock, or opens an output device.
+// Not linked into the application until per-deck integration is validated.
+class StereoGrainSearch {
+public:
+#if defined(SYZYGY_GRAIN_PROFILE)
+    // Finite test target only; no production clock or real-time telemetry.
+    struct Profile {std::uint64_t calls=0,candidates=0;double milliseconds=0;};
+    static Profile& profile()noexcept{static thread_local Profile value;return value;}
+#endif
+    struct Query {
+        std::span<const float> left, right;
+        double trackRate = 48000, outputRate = 48000;
+        double previousStartSeconds = 0, desiredStartSeconds = 0;
+        int overlapFrames = 360;
+    };
+    enum class Status { invalidInput, boundaryFallback, quietFallback, noMatch, matched };
+    struct Result {
+        double startSeconds = 0, score = 0;
+        int shiftFrames = 0, candidateCount = 0, channelsUsed = 0;
+        Status status = Status::invalidInput;
+    };
+
+    static Result find(const Query& q, bool dcInvariant=true, bool packedStereo=true) noexcept {
+#if defined(SYZYGY_GRAIN_PROFILE)
+        struct TimedSearch {
+            std::chrono::steady_clock::time_point begin=std::chrono::steady_clock::now();
+            ~TimedSearch(){auto& p=profile();++p.calls;p.milliseconds+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();}
+        } timedSearch;
+#endif
+        Result result;
+        if (!std::isfinite(q.desiredStartSeconds)) return result;
+        result.startSeconds = q.desiredStartSeconds;
+        // Bounds make conversion and real-time work finite before any casts.
+        if (!std::isfinite(q.trackRate) || !std::isfinite(q.outputRate)
+            || !std::isfinite(q.previousStartSeconds)
+            || q.trackRate < 8000 || q.trackRate > 192000
+            || q.outputRate < 8000 || q.outputRate > 192000
+            || q.overlapFrames < 1 || q.overlapFrames > 5760
+            || q.left.empty()) return result;
+        const int window = static_cast<int>(std::floor(.015 * q.outputRate + .5));
+        const int reach = static_cast<int>(std::floor(.0125 * q.trackRate + .5));
+        const double stride = q.trackRate / q.outputRate;
+        const double reference = q.previousStartSeconds * q.trackRate + q.overlapFrames * stride;
+        const double desired = q.desiredStartSeconds * q.trackRate;
+        const auto size = q.right.empty() ? q.left.size() : std::min(q.left.size(), q.right.size());
+        if (!std::isfinite(reference) || !std::isfinite(desired)
+            || reference < 0 || desired - reach < 0
+            || reference + window * stride + 2 >= static_cast<double>(size)
+            || desired + reach + window * stride + 2 >= static_cast<double>(size)) {
+            result.status = Status::boundaryFallback;
+            return result;
+        }
+        const std::array<std::span<const float>, 2> channels { q.left, q.right };
+        // Fixed stack scratch, filled only for active corrected searches. PCM is
+        // immutable for this call; reference samples need not be indexed again
+        // for every candidate. 15 ms at the numeric 192 kHz bound = 2880.
+        constexpr int maximumWindow=2880;
+        if(window>maximumWindow)return result;
+        std::array<std::array<double,maximumWindow>,2> referenceSamples;
+        std::array<double, 2> referenceEnergy {}, referenceMean {};
+        std::array<bool, 2> active {};
+        for (int channel = 0; channel < 2; ++channel) {
+            if (channels[channel].empty()) continue;
+            double energy = 0;
+            for (int i = 0; i < window; ++i) {
+                const double sample = channels[channel][static_cast<std::size_t>(reference + i * stride)];
+                if (!std::isfinite(sample)) return result;
+                if(dcInvariant){
+                    referenceSamples[channel][static_cast<std::size_t>(i)]=sample;
+                    const double delta=sample-referenceMean[channel];
+                    referenceMean[channel]+=delta/(i+1);
+                    energy+=delta*(sample-referenceMean[channel]);
+                }else energy += sample * sample;
+            }
+            referenceEnergy[channel] = energy;
+            if(dcInvariant)for(int i=0;i<window;++i)referenceSamples[channel][static_cast<std::size_t>(i)]-=referenceMean[channel];
+            // Ignore references without AC activity in corrected mode; never collapse stereo to L+R, which
+            // loses anti-phase material. Normalize each audible channel so a
+            // quiet but valid right channel participates in the decision.
+            active[channel] = energy > window * 1e-12;
+            result.channelsUsed += active[channel] ? 1 : 0;
+        }
+        if (result.channelsUsed == 0) {
+            result.status = Status::quietFallback;
+            return result;
+        }
+        const double lag = reference - desired;
+        const double lower = std::abs(lag) > .7 * reach && lag < 0 ? -.35 * reach : -reach;
+        const double upper = std::abs(lag) > .7 * reach && lag > 0 ? .35 * reach : reach;
+        double bestScore = -INFINITY;
+        int bestShift = 0;
+        const auto consider = [&](int shift) {
+            if (shift < lower || shift > upper) return;
+            double score = 0;
+            if(dcInvariant){
+                std::array<double,2> dot{},energy{},sum{},baseline{};
+                for(int channel=0;channel<2;++channel)if(active[channel])baseline[channel]=channels[channel][static_cast<std::size_t>(desired+shift)];
+#if defined(_M_X64) || defined(__SSE2__)
+                if(packedStereo&&active[0]&&active[1]){
+                    // Two independent channels, not a horizontal reduction:
+                    // each lane retains the exact scalar sample/operation order.
+                    const auto origin=_mm_set_pd(baseline[1],baseline[0]);
+                    auto sums=_mm_setzero_pd(),energies=_mm_setzero_pd(),dots=_mm_setzero_pd();
+                    const auto finiteLimit=_mm_set1_pd(std::numeric_limits<double>::max());
+                    const auto sign=_mm_set1_pd(-0.0);
+                    for(int i=0;i<window;++i){
+                        const auto b=static_cast<std::size_t>(desired+shift+i*stride);
+                        const auto sample=_mm_set_pd(channels[1][b],channels[0][b]);
+                        if(_mm_movemask_pd(_mm_cmple_pd(_mm_andnot_pd(sign,sample),finiteLimit))!=3)return;
+                        const auto value=_mm_sub_pd(sample,origin);
+                        const auto previous=_mm_set_pd(referenceSamples[1][static_cast<std::size_t>(i)],referenceSamples[0][static_cast<std::size_t>(i)]);
+                        sums=_mm_add_pd(sums,value);energies=_mm_add_pd(energies,_mm_mul_pd(value,value));dots=_mm_add_pd(dots,_mm_mul_pd(previous,value));
+                    }
+                    _mm_storeu_pd(sum.data(),sums);_mm_storeu_pd(energy.data(),energies);_mm_storeu_pd(dot.data(),dots);
+                }else
+#else
+                (void)packedStereo;
+#endif
+                // Scalar/one-active-channel fallback has the same arithmetic.
+                for(int channel=0;channel<2;++channel)if(active[channel]){
+                    for (int i = 0; i < window; ++i) {
+                        const auto b = static_cast<std::size_t>(desired + shift + i * stride);
+                        const double sample=channels[channel][b];if(!std::isfinite(sample))return;
+                        // One shifted value is exactly zero; cancellation of
+                        // this variance is bounded by window, not DC magnitude.
+                        const double value=sample-baseline[channel];
+                        sum[channel]+=value;energy[channel]+=value*value;
+                        dot[channel]+=referenceSamples[channel][static_cast<std::size_t>(i)]*value;
+                    }
+                }
+                for(int channel=0;channel<2;++channel)if(active[channel]){
+                    // An active reference facing a constant candidate contributes zero,
+                    // rather than disappearing from the stereo denominator.
+                    const double variance=std::max(0.0,energy[channel]-sum[channel]*sum[channel]/window);
+                    if(variance>window*1e-12)score+=dot[channel]/std::sqrt(variance*referenceEnergy[channel]);
+                }
+            }else for(int channel=0;channel<2;++channel){
+                if(!active[channel])continue;double dot=0,energy=0;
+                // Keep native-reference arithmetic and sample ordering intact.
+                for(int i=0;i<window;++i){
+                    const auto a=static_cast<std::size_t>(reference+i*stride),b=static_cast<std::size_t>(desired+shift+i*stride);
+                    const double sample=channels[channel][b];if(!std::isfinite(sample))return;
+                    dot+=channels[channel][a]*sample;energy+=sample*sample;
+                }
+                score+=dot/std::sqrt((energy+1e-9)*(referenceEnergy[channel]+1e-9));
+            }
+            score = score / result.channelsUsed - .02 * std::abs(shift) / reach;
+            ++result.candidateCount;
+#if defined(SYZYGY_GRAIN_PROFILE)
+            ++profile().candidates;
+#endif
+            // Strict comparison preserves deterministic first-winner ordering.
+            if (score > bestScore) { bestScore = score; bestShift = shift; }
+        };
+        for (int shift = -reach; shift <= reach; shift += 8) consider(shift);
+        const int first = std::max(-reach, bestShift - 7), last = std::min(reach, bestShift + 7);
+        for (int shift = first; shift <= last; ++shift) consider(shift);
+        result.score = std::isfinite(bestScore) ? bestScore : 0;
+        result.status = Status::noMatch;
+        if (bestScore > 0) {
+            result.shiftFrames = bestShift;
+            result.startSeconds += bestShift / q.trackRate;
+            result.status = Status::matched;
+        }
+        return result;
+    }
+};
+}
