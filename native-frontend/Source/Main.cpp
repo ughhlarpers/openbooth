@@ -1448,9 +1448,15 @@ public:
             const auto began=Time::getMillisecondCounterHiRes();
             auto finish=[this,booth,out,checks](bool ok,const String& message){
                 testTimer->stopTimer();
+                const auto finalState=booth->engine.snapshot();
+                const auto finalCue=booth->engine.sourcePhonesPeak();
                 booth->stopAudio();
                 syzygy::writeJson(out,syzygy::object({{"status",ok?"PASS":"FAIL"},{"message",message},
                     {"step",checks->step},{"audioDeviceOpened",false},{"legacyEngineLaunched",false},
+                    {"programmePeak",finalState.programmePeak},{"cuePeak",finalCue},{"mainsPeak",finalState.mainsPeak},
+                    {"programmeFrames",finalState.programmeFrames},{"checkStartFrame",checks->repeatStart},
+                    {"deckPlaying",finalState.decks[0].playing},{"deckPosition",finalState.decks[0].pos},
+                    {"effect",booth->fx.effect.getSelectedId()},{"effectOn",booth->fx.on.getToggleState()},
                     {"privateCueSeparated",checks->privateCue},{"seekApplied",checks->seek},
                     {"recordedProgrammeOnly",checks->recorded},{"liveLoopEdit",checks->loop},{"liveMasterTempo",checks->tempo},{"liveNudge",checks->nudge},
                     {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"sourcePingPong",checks->pingPong},{"sourceSpiral",checks->spiral},{"timedWait",checks->waited},{"timedPause",checks->timed},{"wavFrames",checks->frames},{"recording",checks->recoveredReport},
