@@ -1,0 +1,8 @@
+{$DOMAIN} {
+    header Strict-Transport-Security "max-age=604800"
+    reverse_proxy {$UPSTREAM:signal:8787} {
+        # Overwrite untrusted inbound values. Node trusts this ONLY on its
+        # private Compose network; never publish the Node port with this on.
+        header_up X-Syzygy-Client-IP {remote_host}
+    }
+}

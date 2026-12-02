@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.log
+test-output
+node_modules
+.git

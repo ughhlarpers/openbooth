@@ -1,0 +1,26 @@
+#include "FollowJournal.h"
+#include "SessionTests.h"
+namespace syzygy {
+juce::var followJournalTests(){
+    juce::Array<juce::var> rows;
+    const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+    const auto run=[&](const char* name,const std::function<void()>& fn){try{fn();rows.add(object({{"case",name},{"status","PASS"}}));}catch(const std::exception& e){rows.add(object({{"case",name},{"status","FAIL"},{"error",juce::String(e.what())}}));}};
+    const auto load=[](int seq=1){return object({{"t","deck-load"},{"deck",1},{"peer","aaaa"},{"seq",seq},{"at",100.},{"identity",juce::String::repeatedString("a",64)},{"duration",60.}});};
+    const auto fact=[](juce::String author,int seq,double at){return object({{"t","deck-follow"},{"deck",1},{"peer",author},{"seq",seq},{"at",at},{"loadPeer","aaaa"},{"loadSeq",1},{"sourceDeck",0},{"sourceLoadPeer","dddd"},{"sourceLoadSeq",1},{"rate",1.1},{"change",object({{"at",at},{"from",1.},{"to",1.1}})}});};
+    run("Author sequences and cross-author ties converge in every delivery order",[&]{
+        std::array<juce::var,4> facts{fact("aaaa",2,300),fact("aaaa",3,100),fact("bbbb",1,150),fact("cccc",1,150)};std::array<int,4> order{0,1,2,3};
+        do{FollowJournal j;for(int i:order)j.ingest(facts[static_cast<size_t>(i)]);require(j.winner(load())["peer"].toString()=="cccc","Delivery order changed winner");require(j.ingest(facts[1])==FollowJournal::Result::duplicate,"Duplicate accepted");}while(std::next_permutation(order.begin(),order.end()));
+    });
+    run("Snapshots retain losing authors and reject obsolete retransmissions",[&]{FollowJournal j;j.ingest(fact("aaaa",3,100));j.ingest(fact("bbbb",1,150));FollowJournal restored;for(const auto& f:j.snapshot())restored.ingest(f);require(restored.ingest(fact("aaaa",2,500))==FollowJournal::Result::duplicate,"Old sequence accepted after recovery");require(restored.winner(load())["peer"].toString()=="bbbb","Old event restored after recovery");});
+    run("Eligibility is checked before choosing the winning source request",[&]{FollowJournal j;j.ingest(fact("bbbb",1,100));auto obsolete=fact("cccc",1,200);obsolete.getDynamicObject()->setProperty("sourceLoadSeq",2);j.ingest(obsolete);const auto selected=j.winner(load(),[](const auto& f){return static_cast<int>(f["sourceLoadSeq"])==1;});require(selected["peer"].toString()=="bbbb","Ineligible source hid usable request");});
+    run("Requests before loads survive and track generations retire old requests",[&]{FollowJournal j;j.ingest(fact("bbbb",1,100));j.observeLoad(load());require(j.winner(load()).isObject(),"Early request lost");j.observeLoad(load(2));require(j.winner(load(2)).isVoid()&&j.snapshot().isEmpty(),"Old load leaked");require(j.ingest(fact("bbbb",2,200))==FollowJournal::Result::duplicate,"Obsolete load restored");});
+    run("Malformed numeric values, identities and self references are rejected",[&]{
+        const auto reject=[&](const char* key,juce::var value){auto f=fact("aaaa",2,100);f.getDynamicObject()->setProperty(key,value);require(!validFollowFact(f),"Malformed follow accepted");};
+        reject("seq",1);reject("seq",2.5);reject("deck",4);reject("sourceDeck",1);reject("peer","INVALID");reject("loadSeq",0);reject("sourceLoadSeq",0);reject("rate",0.);reject("rate",9.);reject("rate",std::numeric_limits<double>::quiet_NaN());reject("at",std::numeric_limits<double>::infinity());reject("change",object({{"at",100},{"from",1},{"to","1.2"}}));
+        require(validFollowFact(fact("bbbb",1,100)),"Foreign-author sequence incorrectly constrained");
+    });
+    run("Retained payload cannot alias input or retain unbounded fields",[&]{FollowJournal j;auto f=fact("bbbb",1,100);f.getDynamicObject()->setProperty("extra",juce::Array<juce::var>{1,2,3});f["change"].getDynamicObject()->setProperty("extra","discard");j.ingest(f);f["change"].getDynamicObject()->setProperty("to",5.);auto snapshot=j.snapshot();snapshot.getReference(0)["change"].getDynamicObject()->setProperty("to",6.);const auto w=j.winner(load());require(!w.hasProperty("extra")&&!w["change"].hasProperty("extra")&&static_cast<double>(w["change"]["to"])==1.1,"Retained state aliases caller");});
+    run("Bounded banks and authors release memory after track churn",[&]{FollowJournal j;for(int bank=1;bank<=8;++bank)for(int author=0;author<128;++author){auto f=fact("p"+juce::String(author).paddedLeft('0',3),1,200);f.getDynamicObject()->setProperty("loadSeq",bank);require(j.ingest(f)==FollowJournal::Result::retained,"Bounded request rejected");}require(j.snapshot().size()==1024,"Unexpected capacity");require(j.ingest(fact("zzzz",1,200))==FollowJournal::Result::full,"Author limit exceeded");auto ninth=fact("zzzz",1,200);ninth.getDynamicObject()->setProperty("loadSeq",9);require(j.ingest(ninth)==FollowJournal::Result::full,"Bank limit exceeded");j.observeLoad(load(20));require(j.empty(),"Track churn retained obsolete data");j.clear();require(j.empty()&&j.snapshot().isEmpty(),"Clear retained data");});
+    bool pass=true;for(const auto& row:rows)pass&=row["status"].toString()=="PASS";return object({{"status",pass?"PASS":"FAIL"},{"rows",rows},{"audioDeviceOpened",false},{"simulation",true}});
+}
+}

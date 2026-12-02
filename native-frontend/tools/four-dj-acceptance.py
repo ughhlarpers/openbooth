@@ -1,0 +1,123 @@
+"""Four real native Windows booths; isolated service/profiles, silent mains.
+
+Measures common-time native feedback, never recording start offsets or DACs.
+"""
+import argparse,array,hashlib,json,math,os,pathlib,struct,subprocess,time,wave
+
+p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path)
+a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
+clients={};commands={};evidence={};alignments={};service=None
+sources=[]
+for i in range(4):
+ source=out/('track-'+str(i)+'.wav');cycle=b''.join(struct.pack('<hh',int(9000*math.sin(2*math.pi*(220+i*110)*j/24000)),int(7000*math.sin(2*math.pi*(330+i*110)*j/24000))) for j in range(24000))
+ with wave.open(str(source),'wb') as f:f.setnchannels(2);f.setsampwidth(2);f.setframerate(24000);f.writeframes(cycle*60)
+ sources.append(source)
+digests=[hashlib.sha256(s.read_bytes()).hexdigest() for s in sources]
+prepared=dict(prepared=True,bpm=120.,firstBeatSec=0.,key='8A',variable=False,beats=[],threeBand='Hjxa'*1000,rgb='',hotCues=[dict(hotCue=1,timeSec=2.,comment='Prepared cue')])
+
+def report(n):
+ end=time.monotonic()+2
+ while True:
+  try:return json.loads((out/(n+'.json')).read_text(encoding='utf-8'))
+  except (OSError,ValueError):
+   if time.monotonic()>end:raise
+   time.sleep(.005)
+def state(n):return report(n)['session']
+def deck(n,i=0):return report(n)['decks'][i]
+def wait(test,label,seconds=15):
+ end=time.monotonic()+seconds
+ while time.monotonic()<end:
+  try:
+   value=test()
+   if value:return value
+  except (OSError,ValueError,KeyError,TypeError,IndexError,StopIteration):pass
+  time.sleep(.025)
+ raise AssertionError('Timed out: '+label)
+def command(n,data,ack=True):
+ commands[n].append(dict(id=len(commands[n])+1,command=data));target=out/(n+'.commands.json');temporary=target.with_suffix('.tmp');temporary.write_text(json.dumps(commands[n]));os.replace(temporary,target)
+ if ack:wait(lambda:report(n)['commandId']>=len(commands[n]),n+' input acknowledgement')
+def launch(n,mode,code=None):
+ config=out/(n+'.config.json');config.write_text(json.dumps(dict(service=url,mode=mode,code=code,peer=n*4,name='Test '+n,durationMs=100000,sharedTracks=True,iceServers=[])));commands[n]=[]
+ clients[n]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(n+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(n+'-profile'))},creationflags=subprocess.CREATE_NO_WINDOW)
+ wait(lambda:report(n)['audioReady'] and report(n)['recording'] and state(n)['phase']=='joined',n+' launch')
+def capture(label,names):evidence[label]={n:report(n) for n in names};print('PASS',label,flush=True)
+def values(n):return {v['path']:v['value'] for v in state(n)['controls']}
+def same_control(path,value,names):return all(abs(values(n).get(path,-1)-value)<1e-8 for n in names)
+def alignment(label,names):
+ rows=[];end=time.monotonic()+1.2
+ while time.monotonic()<end:
+  reports={n:report(n) for n in names};differences=[];points=[]
+  for i in range(4):
+   observed={}
+   for n,r in reports.items():
+    d=r['decks'][i];assert d['nativePlaying'] and d['rawHostNs']>0
+    at=r['session']['sessionNow']+(d['rawHostNs']-r['nativeNowNs'])/1e6
+    observed[n]=dict(at=at,position=d['rawPosition'],rate=d['rate'],rawHostNs=d['rawHostNs'])
+   common=max(v['at'] for v in observed.values());positions=[v['position']+(common-v['at'])*v['rate']/1000 for v in observed.values()]
+   differences.append((max(positions)-min(positions))*1000);points.append(observed)
+  rows.append(dict(differenceMs=differences,points=points));time.sleep(.1)
+ alignments[label]=rows
+ maximum=max(max(r['differenceMs']) for r in rows)
+ assert maximum<25,(label,maximum)
+ for i in range(4):
+  for n in names:assert len({r['points'][i][n]['rawHostNs'] for r in rows})>=3,'Not enough distinct render feedback'
+ print('PASS',label,'maximum native-feedback difference ms',maximum,flush=True)
+def programme(label,names):
+ for n in names:command(n,dict(t='begin-capture'))
+ time.sleep(.4)
+ for n in names:command(n,dict(t='finish-capture'))
+ for n in names:assert report(n)['capturedAudio']['finite'] and report(n)['capturedAudio']['rms']>.005
+ capture(label,names)
+
+try:
+ service=subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs'),'--four-dj'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW)
+ url=json.loads(service.stdout.readline())['url'];launch('a','host');code=state('a')['room']
+ for n in 'bcd':launch(n,'join',code)
+ names=list('abcd');wait(lambda:all(state(n)['compatiblePeers']==3 and state(n)['clockSettled'] and state(n)['transportPath']=='direct' for n in names),'four direct peers')
+ capture('fourNativeDirectMembers',names)
+ for i,n in enumerate(names):command(n,dict(t='load',deck=i,source=str(sources[i]),preparation={**prepared,'title':'Four-DJ track '+str(i)}),ack=False)
+ wait(lambda:all(all(d['ready'] for d in report(n)['decks']) for n in names),'sixteen ready native deck instances',30)
+ for n in names:
+  for i in range(4):
+   d=deck(n,i);assert d['identity']==digests[i] and d['prepared'] and not d['analysisWorker']
+   if n!=names[i]:assert d['sharedAnalysis']
+   assert all(deck(other,i)['analysisHash']==d['analysisHash'] for other in names)
+ capture('concurrentFourSourceTransfers',names)
+ for i,n in enumerate(names):command(n,dict(t='ui-control',path=f'ch{i}.fader',value=.5+i*.05),ack=False)
+ wait(lambda:all(same_control(f'ch{i}.fader',.5+i*.05,names) for i in range(4)),'four authors mixer')
+ at=state('a')['sessionNow']+100
+ for i,n in enumerate(names):command(n,dict(t='control',path='ch0.eqHi',value=.3+i*.1,at=at),ack=False)
+ wait(lambda:same_control('ch0.eqHi',.6,names),'four-author mixer tie')
+ at=state('a')['sessionNow']+100
+ for i,n in enumerate(names):command(n,dict(t='cue-edit',deck=0,slot=0,cue=dict(timeSec=3.+i,comment='Edited '+n,color=dict(r=20+i*50,g=80,b=180)),at=at),ack=False)
+ wait(lambda:all(deck(n)['cueBank'][0]['timeSec']==6. and deck(n)['cueBank'][0]['comment']=='Edited d' for n in names),'four-author hot cue tie')
+ command('c',dict(t='grid-input',deck=2,action='later'));wait(lambda:all(abs(deck(n,2)['gridOrigin']-.001)<1e-6 for n in names),'shared live grid')
+ command('d',dict(t='master-tempo',deck=3,on=False));wait(lambda:all(not deck(n,3)['masterTempo'] for n in names),'shared master tempo')
+ command('b',dict(t='color-param',value=.4));wait(lambda:all(abs(report(n)['colorControls']['scfx.param']-.4)<.001 for n in names),'shared color parameter')
+ command('a',dict(t='monitor',field='master',value=.65));command('a',dict(t='monitor',field='phones',value=.25))
+ assert report('a')['master']==.65 and report('a')['phonesLevel']==.25 and all(not any(report(n)['privateCue']) and report(n)['phonesLevel']==.7 and report(n)['master']==.8 for n in 'bcd')
+ capture('sharedEditsPrivateMonitoringValues',names)
+ for i,n in enumerate(names):command(n,dict(t='quantize',deck=i,on=False));command(n,dict(t='play',deck=i))
+ wait(lambda:all(all(d['nativePlaying'] for d in report(n)['decks']) for n in names),'four playing decks');command('d',dict(t='hot',deck=0,slot=0));wait(lambda:all(deck(n)['rawPosition']>=6. for n in names),'fourth DJ shared hot-cue trigger');time.sleep(.8);alignment('steadyFourClients',names);programme('fourIndependentProgrammeCaptures',names)
+ command('d',dict(t='reconnect'));wait(lambda:state('d')['phase']=='reconnecting','reconnect starts');wait(lambda:all(state(n)['compatiblePeers']==3 and state(n)['clockSettled'] for n in names),'four-peer recovery');time.sleep(.8);alignment('reconnectedFourClients',names);capture('reconnectRetainsState',names)
+ command('a',dict(t='disconnect'));survivors=list('bcd');wait(lambda:all(state(n)['authority']=='bbbb' and state(n)['compatiblePeers']==2 for n in survivors),'host succession')
+ launch('e','join',code);names=list('bcde');wait(lambda:all(all(d['ready'] and d['nativePlaying'] for d in report(n)['decks']) and state(n)['compatiblePeers']==3 and state(n)['clockSettled'] for n in names),'replacement fourth DJ cached source recovery',30)
+ assert all(deck('e',i)['sharedAnalysis'] and deck('e',i)['identity']==digests[i] for i in range(4));assert deck('e')['cueBank'][0]['comment']=='Edited d' and report('e')['privateCue']==[False]*4
+ command('e',dict(t='ui-control',path='ch3.eqLo',value=.44));wait(lambda:same_control('ch3.eqLo',.44,names),'new fourth DJ edits mixer');time.sleep(.8);alignment('successorFourClients',names);programme('successorProgrammeCaptures',names);capture('hostGoneReplacementFourthDj',names)
+ for n in clients:assert not report(n)['errors'] and report(n)['mainsPeak']==0
+ for n,proc in clients.items():
+  assert proc.wait(timeout=110)==0
+  r=report(n);assert r['status']=='CAPTURED' and r['recordingReport']['status']=='PASS' and r['recordingReport']['droppedFrames']==0
+  data=(out/(n+'.wav')).read_bytes();at=12;chunks={}
+  while at+8<=len(data):key,size=struct.unpack_from('<4sI',data,at);chunks[key]=data[at+8:at+8+size];at+=8+size+(size&1)
+  samples=array.array('f');samples.frombytes(chunks[b'data']);assert len(samples)>48000 and all(math.isfinite(v) for v in samples) and max(abs(v) for v in samples)>.01
+  assert r['recordingReport']['acceptedFrames']==r['recordingReport']['writtenFrames']==len(samples)//2
+ assert [hashlib.sha256(s.read_bytes()).hexdigest() for s in sources]==digests
+ (out/'result.json').write_text(json.dumps(dict(status='PASS',checks=list(evidence),alignmentMaxMs={k:max(max(r['differenceMs']) for r in rows) for k,rows in alignments.items()},recordings=len(clients),scope='Four simultaneous actual native Windows booths; local direct mesh, four-deck background transfer/playback, common-time native feedback, independent recordings and host succession/replacement. All hardware mains muted. Stereo test output: private monitor values checked, not physical multichannel CUE. Same PC; no WAN, DAC/listening, Mac, hardware or scalability performance claim.'),indent=2));print('ALL PASS',flush=True)
+except Exception as error:
+ (out/'result.json').write_text(json.dumps(dict(status='FAIL',error=str(error),checks=list(evidence)),indent=2));raise
+finally:
+ (out/'events.json').write_text(json.dumps(evidence,indent=2));(out/'alignment.json').write_text(json.dumps(alignments,indent=2))
+ for proc in clients.values():
+  if proc.poll() is None:proc.kill();proc.wait(timeout=5)
+ if service is not None and service.poll() is None:service.stdin.close();service.wait(timeout=8)

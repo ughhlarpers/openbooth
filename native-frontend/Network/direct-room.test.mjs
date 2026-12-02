@@ -1,0 +1,56 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {RoomClient} from './room-client.mjs';
+import {startPrivateService} from '../../services/private/server.mjs';
+const wait=async check=>{const end=Date.now()+12000;while(!check()){if(Date.now()>end)throw Error('Direct room timeout');await new Promise(r=>setTimeout(r,10));}};
+const config={iceServers:[]};
+test('real service and native peers: direct payloads, in-flight replay, relay fallback, reconnect and succession',async()=>{
+  const service=await startPrivateService({graceMs:1000});const events=[[],[]];
+  const [a,b]=events.map(out=>new RoomClient(e=>out.push(e)));
+  try{
+    await a.start({...config,service:service.url,mode:'host',peer:'aaaa'});await wait(()=>a.phase==='joined');
+    await b.start({...config,service:service.url,mode:'join',code:a.room,peer:'bbbb'});
+    await wait(()=>a.directPath()==='direct'&&b.directPath()==='direct');
+    const before=service.metrics().traffic.controlRelayBytes;
+    const original={t:'control',peer:'author',seq:17,at:1234,path:'ch0.fader',value:.7};
+    a.relay('bbbb',original);const bytes=Buffer.alloc(200003,7);b.sendBinary('aaaa',bytes);
+    await wait(()=>events[1].some(e=>e.t==='relay')&&events[0].some(e=>e.t==='binary'));
+    assert.deepEqual(events[1].find(e=>e.t==='relay').data,original);
+    assert.deepEqual(Buffer.from(events[0].find(e=>e.t==='binary').data,'base64'),bytes);
+    assert.equal(service.metrics().traffic.controlRelayBytes,before,'musical control must bypass service');
+    await wait(()=>[a,b].every(c=>[...c.directPeers.values()].every(r=>r.lanes.every(l=>l.pending.size===0))));
+    const ar=a.directPeers.get('bbbb'),oldId=ar.lanes[0].identity.toString('hex');
+    // Simulate a carrier accepting but losing packets immediately before failure.
+    const saved=ar.pc.send.bind(ar.pc),lost=[];ar.pc.send=(index,p)=>{lost.push(Buffer.from(p));return true;};
+    a.relay('bbbb',{t:'pause',seq:18});a.sendBinary('bbbb',Buffer.from('in-flight chunk'));ar.pc.send=saved;ar.pc.close();
+    await wait(()=>events[1].some(e=>e.data?.seq===18)&&events[1].some(e=>e.t==='binary'));
+    assert.equal(a.directPath(),'relay');
+    for(const packet of lost)for(const lane of b.directPeers.get('aaaa').lanes)lane.receive(packet);
+    assert.equal(events[1].filter(e=>e.data?.seq===18).length,1);
+    b.relay('aaaa',{t:'after-fallback',seq:19});await wait(()=>events[0].some(e=>e.data?.seq===19));
+    a.reconnect();await wait(()=>a.phase==='reconnecting');await wait(()=>a.phase==='joined'&&a.directPath()==='direct'&&b.directPath()==='direct');
+    assert.notEqual(a.directPeers.get('bbbb').lanes[0].identity.toString('hex'),oldId,'reconnect gets a fresh carrier generation');
+    a.handoff('bbbb');await wait(()=>a.host==='bbbb'&&b.host==='bbbb');
+    a.stop();await wait(()=>!b.peers.has('aaaa'));assert.equal(b.directPeers.size,0);assert.equal(b.host,'bbbb');
+    assert.ok(events.flat().every(e=>!('secret'in e)&&!('pkey'in e)));
+  }finally{a.stop(false);b.stop(false);await service.close();}
+});
+test('missing native library and relay-only peer remain usable',async()=>{
+  const service=await startPrivateService();const events=[];
+  const a=new RoomClient(()=>{},{rtcLoader:async()=>{throw Error('Not installed');}}),b=new RoomClient(e=>events.push(e),{direct:false});
+  try{
+    await a.start({...config,service:service.url,mode:'host',peer:'aaaa'});await wait(()=>a.phase==='joined');
+    await b.start({...config,service:service.url,mode:'join',code:a.room,peer:'bbbb'});await wait(()=>b.phase==='joined'&&a.peers.has('bbbb'));
+    a.relay('bbbb',{t:'still-works'});await wait(()=>events.some(e=>e.data?.t==='still-works'));assert.equal(a.directPath(),'relay');
+  }finally{a.stop(false);b.stop(false);await service.close();}
+});
+test('native-capable client does not start a connection for a relay-only peer',async()=>{
+  const service=await startPrivateService();const events=[];
+  const a=new RoomClient(()=>{}),b=new RoomClient(e=>events.push(e),{direct:false});
+  try{
+    await a.start({...config,service:service.url,mode:'host',peer:'aaaa'});await wait(()=>a.phase==='joined');assert.equal(a.rtcPromise,undefined);
+    await b.start({...config,service:service.url,mode:'join',code:a.room,peer:'bbbb'});await wait(()=>a.directPeers.get('bbbb')?.announced);
+    assert.equal(a.directPeers.get('bbbb').pc,undefined);assert.equal(a.directPeers.get('bbbb').lanes,undefined);
+    a.relay('bbbb',{t:'legacy-carrier'});await wait(()=>events.some(e=>e.data?.t==='legacy-carrier'));
+  }finally{a.stop(false);b.stop(false);await service.close();}
+});

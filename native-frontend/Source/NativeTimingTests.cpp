@@ -1,0 +1,19 @@
+#include "NativeTiming.h"
+#include "SessionTests.h"
+namespace syzygy {
+juce::var nativeTimingTests(){
+    juce::Array<juce::var> rows;const auto require=[](bool ok){if(!ok)throw std::runtime_error("Native timing contract failed");};
+    const auto run=[&](const char* name,const std::function<void()>& test){try{test();rows.add(object({{"case",name},{"status","PASS"}}));}catch(const std::exception& e){rows.add(object({{"case",name},{"status","FAIL"},{"error",juce::String(e.what())}}));}};
+    run("Render frame seconds map both before and after a host/frame anchor",[&]{NativeFrameAnchor a{10000000000,48000,48000,true};require(*nativeRenderHostNs(a,2)==11000000000.&&*nativeRenderHostNs(a,.5)==9500000000.);});
+    run("The native output rate determines mapping, independent of track/capture rate",[&]{NativeFrameAnchor a{2000000000,96000,96000,true};require(*nativeRenderHostNs(a,1.25)==2250000000.);});
+    run("Missing or invalid native clock data never creates a correlation",[&]{NativeFrameAnchor a;require(!nativeRenderHostNs(a,1));a={0,48000,0,true};require(!nativeRenderHostNs(a,1));a={10000000000,48000,48000,true};require(!nativeRenderHostNs(a,-1)&&!nativeRenderHostNs(a,std::numeric_limits<double>::quiet_NaN()));});
+    run("Shared placement waits for a real rendered frame, not just time probes",[&]{require(!nativeRenderClockReady({0,0,48000,true})&&!nativeRenderClockReady({1000000,480,48000,false})&&!nativeRenderClockReady({1000000,480,0,true})&&!nativeRenderClockReady({1000000,std::numeric_limits<double>::infinity(),48000,true})&&nativeRenderClockReady({1000000,480,48000,true}));});
+    const auto event=object({{"t","deck"},{"r","pos"},{"deck",2},{"pos",1.25},{"rawPos",33.25},{"ctxTime",2.},{"trim",1.0001},{"jog",true}});
+    run("Servo uses raw position while display position and jog/trim stay available",[&]{const auto s=nativeServoSample(event,{10000000000,48000,48000,true},42,7,123);require(s&&s->position==1.25&&s->rawPosition==33.25&&s->jogging&&s->trim==1.0001&&s->renderHostNs==11000000000.&&s->trackId==42&&s->sequence==7&&s->receivedMonoNs==123);});
+    run("Absent raw position falls back to pos; absent trim retains policy fallback",[&]{auto e=event.clone();e.getDynamicObject()->removeProperty("rawPos");e.getDynamicObject()->removeProperty("trim");const auto s=nativeServoSample(e,{10000000000,48000,48000,true},42,7,123);require(s&&s->rawPosition==1.25&&std::isnan(s->trim));});
+    run("Malformed per-deck reports cannot reach correction",[&]{for(const auto* field:{"deck","ctxTime","pos","rawPos"}){auto e=event.clone();e.getDynamicObject()->setProperty(field,std::numeric_limits<double>::infinity());require(!nativeServoSample(e,{10000000000,48000,48000,true},42,7,123));}});
+    run("Jog release anchors retain render position and output-clock correlation",[&]{const auto e=object({{"t","deck"},{"r","anchored"},{"deck",1},{"pos",5.25},{"ctxTime",2.}});const auto a=nativeAnchorSample(e,{10000000000,48000,48000,true},17,3,99);require(a&&a->deck==1&&a->trackId==17&&a->position==5.25&&a->renderHostNs==11000000000.&&a->sequence==3&&a->receivedMonoNs==99&&a->correlated);require(!nativeAnchorSample(event,{10000000000,48000,48000,true},17,3,99));});
+    run("Uncorrelated or malformed release anchors cannot masquerade as current time",[&]{auto e=object({{"t","deck"},{"r","anchored"},{"deck",1},{"pos",25.25},{"ctxTime",2.}});const auto a=nativeAnchorSample(e,{},17,3,99);require(a&&!a->correlated&&a->renderHostNs==0);for(const auto* f:{"deck","pos","ctxTime"}){auto bad=e.clone();bad.getDynamicObject()->setProperty(f,std::numeric_limits<double>::quiet_NaN());require(!nativeAnchorSample(bad,{},17,3,99));}e.getDynamicObject()->setProperty("deck",1.5);require(!nativeAnchorSample(e,{},17,3,99));});
+    bool pass=true;for(const auto& row:rows)pass&=row["status"].toString()=="PASS";return object({{"status",pass?"PASS":"FAIL"},{"rows",rows},{"audioDeviceOpened",false}});
+}
+}

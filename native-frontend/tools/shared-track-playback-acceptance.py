@@ -1,0 +1,117 @@
+"""Actual native load -> analysis transfer -> decode/upload -> shared transport.
+
+Two isolated clients, silent hardware gates; no physical listening/WAN claim.
+"""
+import argparse,array,base64,hashlib,json,math,os,pathlib,shutil,struct,subprocess,tempfile,time,wave
+p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
+source=out/'native-analysis-track.wav';data=array.array('h')
+for i in range(24000*24):
+ t=i/24000;phase=t%.5;kick=.6*math.exp(-phase*35)*math.sin(2*math.pi*100*t)
+ data.extend((int(25000*(kick+.06*math.sin(2*math.pi*440*t))),int(25000*(kick+.06*math.sin(2*math.pi*660*t)))))
+with wave.open(str(source),'wb') as f:f.setnchannels(2);f.setsampwidth(2);f.setframerate(24000);f.writeframes(data.tobytes())
+identity=hashlib.sha256(source.read_bytes()).hexdigest();override=out/'b-profile/SyzygyNativePreview/grids-v1'/f'{identity}.json';override.parent.mkdir(parents=True);override.write_text(json.dumps({'bpm':90,'origin':.75,'variable':False,'beats':[]}))
+service=subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW)
+clients={};commands={};evidence={}
+def report(name):
+ end=time.monotonic()+2
+ while True:
+  try:return json.loads((out/(name+'.json')).read_text(encoding='utf-8'))
+  except (FileNotFoundError,PermissionError,json.JSONDecodeError):
+   if time.monotonic()>end:raise
+   time.sleep(.005)
+def state(name):return report(name)['session']
+def deck(name,i=0):return report(name)['decks'][i]
+def wait(predicate,seconds=14):
+ end=time.monotonic()+seconds
+ while time.monotonic()<end:
+  try:
+   v=predicate()
+   if v:return v
+  except (FileNotFoundError,PermissionError,json.JSONDecodeError):pass
+  time.sleep(.025)
+ raise AssertionError('Timed out waiting for native shared track evidence')
+def command(name,c):
+ rows=commands[name];rows.append({'id':len(rows)+1,'command':c});dest=out/(name+'.commands.json');tmp=dest.with_suffix('.tmp');tmp.write_text(json.dumps(rows));end=time.monotonic()+2
+ while True:
+  try:os.replace(tmp,dest);return
+  except PermissionError:
+   if time.monotonic()>end:raise
+   time.sleep(.025)
+def launch(name,mode,code=None):
+ config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':name*4,'name':name,'durationMs':40000,'sharedTracks':True}));commands[name]=[]
+ clients[name]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(name+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))},creationflags=subprocess.CREATE_NO_WINDOW)
+ wait(lambda:report(name).get('audioReady') and report(name).get('recording') and state(name)['phase']=='joined')
+def sample_alignment(label,seconds=1):
+ rows=[];until=time.monotonic()+seconds
+ while time.monotonic()<until:
+  ra,rb=report('a'),report('b');a,b=ra['decks'][0],rb['decks'][0];at=max(a['sessionAtPosition'],b['sessionAtPosition']);pa=a['position']+(at-a['sessionAtPosition'])*a['rate']/1000;pb=b['position']+(at-b['sessionAtPosition'])*b['rate']/1000
+  raw_at_a=ra['session']['sessionNow']+(a['rawHostNs']-ra['nativeNowNs'])/1e6;raw_at_b=rb['session']['sessionNow']+(b['rawHostNs']-rb['nativeNowNs'])/1e6;raw_at=max(raw_at_a,raw_at_b);raw_a=a['rawPosition']+(raw_at-raw_at_a)*a['rate']/1000;raw_b=b['rawPosition']+(raw_at-raw_at_b)*b['rate']/1000
+  rows.append({'rawAt':raw_at,'rawA':raw_a,'rawB':raw_b,'rawDifferenceMs':(raw_a-raw_b)*1000,'rawSampleAgeA':ra['session']['sessionNow']-raw_at_a,'rawSampleAgeB':rb['session']['sessionNow']-raw_at_b,'at':at,'a':pa,'b':pb,'differenceMs':(pa-pb)*1000,'messageA':report('a')['message'],'messageB':report('b')['message'],'nativeAnchorErrorA':a['position']-(a['anchorPos']+(a['nativeNs']-a['anchorNs'])*1e-9*a['rate']),'nativeAnchorErrorB':b['position']-(b['anchorPos']+(b['nativeNs']-b['anchorNs'])*1e-9*b['rate'])});time.sleep(.1)
+ assert all('Deck timing report differs' not in r['messageA'] and 'Deck timing report differs' not in r['messageB'] for r in rows),rows
+ evidence[label]=rows;return max(abs(r['differenceMs']) for r in rows)
+try:
+ url=json.loads(service.stdout.readline())['url'];launch('a','host');launch('b','join',state('a')['room']);wait(lambda:state('b')['clockSynced'] and state('a')['compatiblePeers']==1)
+ command('a',{'t':'load','deck':0,'source':str(source)})
+ wait(lambda:deck('a')['ready'] and deck('b')['ready'] and deck('a')['identity']==deck('b')['identity']==identity,20)
+ a,b=deck('a'),deck('b');assert a['analysisWorker'] and not b['analysisWorker'] and b['sharedAnalysis'],(a,b)
+ assert a['analysisHash']==b['analysisHash'] and a['waveBytes']==b['waveBytes']>0 and a['gridBpm']==b['gridBpm']>0 and a['gridOrigin']==b['gridOrigin'] and b['gridBpm']!=90,(a,b)
+ evidence['prepared']={n:deck(n) for n in clients}
+ command('a',{'t':'play','deck':0});wait(lambda:all(deck(n)['nativePlaying'] for n in clients));time.sleep(.5);difference=sample_alignment('steady',1.2)
+ command('b',{'t':'play','deck':0});wait(lambda:all(not deck(n)['nativePlaying'] for n in clients));time.sleep(.2);assert abs(deck('a')['position']-deck('b')['position'])<.01
+ command('a',{'t':'seek','deck':0,'position':5.5});wait(lambda:all(abs(deck(n)['position']-5.5)<.005 for n in clients))
+ command('b',{'t':'play','deck':0});wait(lambda:all(deck(n)['nativePlaying'] for n in clients));command('a',{'t':'rate','deck':0,'value':1.05});wait(lambda:all(abs(deck(n)['rate']-1.05)<1e-8 for n in clients));time.sleep(.5);difference=max(difference,sample_alignment('pitch',1))
+ command('b',{'t':'reconnect'});wait(lambda:state('b')['phase']=='reconnecting');wait(lambda:state('b')['phase']=='joined' and state('b')['compatiblePeers']==1);time.sleep(.5);difference=max(difference,sample_alignment('reconnected',1))
+ before_restart=state('a')['deckFacts'];command('b',{'t':'restart-audio'});wait(lambda:not report('b')['audioReady']);wait(lambda:report('b')['audioReady'] and deck('b')['ready'] and deck('b')['nativePlaying']);time.sleep(.5);difference=max(difference,sample_alignment('audioRestart',.8));assert state('a')['deckFacts']==before_restart
+ evidence['maximumNativeDifferenceMs']=difference;assert difference<25,('Native alignment difference',difference)
+ command('a',{'t':'play','deck':0});wait(lambda:all(not deck(n)['nativePlaying'] for n in clients));command('a',{'t':'unload','deck':0});wait(lambda:all(not deck(n)['identity'] for n in clients))
+ # Prepared cue metadata and same-file personal-library isolation.
+ prepared={'prepared':True,'bpm':128.,'firstBeatSec':.25,'key':'6A','title':'Prepared shared track','artist':'Acceptance','variable':False,'beats':[],'threeBand':base64.b64encode(bytes([30,60,90])*100).decode(),'rgb':'','hotCues':[{'hotCue':1,'timeSec':1.25,'comment':'Intro','color':{'r':12,'g':34,'b':56}}]}
+ command('a',{'t':'load','deck':0,'source':str(source),'preparation':prepared});wait(lambda:all(deck(n)['ready'] and deck(n)['gridBpm']==128 for n in clients))
+ shared_stamp=state('a')['deckFacts'];bank_before={n:deck(n) for n in clients};assert all(deck(n)['cueA']==1.25 and deck(n)['cueLabelA']=='Intro' and deck(n)['cueColorA']==0xff0c2238 for n in clients)
+ personal={**prepared,'bpm':90.,'firstBeatSec':.75,'hotCues':[]};command('b',{'t':'load','deck':0,'source':str(source),'preparation':personal});time.sleep(.3);wait(lambda:deck('b')['ready'] and deck('b')['gridBpm']==128 and deck('b')['cueA']==1.25);assert state('a')['deckFacts']==shared_stamp
+ command('b',{'t':'hot','deck':0,'slot':0});wait(lambda:all(deck(n)['nativePlaying'] for n in clients));time.sleep(.4);difference=max(difference,sample_alignment('preparedCue',.7));command('a',{'t':'play','deck':0});wait(lambda:all(not deck(n)['nativePlaying'] for n in clients))
+ changed=out/'second-track.wav';payload=bytearray(source.read_bytes());payload[-1]^=1;changed.write_bytes(payload);second_identity=hashlib.sha256(payload).hexdigest()
+ command('a',{'t':'load','deck':1,'source':str(source),'preparation':{**prepared,'bpm':132.}});command('a',{'t':'load','deck':1,'source':str(changed),'preparation':{**prepared,'bpm':134.}})
+ wait(lambda:all(deck(n,1)['ready'] and deck(n,1)['identity']==second_identity and deck(n,1)['gridBpm']==134 for n in clients));evidence['preparedCueBank']=bank_before;evidence['rapidReplacement']={n:deck(n,1) for n in clients};assert difference<25
+ command('a',{'t':'play','deck':1});wait(lambda:all(deck(n,1)['nativePlaying'] for n in clients));before={n:deck(n,1)['position'] for n in clients}
+ command('a',{'t':'load','deck':2,'source':str(changed),'preparation':{**prepared,'bpm':134.}});command('b',{'t':'load','deck':3,'source':str(source),'preparation':{**prepared,'bpm':136.}})
+ wait(lambda:all(deck(n,d)['ready'] for n in clients for d in range(4)));time.sleep(.5)
+ assert all(deck(n,1)['nativePlaying'] and deck(n,1)['position']>before[n]+.3 for n in clients), 'Same-bundle load interrupted an existing deck'
+ assert all(deck(n,2)['analysisHash']==deck(n,1)['analysisHash'] and deck(n,3)['gridBpm']==90 and deck(n,3)['gridOrigin']==.75 for n in clients)
+ evidence['fourDecks']={n:report(n)['decks'] for n in clients};command('a',{'t':'play','deck':1});wait(lambda:all(not deck(n,1)['nativePlaying'] for n in clients))
+ for d in range(4):command('a',{'t':'unload','deck':d})
+ wait(lambda:all(not deck(n,d)['identity'] for n in clients for d in range(4)))
+ (out/'events.json').write_text(json.dumps(evidence,indent=2))
+ for name,proc in clients.items():assert proc.wait(timeout=42)==0
+ audio={}
+ for name in clients:
+  r=report(name);assert r['status']=='CAPTURED' and not r['errors'] and r['mainsPeak']==0 and r['nativeServoDropped']==0 and sum(s['snaps'] for s in r['servo'])==0,r
+  issued=[row for row in r['nativeProtocol'] if row['direction']=='sent']
+  assert issued and all(row['frameAnchor']>0 and row['frameAnchorHostNs']>0 for row in issued),issued
+  evidence[name+'-nativePlacementReadiness']=issued
+  if name=='b':
+   cold=next(row for row in issued if row['epoch']==2 and row['message'].get('t')=='transport' and row['message']['deck']==0 and row['message']['playing']);assert cold['frameAnchor']>0 and cold['message']['ramp'];evidence['coldRestartPlacement']=cold
+  raw=(out/(name+'.wav')).read_bytes();at=12;chunks={}
+  while at+8<=len(raw):key,size=struct.unpack_from('<4sI',raw,at);chunks[key]=raw[at+8:at+8+size];at+=8+size+(size&1)
+  samples=array.array('f');samples.frombytes(chunks[b'data']);assert all(math.isfinite(v) for v in samples);rms=math.sqrt(sum(v*v for v in samples)/len(samples));assert rms>1e-4
+  assert r['recordingReport']['droppedFrames']==0 and r['recordingReport']['acceptedFrames']==r['recordingReport']['writtenFrames']==len(samples)//2
+  audio[name]={'rms':rms,'frames':len(samples)//2,'messageLoop':r['messageLoop']}
+ raw_difference=max(abs(row['rawDifferenceMs']) for rows in evidence.values() if isinstance(rows,list) for row in rows if isinstance(row,dict) and 'rawDifferenceMs' in row)
+ assert raw_difference<25,('Raw native alignment difference',raw_difference)
+ result={'maximumRawNativeDifferenceMs':raw_difference,'status':'PASS','maximumNativeDifferenceMs':difference,'audio':audio,'checks':['actual local fallback analysis','automatic encoded audio + analysis transfer','receiver bypasses analysis worker and local grid override','decoded native upload readiness','both DJs transport and paused seek','shared pitch state and native motion','shared placement waits for actual native render frames','reconnect during playback','local audio restart rejoins unchanged shared timeline','shared unload','prepared cue labels/colors and resolved trigger','same-file personal analysis cannot overwrite shared bank','rapid replacement ignores obsolete load','four shared prepared decks','same-bundle cache reuse preserves another playing deck','independent actual programme recordings'],'scope':'Two actual native clients on one Windows PC / isolated relay, hold=0/mainOut=0; native telemetry mapped to session time, no recording-start alignment correction','servoAttached':all(sum(s['samples'] for s in report(n)['servo'])>0 for n in clients),'WANTested':False,'physicalListeningTested':False}
+ (out/'events.json').write_text(json.dumps(evidence,indent=2))
+ (out/'result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
+except Exception as e:
+ (out/'result.json').write_text(json.dumps({'status':'FAIL','error':str(e)},indent=2));(out/'events.json').write_text(json.dumps(evidence,indent=2));raise
+finally:
+ for proc in clients.values():
+  if proc.poll() is None:proc.kill();proc.wait(timeout=5)
+ for name in clients:
+  try:
+   folder=pathlib.Path(report(name)['temporaryDirectory'])
+   if folder.is_dir() and not folder.is_symlink() and folder.name.startswith('SyzygyNative-') and folder.resolve().parent==pathlib.Path(tempfile.gettempdir()).resolve():shutil.rmtree(folder)
+  except (OSError,ValueError,KeyError):pass
+ if service.poll() is None:
+  service.stdin.close()
+  try:service.wait(timeout=5)
+  except subprocess.TimeoutExpired:service.kill();service.wait(timeout=5)

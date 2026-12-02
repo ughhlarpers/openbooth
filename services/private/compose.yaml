@@ -1,0 +1,43 @@
+services:
+  signal:
+    build: .
+    restart: unless-stopped
+    init: true
+    mem_limit: 256m
+    pids_limit: 64
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      TRUST_PROXY: "true"
+      ICE_SERVERS: ${ICE_SERVERS:-}
+      MAX_ROOMS: ${MAX_ROOMS:-100}
+      MAX_PEERS: ${MAX_PEERS:-2}
+      MAX_ROOMS_PER_IP: ${MAX_ROOMS_PER_IP:-10}
+      MAX_SOCKETS: ${MAX_SOCKETS:-400}
+      MAX_SOCKETS_PER_IP: ${MAX_SOCKETS_PER_IP:-16}
+      REQUESTS_PER_MINUTE: ${REQUESTS_PER_MINUTE:-180}
+      RECONNECT_GRACE_MS: ${RECONNECT_GRACE_MS:-15000}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+    expose: ["8787"]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8787/health').then(r=>{if(!r.ok)process.exit(1);return r.json()}).then(h=>{if(h.sessionProtocol!==21)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN to your session-service hostname}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      signal:
+        condition: service_healthy
+volumes:
+  caddy_data:
+  caddy_config:

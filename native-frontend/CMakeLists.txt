@@ -1,0 +1,38 @@
+cmake_minimum_required(VERSION 3.22)
+project(SyzygyNative VERSION 0.10.1 LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(JUCE_SOURCE_DIR "" CACHE PATH "Pinned JUCE 8.0.12 checkout")
+if(NOT EXISTS "${JUCE_SOURCE_DIR}/modules/juce_core/juce_core.h")
+  message(FATAL_ERROR "Set JUCE_SOURCE_DIR to a JUCE 8.0.12 checkout")
+endif()
+add_subdirectory("${JUCE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/juce" EXCLUDE_FROM_ALL)
+juce_add_gui_app(SyzygyNative PRODUCT_NAME "Syzygy Native Preview" COMPANY_NAME Syzygy
+  BUNDLE_ID org.syzygy.nativepreview VERSION ${PROJECT_VERSION}
+  ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Resources/syzygy-512.png")
+target_sources(SyzygyNative PRIVATE Source/Main.cpp Source/EngineFileHost.h Source/Waveform.h Source/GridEditor.h Source/UsbBrowser.h Source/LiveEngine.h Source/Mixer.h Source/OutputDevices.h Source/BeatFx.h Source/MidiRouter.h Source/MidiPanel.h Source/MidiTests.h Source/MappingOverlay.h Source/ProgrammeRecorder.h Source/RecorderTests.h Source/JogController.h Source/GestureTests.h)
+target_compile_definitions(SyzygyNative PRIVATE SYZYGY_VERSION="${PROJECT_VERSION}" JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+  JUCE_REPORT_APP_USAGE=0 JUCE_USE_MP3AUDIOFORMAT=0)
+target_sources(SyzygyNative PRIVATE Source/RoomBridge.h Source/SessionClock.h Source/ServoPolicy.h Source/ControlJournal.h Source/SharedSession.h Source/SessionTests.h)
+target_sources(SyzygyNative PRIVATE Source/SharedFollow.cpp Source/FollowJournal.cpp Source/SyncPolicy.cpp Source/GridJournal.cpp Source/JogJournal.cpp Source/CueJournal.cpp Source/ControlJournal.cpp Source/DeckTimeline.cpp Source/SharedAnalysis.cpp Source/SharedSession.cpp)
+target_sources(SyzygyNative PRIVATE Source/SessionClock.cpp Source/ServoPolicy.cpp)
+juce_add_console_app(SyzygyPolicyTests PRODUCT_NAME "Syzygy Policy Tests")
+target_sources(SyzygyPolicyTests PRIVATE Source/FollowJournalTests.cpp)
+target_sources(SyzygyPolicyTests PRIVATE Source/CursorPresenceTests.cpp)
+target_sources(SyzygyPolicyTests PRIVATE Source/LocalSyncTests.cpp)
+target_sources(SyzygyPolicyTests PRIVATE Source/QueueRetirementTests.cpp)
+target_sources(SyzygyPolicyTests PRIVATE Source/FollowJournal.cpp Source/SyncPolicy.cpp Source/SyncPolicyTests.cpp Source/PolicyTestMain.cpp Source/GridJournalTests.cpp Source/JogJournalTests.cpp Source/CueJournalTests.cpp Source/NativeTimingTests.cpp Source/SharedAnalysisTests.cpp Source/DeckTimelineTests.cpp Source/SessionTests.cpp Source/GridJournal.cpp Source/JogJournal.cpp Source/CueJournal.cpp Source/ControlJournal.cpp Source/DeckTimeline.cpp Source/SharedAnalysis.cpp)
+target_sources(SyzygyPolicyTests PRIVATE Source/SessionClock.cpp Source/ServoPolicy.cpp)
+target_compile_definitions(SyzygyPolicyTests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+target_link_libraries(SyzygyPolicyTests PRIVATE juce::juce_core juce::juce_cryptography juce::juce_recommended_config_flags)
+if(MSVC)
+  target_compile_options(SyzygyPolicyTests PRIVATE /utf-8)
+  # MSVC 14.44 ICEs in the policy-test JSON/oracle harness when optimized.
+  # This translation unit is never linked into the production application.
+  set_source_files_properties(Source/SessionTests.cpp PROPERTIES COMPILE_OPTIONS "/Od;/Ob0")
+endif()
+target_link_libraries(SyzygyNative PRIVATE juce::juce_gui_extra juce::juce_audio_formats juce::juce_audio_devices
+  juce::juce_cryptography juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+if(MSVC)
+  target_link_libraries(SyzygyNative PRIVATE ole32 propsys uuid psapi)
+  target_compile_options(SyzygyNative PRIVATE /utf-8)
+endif()

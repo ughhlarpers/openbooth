@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "platform": "win32-x64",
+  "packages": [
+    {
+      "name": "node-datachannel",
+      "version": "0.33.2",
+      "integrity": "sha512-WRL+uqYG2eSvpnKuCOKueaMiyKlDjkJFd6pFH/f2SbD/EiXLMXwmYNU5z+TDQPrAv+BMgkuC40UESeRRL+4zBw==",
+      "bytes": 111363
+    },
+    {
+      "name": "detect-libc",
+      "version": "2.1.2",
+      "integrity": "sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==",
+      "bytes": 7776
+    },
+    {
+      "name": "@node-datachannel/win32-x64-msvc",
+      "version": "0.33.2",
+      "integrity": "sha512-aLk0O/M1JNVpzxx4RVBXMJTMlpswE04Cz5baayKwuEN+qk9hO6DSJgYMR6Wq9a5zGYAmvLFlOg+LsePyXkWliA==",
+      "bytes": 3100370
+    }
+  ],
+  "files": {
+    "detect-libc/index.d.ts": "9500090533aafe039c41d8d368a44959f04482bb75636d96bc843c06f3d6a348",
+    "detect-libc/LICENSE": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+    "detect-libc/package.json": "ee88e5b954fdf3a8480b1d01ef767d68d8ca2c6da269f58c5cf1c5550e9aa2a7",
+    "node-datachannel/LICENSE": "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5",
+    "node-datachannel/package.json": "8a1b06278286dc09b7b361a55a5c5d3c76be6961c7c199a1a7f862b15d6e7ecb",
+    "node-datachannel/dist/esm/lib/datachannel-stream.mjs": "1b4c74f3324dcdda4b4c2b2e98aba3feece8c417345a512db4eed0fb6dac3cbe",
+    "node-datachannel/dist/esm/lib/index.mjs": "c7a7166e2eb83a1391959cb9f41ccdaf1460242af4a626575fd3c2eba64f1531",
+    "node-datachannel/dist/esm/lib/node-datachannel.mjs": "2321881711bc78365d05444a183ba936644891c679460daaaad0965aff237218",
+    "node-datachannel/dist/esm/lib/websocket-server.mjs": "1aab6fca0e998d3b025d060a8af7ef4d5c91e6a0077f58547f7dbfb43218e96c",
+    "node-datachannel/dist/esm/lib/websocket.mjs": "7d2851aa3fdc9df01e8e3e2d03fc22367b9a262ff169fd8960462f1f25270dd7",
+    "detect-libc/lib/detect-libc.js": "5de6a1c1abec8bba5ea1261cf819d83a73c92ebe72b879ae48c59ca12320a462",
+    "detect-libc/lib/elf.js": "0e8820f00ee11d179d94894d4f97a6e87c34ab59e5dd4d3a571dfabcecf043af",
+    "detect-libc/lib/filesystem.js": "5c98fb66b559d0b4fa82c7a3e39d9ab6840f022c4c73e6b1a73ac6d16ec13fd7",
+    "detect-libc/lib/process.js": "f37dd0ead9f70b50c6f5529c600e1cdf076e3c3bc8e6b4a0a9820a8d65244628",
+    "@node-datachannel/win32-x64-msvc/node_datachannel.node": "5ffd2beb336b75b6f3b7ac5d171aaf757c9225df8a36cf0ed3c5d88d1075835c",
+    "@node-datachannel/win32-x64-msvc/package.json": "3576600a947d44d4d74b0403f353f07a441ff822ba2891be735723f4d036d06c"
+  }
+}

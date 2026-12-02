@@ -1,0 +1,54 @@
+"""Build the native migration candidate; never replace the Electron baseline."""
+import argparse, hashlib, json, pathlib, shutil, subprocess, sys
+
+NATIVE=pathlib.Path(__file__).resolve().parents[1]
+p=argparse.ArgumentParser()
+p.add_argument('--juce',required=True,type=pathlib.Path)
+p.add_argument('--cmake',default='cmake')
+p.add_argument('--engine',required=True,type=pathlib.Path)
+p.add_argument('--node',required=True,type=pathlib.Path)
+p.add_argument('--redist',type=pathlib.Path,help='Optional Microsoft VC143 x64 CRT directory for app-local runtime DLLs')
+p.add_argument('--build',required=True,type=pathlib.Path)
+p.add_argument('--policy-tests',action='store_true',help='Also build the separate non-shipping policy test executable')
+p.add_argument('--source-policy',type=pathlib.Path,default=NATIVE.parent/'provenance/product-identity-policy.json',help='Non-shipping source identity policy; checked before compilation')
+a=p.parse_args(); build=a.build.resolve()
+
+identity_report=build/'source-identity.json'
+subprocess.run([sys.executable,str(NATIVE/'tools/check-source-identity.py'),
+ '--root',str(NATIVE),'--policy',str(a.source_policy),'--out',str(identity_report)],check=True)
+source_identity=json.loads(identity_report.read_text(encoding='utf-8'))
+def source_files():
+ return {f.relative_to(NATIVE).as_posix():hashlib.sha256(f.read_bytes()).hexdigest() for f in NATIVE.rglob('*') if f.is_file() and '__pycache__' not in f.parts}
+subprocess.run([sys.executable,str(NATIVE/'tools/check-rtc-dependency.py')],check=True)
+sources=source_files()
+engine_hash=hashlib.sha256(a.engine.read_bytes()).hexdigest()
+if engine_hash!='b51973375012e3370bdcbfa638c4898dae86e36ec43b34300fbaad1d1e2f368f':
+ raise SystemExit('Refusing to bundle a changed native engine')
+subprocess.run([a.cmake,'-S',str(NATIVE),'-B',str(build),
+ '-G','Visual Studio 17 2022','-A','x64',f'-DJUCE_SOURCE_DIR={a.juce.resolve()}'],check=True)
+subprocess.run([a.cmake,'--build',str(build),'--config','Release','--parallel','4','--target','SyzygyNative',*(['SyzygyPolicyTests'] if a.policy_tests else [])],check=True)
+output=build/'SyzygyNative_artefacts'/'Release'
+shutil.copy2(a.engine,output/'syzygy-engine-x64.exe');shutil.copy2(a.node,output/'node.exe')
+if a.redist:
+ for name in ('vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll'):
+  shutil.copy2(a.redist/name,output/name)
+shutil.copy2(NATIVE/'tools/analyze.cjs',output/'analyze.cjs')
+shutil.copy2(NATIVE/'tools/usb-library.mjs',output/'usb-library.mjs')
+shutil.copy2(NATIVE/'tools/collection-library.mjs',output/'collection-library.mjs')
+shutil.copy2(NATIVE/'tools/live-stub.cjs',output/'live-stub.cjs')
+for name in ('analysis-worker.cjs','rekordbox-pdb.mjs','rekordbox-analysis.mjs','collection-reader.mjs','collection-db.mjs','collection-sqlite.mjs','collection-cipher.mjs','collection-colors.mjs','onelibrary.mjs'):
+ shutil.copy2(NATIVE/'Library'/name,output/name)
+network=output/'Network';network.mkdir(exist_ok=True)
+for name in ('room-client.mjs','track-transfers.mjs','native-peer.mjs','reliable-lane.mjs'):
+ shutil.copy2(NATIVE/'Network'/name,network/name)
+shutil.copytree(NATIVE/'Network/vendor',network/'vendor',dirs_exist_ok=True)
+if source_files()!=sources:raise SystemExit('Native source changed during the build; rebuild before packaging')
+if hashlib.sha256(a.source_policy.read_bytes()).hexdigest()!=source_identity['policySHA256']:raise SystemExit('Source identity policy changed during the build; rebuild before packaging')
+worker=(NATIVE/'Library/analysis-worker.cjs').read_text(encoding='utf-8')
+(output/'build-evidence.json').write_text(json.dumps({'nativeJUCE':True,'chromium':False,
+ 'juceCommit':subprocess.check_output(['git','-C',str(a.juce),'rev-parse','HEAD'],text=True).strip(),
+ 'engineSHA256':engine_hash,'analysisWorkerSHA256':hashlib.sha256(worker.encode()).hexdigest(),
+ 'sourceFiles':sources,'sourceIdentity':source_identity,
+ 'stage':'native audio diagnostics checkpoint 0.10.1: fixed-size engine starvation/lost-time/stretch counters and explicit stereo quality evidence; native syncui-18/service 21, runtime DSP/clock/servo unchanged. Known held-scratch DC and stereo nudge quality remain open',
+ 'files':{f.relative_to(output).as_posix():hashlib.sha256(f.read_bytes()).hexdigest() for f in output.rglob('*') if f.is_file() and f.name!='build-evidence.json'}},indent=2),encoding='utf-8')
+print(output)

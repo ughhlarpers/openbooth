@@ -1,0 +1,2019 @@
+#include <juce_gui_extra/juce_gui_extra.h>
+#include <cstdlib>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include "EngineFileHost.h"
+#include "Waveform.h"
+#include "GridEditor.h"
+#include "UsbBrowser.h"
+#include "LiveEngine.h"
+#include "Mixer.h"
+#include "BeatFx.h"
+#include "MidiPanel.h"
+#include "TempoSlider.h"
+#include "MidiInputTests.h"
+#include "MidiTests.h"
+#include "MappingOverlay.h"
+#include "RemoteCursors.h"
+#include "RoomPanel.h"
+#include "AudioPanel.h"
+#include "ProgrammeOutputPanel.h"
+#include "PerformancePanel.h"
+#include "LocalSyncTimeline.h"
+#include "NativeSyncStart.h"
+#include "RecorderTests.h"
+#include "JogController.h"
+#include "GestureTests.h"
+#include "RoomBridge.h"
+#include "DeckStateProbe.h"
+#include "SessionClock.h"
+#include "ServoPolicy.h"
+#include "SharedSession.h"
+#include "QuantizationPreferences.h"
+#include "SharedAnalysis.h"
+#include "OutputDevices.h"
+#include <atomic>
+#include <bit>
+#include <map>
+#include <filesystem>
+
+using namespace juce;
+namespace {
+File resources() { return File::getSpecialLocation(File::currentExecutableFile).getParentDirectory(); }
+File nodeFile(){return resources().getChildFile(
+   #if JUCE_WINDOWS
+    "node.exe"
+   #else
+    "node"
+   #endif
+);}
+String collectionFileStamp(const File& file){
+    const auto part=[](const File& f){std::error_code error;const auto p=std::filesystem::u8path(f.getFullPathName().toStdString());const auto time=std::filesystem::last_write_time(p,error);if(error)return String("missing");const auto size=std::filesystem::file_size(p,error);return error?String("missing"):String(static_cast<int64>(time.time_since_epoch().count()))+":"+String(static_cast<int64>(size));};
+    return part(file)+"|"+part(File(file.getFullPathName()+"-wal"));
+}
+bool hasUsbExport(const File& root){
+    for(const auto* directory:{"PIONEER/rekordbox","rekordbox",""}){
+        const auto base=*directory?root.getChildFile(directory):root;
+        if(base.getChildFile("export.pdb").existsAsFile()||base.getChildFile("exportLibrary.db").existsAsFile())return true;
+    }
+    return false;
+}
+var libraryRead(const String& operation,const File& root,int id,const File& temporary,File source={},std::shared_ptr<std::atomic_bool> cancelled={},String contentId={}){
+    const auto out=temporary.getChildFile("library-"+Uuid().toString()+".json");
+    StringArray args{nodeFile().getFullPathName(),resources().getChildFile(operation=="sources"||root.hasFileExtension("db")?"collection-library.mjs":"usb-library.mjs").getFullPathName(),operation,root.getFullPathName()};
+    if(operation=="track")args.add(contentId.isEmpty()?String(id):contentId);else if(operation=="track-file")args.add(source.getFullPathName());args.add(out.getFullPathName());ChildProcess child;
+    if(!child.start(args,ChildProcess::wantStdErr))throw std::runtime_error("Cannot start library reader");
+    const auto started=Time::getMillisecondCounterHiRes();while(!child.waitForProcessToFinish(50))if((cancelled&&cancelled->load())||Time::getMillisecondCounterHiRes()-started>30000){child.kill();throw std::runtime_error("Library read cancelled or timed out");}
+    if(child.getExitCode()!=0)throw std::runtime_error(("Library read failed: "+child.readAllProcessOutput().substring(0,1500)).toStdString());
+    const auto data=syzygy::readJson(out);out.deleteFile();return data;
+}
+std::vector<unsigned char> binaryField(const var& record,const Identifier& name){
+    MemoryBlock bytes;MemoryOutputStream stream(bytes,false);
+    if(!Base64::convertFromBase64(stream,record[name].toString()))throw std::runtime_error("Invalid waveform encoding");stream.flush();
+    const auto* p=static_cast<const unsigned char*>(bytes.getData());return bytes.isEmpty()?std::vector<unsigned char>{}:std::vector<unsigned char>(p,p+bytes.getSize());
+}
+File engineFile() {
+   #if JUCE_WINDOWS
+    return resources().getChildFile("syzygy-engine-x64.exe");
+   #else
+    return resources().getChildFile("syzygy-engine");
+   #endif
+}
+struct Track {
+    File source, pcm;
+    std::shared_ptr<Track> pcmOwner;
+    String identity, key, analysisHash;
+    File sharedRecordFile;bool fromSharedAnalysis=false,ownsSource=false;
+    double duration = 0, sampleRate = 0, bpm = 0, firstBeat = 0;
+    int64 frames = 0;
+    int channels = 0;
+    bool analysisCacheHit = false;
+    bool analysisWorkerInvoked=false;
+    bool prepared=false;
+    String title,artist;
+    syzygy::Grid grid;
+    var hotCues;
+    std::vector<unsigned char> bands;
+    std::vector<unsigned char> rgb;
+    ~Track() { if (!pcmOwner&&pcm.existsAsFile()) pcm.deleteFile();if(!pcmOwner&&ownsSource&&source.existsAsFile())source.deleteFile();if(sharedRecordFile.existsAsFile())sharedRecordFile.deleteFile(); }
+};
+struct LocalAnalysis {double bpm=0,origin=0,confidence=0;String key;std::vector<unsigned char> bands;};
+LocalAnalysis readLocalAnalysis(const File& file,const Track& track){
+    const auto require=[](bool okay,const char* why){if(!okay)throw std::runtime_error(why);};
+    require(file.existsAsFile()&&file.getSize()>0&&file.getSize()<=48*1024*1024,"Invalid native analysis file size");
+    const auto record=syzygy::readJson(file);
+    const auto number=[](const var& v){return syzygy::eventNumber(v)&&std::isfinite(static_cast<double>(v));};
+    require(record.isObject()&&number(record["version"])&&static_cast<double>(record["version"])==1&&number(record["revision"])&&static_cast<double>(record["revision"])==4,"Unsupported native analysis revision");
+    require(record["identity"].isString()&&record["identity"].toString()==track.identity&&number(record["frames"])&&static_cast<double>(record["frames"])==track.frames&&number(record["rate"])&&static_cast<double>(record["rate"])==track.sampleRate&&number(record["channels"])&&static_cast<double>(record["channels"])==track.channels,"Native analysis does not match decoded audio");
+    require(number(record["bpm"])&&number(record["firstBeatSec"])&&number(record["confidence"]),"Invalid native analysis timing fields");
+    LocalAnalysis result;result.bpm=record["bpm"];result.origin=record["firstBeatSec"];result.confidence=record["confidence"];
+    require((result.bpm==0||(result.bpm>=20&&result.bpm<=400))&&result.origin>=-86400&&result.origin<=86400&&result.confidence>=0&&result.confidence<=1&&(result.confidence<.25||result.bpm>0),"Invalid native analysis timing range");
+    require(record["key"].isString()&&record["key"].toString().length()<=32,"Invalid native analysis key");result.key=record["key"].toString();
+    require(record["threeBand"].isString()&&record["threeBand"].toString().length()<=44*1024*1024,"Invalid native waveform encoding size");
+    MemoryBlock bytes;MemoryOutputStream decoded(bytes,false);const bool valid=Base64::convertFromBase64(decoded,record["threeBand"].toString());decoded.flush();
+    require(valid&&bytes.getSize()>0&&bytes.getSize()<=32*1024*1024&&bytes.getSize()%3==0,"Invalid native waveform data");
+    const auto* begin=static_cast<const unsigned char*>(bytes.getData());result.bands.assign(begin,begin+bytes.getSize());return result;
+}
+// Streaming decode to a private planar file, not four permanently retained
+// AudioBuffers. Expensive hashing/decoding/analysis happens on the job thread.
+struct DecodeObservation { int64 reads=0; double milliseconds=0; };
+std::shared_ptr<Track> decodeTrack(const File& source, const File& tempRoot, const std::shared_ptr<std::atomic_bool>& cancelled,var prepared={},const std::optional<syzygy::SharedAnalysis>& authoritative={}, DecodeObservation* observation=nullptr) {
+    const auto check=[&] {if(cancelled->load())throw std::runtime_error("Load cancelled");};
+    check();
+    auto result = std::make_shared<Track>();
+    result->source = source; result->identity = syzygy::fileHash(source);
+    if(authoritative&&result->identity!=authoritative->identity)throw std::runtime_error("Received audio identity changed before decoding");
+    result->title=prepared["title"].toString();result->artist=prepared["artist"].toString();result->prepared=static_cast<bool>(prepared["prepared"]);
+    result->hotCues=prepared["hotCues"];
+    AudioFormatManager formats; formats.registerBasicFormats();
+    std::unique_ptr<AudioFormatReader> reader(formats.createReaderFor(source));
+    if (!reader || reader->sampleRate <= 0 || reader->lengthInSamples <= 0
+        || reader->lengthInSamples > 100000000) throw std::runtime_error("Unsupported or oversized audio file");
+    result->frames = reader->lengthInSamples; result->sampleRate = reader->sampleRate;
+    result->channels = jlimit(1, 2, static_cast<int>(reader->numChannels));
+    result->duration = static_cast<double>(result->frames) / result->sampleRate;
+    result->pcm = tempRoot.getNonexistentChildFile("decoded", ".f32");
+    FileOutputStream output(result->pcm);
+    if (!output.openedOk()) throw std::runtime_error("Cannot create private PCM file");
+    const auto decodeStart=Time::getMillisecondCounterHiRes();
+    AudioBuffer<float> block(result->channels, 65536);
+    // Decode each block once, then write its channels into the same planar layout.
+    // AudioFormatReader fills both channels; a per-channel file pass repeats codec work.
+    for (int64 offset = 0; offset < result->frames; offset += block.getNumSamples()) {
+        check();
+        const int count = static_cast<int>(jmin<int64>(block.getNumSamples(), result->frames - offset));
+        block.clear();
+        if(observation)++observation->reads;
+        if (!reader->read(&block, 0, count, offset, true, true))
+            throw std::runtime_error(("Audio decode failed at "+String(offset)+" / "+String(result->frames)).toStdString());
+        for (int channel = 0; channel < result->channels; ++channel) {
+            check();
+            for (int i = 0; i < count; ++i)
+                if (!std::isfinite(block.getSample(channel, i))) throw std::runtime_error("Invalid audio sample");
+            const auto destination=(static_cast<int64>(channel)*result->frames+offset)*static_cast<int64>(sizeof(float));
+            if (!output.setPosition(destination)
+                || !output.write(block.getReadPointer(channel), static_cast<size_t>(count) * sizeof(float)))
+                throw std::runtime_error("PCM disk write failed");
+        }
+    }
+    output.flush();
+    if(observation)observation->milliseconds=Time::getMillisecondCounterHiRes()-decodeStart;
+    check();return result;
+}
+bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,const std::shared_ptr<std::atomic_bool>& cancelled,var prepared={},std::optional<syzygy::SharedAnalysis> authoritative={},bool allowWorker=true){
+    const auto check=[&]{if(cancelled->load())throw std::runtime_error("Load cancelled");};check();
+    if(authoritative){
+        authoritative->validateAudio(result->frames,result->sampleRate,result->channels);result->prepared=authoritative->prepared;result->fromSharedAnalysis=true;
+        result->title=authoritative->title;result->artist=authoritative->artist;result->key=authoritative->key;result->bpm=authoritative->bpm;result->firstBeat=authoritative->origin;
+        result->grid={result->bpm,result->firstBeat,std::move(authoritative->beats),authoritative->variable};result->hotCues=authoritative->hotCues;
+        result->bands=std::move(authoritative->bands);result->rgb=std::move(authoritative->rgb);check();return true;
+    }
+    if(result->prepared){
+        result->bpm=prepared["bpm"];result->firstBeat=prepared["firstBeatSec"];result->key=prepared["key"].toString();
+        result->grid={result->bpm,result->firstBeat,{},static_cast<bool>(prepared["variable"])};
+        if(result->grid.variable)if(auto* beats=prepared["beats"].getArray())for(const auto& b:*beats)result->grid.beats.push_back(b["timeSec"]);
+        result->bands=binaryField(prepared,"threeBand");result->rgb=binaryField(prepared,"rgb");
+        if(!result->bands.empty()||!result->rgb.empty()){check();return true;}
+    }
+    const auto cacheHome=SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","");
+    const auto cache = (cacheHome.isEmpty()?File::getSpecialLocation(File::userApplicationDataDirectory):File(cacheHome))
+        .getChildFile("SyzygyNativePreview/analysis-v1-r4");
+    if (cache.createDirectory().failed()) throw std::runtime_error("Cannot create native analysis cache");
+    const auto jsonFile = cache.getChildFile(result->identity + (result->prepared?".wave.json":".json"));
+    std::optional<LocalAnalysis> analysis;
+    if(jsonFile.existsAsFile())try{analysis=readLocalAnalysis(jsonFile,*result);}catch(const std::exception&){}
+    const bool cacheValid=analysis.has_value();
+    if (!cacheValid) {
+        if(!allowWorker)return false;
+        const auto temporary = tempRoot.getNonexistentChildFile("analysis", ".json");
+        result->analysisWorkerInvoked=true;
+        ChildProcess process;
+        const auto node = resources().getChildFile(
+           #if JUCE_WINDOWS
+            "node.exe"
+           #else
+            "node"
+           #endif
+        );
+        if (!process.start(StringArray{node.getFullPathName(), resources().getChildFile("analyze.cjs").getFullPathName(),
+                result->pcm.getFullPathName(), String(result->sampleRate), String(result->frames),
+                String(result->channels), result->identity, temporary.getFullPathName(),result->prepared?"wave-only":"full"}, 0))
+            throw std::runtime_error("Cannot start existing analysis worker");
+        const auto start=Time::getMillisecondCounterHiRes();
+        while(!process.waitForProcessToFinish(50)) {
+            if(cancelled->load() || Time::getMillisecondCounterHiRes()-start>180000) {
+                process.kill();throw std::runtime_error(cancelled->load()?"Load cancelled":"Analysis timed out");
+            }
+        }
+        if (process.getExitCode() != 0 || !temporary.existsAsFile()) throw std::runtime_error("Analysis worker failed");
+        auto generated=readLocalAnalysis(temporary,*result);check();
+        if (!temporary.moveFileTo(jsonFile)) throw std::runtime_error("Cannot save analysis cache");
+        analysis=std::move(generated);
+    }
+    result->analysisCacheHit=cacheValid;
+    result->bands=std::move(analysis->bands);
+    if(!result->prepared&&analysis->confidence>=.25){result->bpm=analysis->bpm;result->firstBeat=analysis->origin;}
+    if(!result->prepared){result->key=analysis->key;result->grid={result->bpm,result->firstBeat,{},false};}
+    // Bounded, preview-owned metadata cache. Decoded PCM is never cached here.
+    auto files=cache.findChildFiles(File::findFiles,false,"*.json");
+    std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()<b.getLastModificationTime();});
+    int64 total=0;for(const auto& f:files)total+=f.getSize();int remaining=files.size();
+    for(const auto& f:files)if((remaining>128 || total>64*1024*1024) && f!=jsonFile) {
+        const auto size=f.getSize();if(f.deleteFile()){total-=size;--remaining;}
+    }
+    check();
+    return true;
+}
+std::shared_ptr<Track> loadTrack(const File& source, const File& tempRoot, const std::shared_ptr<std::atomic_bool>& cancelled,var prepared={},std::optional<syzygy::SharedAnalysis> authoritative={}) {
+    auto result=decodeTrack(source,tempRoot,cancelled,prepared,authoritative);
+    completeTrack(result,tempRoot,cancelled,prepared,std::move(authoritative));return result;
+}
+
+class Skin : public LookAndFeel_V4 {
+public:
+    Font getTextButtonFont(TextButton&,int height)override{return Font(FontOptions(jlimit(9.f,12.f,height*.45f)));}
+    Font getComboBoxFont(ComboBox& box)override{return Font(FontOptions(jlimit(9.f,12.f,box.getHeight()*.45f)));}
+    void drawButtonText(Graphics& g,TextButton& button,bool,bool)override{
+        g.setFont(getTextButtonFont(button,button.getHeight()));
+        g.setColour(button.findColour(button.getToggleState()?TextButton::textColourOnId:TextButton::textColourOffId).withMultipliedAlpha(button.isEnabled()?1.f:.5f));
+        g.drawFittedText(button.getButtonText(),button.getLocalBounds().reduced(3,2),Justification::centred,1,.8f);
+    }
+    Skin() { setColour(TextButton::buttonColourId, Colour(0xff25282b));
+        setColour(TextButton::textColourOffId, Colour(0xffd5d8dc));
+        setColour(Slider::thumbColourId, Colour(0xffe7463d));
+        setColour(Slider::rotarySliderFillColourId, Colour(0xffe7463d)); }
+    void drawLinearSlider(Graphics& g,int x,int y,int width,int height,float position,float,float,Slider::SliderStyle style,Slider& slider)override {
+        g.setColour(Colour(0xff080a0c));
+        if(style==Slider::LinearVertical){const auto centre=static_cast<float>(x)+width*.5f;g.fillRoundedRectangle(centre-2,static_cast<float>(y),4,static_cast<float>(height),2);
+            g.setColour(Colour(0xffc4cad0));g.fillRoundedRectangle(centre-13,position-4,26,8,1);}
+        else {g.fillRoundedRectangle(static_cast<float>(x),static_cast<float>(y)+height*.5f-2,static_cast<float>(width),4,2);g.setColour(slider.findColour(Slider::thumbColourId));g.fillRoundedRectangle(position-4,static_cast<float>(y)+height*.5f-7,8,14,2);}
+    }
+    void drawRotarySlider(Graphics& g, int x, int y, int width, int height, float position,
+                         float start, float end, Slider& slider) override {
+        const auto bounds = juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(y),
+            static_cast<float>(width), static_cast<float>(height)).reduced(5);
+        const auto radius = jmin(bounds.getWidth(), bounds.getHeight()) * .5f;
+        const auto centre = bounds.getCentre();
+        for (const auto [scale, color] : std::array<std::pair<float, uint32>, 4>{
+                {{1.f,0xff080808},{.91f,0xff424242},{.85f,0xff0c0c0c},{.71f,0xff252525}}}) {
+            g.setColour(Colour(color)); g.fillEllipse(centre.x-radius*scale, centre.y-radius*scale, radius*scale*2,radius*scale*2);
+        }
+        Path arc; arc.addCentredArc(centre.x,centre.y,radius*.95f,radius*.95f,0,start,start+position*(end-start),true);
+        g.setColour(slider.findColour(Slider::rotarySliderFillColourId)); g.strokePath(arc,PathStrokeType(2.f));
+        const auto angle = start + position*(end-start);
+        g.setColour(Colour(0xffededed));
+        g.drawLine(centre.x+std::sin(angle)*radius*.27f,centre.y-std::cos(angle)*radius*.27f,
+                   centre.x+std::sin(angle)*radius*.57f,centre.y-std::cos(angle)*radius*.57f,2.f);
+    }
+};
+struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
+    syzygy::Waveform wave, overview;
+    syzygy::GridEditor grid;
+    TextButton load{"LOAD FILE"},usb{"USB"},unload{"UNLOAD"},play{"PLAY"},cueButton{"CUE"},loop{"LOOP 4"},loopHalf{"/2"},loopTwice{"x2"},edit{"GRID"};
+    TextButton syncButton{"SYNC"},masterButton{"MASTER"};
+    TextButton quantize{"Q"};
+    ComboBox quantizeDivision;
+    TextButton retryTransfer{"RETRY TRANSFER"};std::function<void()> onRetryTransfer;
+    std::function<void()> onQuantization;
+    syzygy::QuantizationSetting quantization()const{return {jlimit(1,6,quantizeDivision.getSelectedId()),quantize.getToggleState()};}
+    void applyQuantization(int value){const auto q=syzygy::QuantizationSetting::decode(value);quantize.setToggleState(q.enabled,dontSendNotification);quantizeDivision.setSelectedId(q.division,dontSendNotification);}
+    TextButton minus{"-"},plus{"+"},vinyl{"VINYL"},loopIn{"IN"},loopOut{"OUT"},jumpBack{"J-"},jumpForward{"J+"};
+    ComboBox jumpSize;
+    TextButton loopSize{"4 BEATS"};
+    syzygy::JogController jog;
+    std::function<void(bool,bool,double,bool)> onJog;
+    bool hasLoop=false,minusHeld=false,plusHeld=false;
+    int loopAdjust=0,gestureKind=0;
+    double jogDisplayUntil=0,gestureBase=0;
+    syzygy::Grid gestureGrid;
+    std::array<TextButton,8> hot;
+    std::array<std::optional<double>,8> hotLoopEnds;
+    std::array<Colour,8> hotColors{Colour(0xffe7463d),Colour(0xfff28c32),Colour(0xffffd85a),Colour(0xfff2e9c8),Colour(0xff5db1d1),Colour(0xff3567ad),Colour(0xff65528d),Colour(0xff4e8b78)};
+    Label title,metadata,cueLabel,badge;
+    String loadError;
+    Slider cue;
+    std::shared_ptr<Track> track,pendingAnalysis;
+    bool analysisInFlight=false;
+    String analysisError;
+    uint64_t generation=0;
+    bool playing=false,engineReady=false,gridOpen=false,settingGrid=false,cueWasPlaying=false,cueHeld=false;
+    double cuePoint=0,playbackRate=1,nominalRate=1,loopBeats=4;
+    bool transportStateHandled=false,queuedStart=false,startupPending=false;
+    void setAudioPending(bool on){startupPending=on;play.setButtonText(on?"STARTING":queuedStart?"QUEUED":playing?"PAUSE":"PLAY");}
+    std::function<void(File)> onLoad;
+    std::function<void(File,int,String)> onUsbDrop;
+    bool trackDragOver=false;
+    String draggedTitle;
+    std::function<void()> onUsb,onUnload,onGridEdit,onGridView,onGridLiveEdit;
+    std::function<void(String)> onLoop;
+    std::function<bool(size_t)> onHotTrigger;
+    std::function<double()> positionNow;
+    std::function<void(double)> onSeek;
+    std::function<void(double)> onBeatJump;
+    std::function<bool(double,bool,bool)> onTransport;
+    std::function<bool()> sharedTransportActive;
+    std::function<bool(size_t,const var&)> onHotEdit;
+    std::function<bool(double)> onCuePointEdit;
+    std::array<String,8> hotLabels;
+    Deck(){
+        addAndMakeVisible(syncButton);addAndMakeVisible(masterButton);syncButton.setClickingTogglesState(true);syncButton.setTooltip("Match this deck to the playing tempo master");masterButton.setTooltip("Use this deck as the tempo master");masterButton.setColour(TextButton::buttonOnColourId,Colour(0xff806123));
+        for(auto* c:std::initializer_list<Component*>{&minus,&plus,&vinyl,&loopIn,&loopOut,&jumpBack,&jumpForward,&jumpSize,&title,&badge,&metadata,&wave,&overview,&load,&usb,&unload,&play,&cueButton,&loop,&loopHalf,&loopTwice,&edit,&quantize,&quantizeDivision,&cue,&cueLabel})addAndMakeVisible(c);
+        const char* divisions[]={"1/8","1/4","1/2","1 beat","1 bar","4 bars"};for(int i=0;i<6;++i)quantizeDivision.addItem(divisions[i],i+1);quantizeDivision.setSelectedId(4,dontSendNotification);
+        quantize.setClickingTogglesState(true);quantize.setTooltip("Quantize musical actions to the selected division");quantizeDivision.setTooltip("Quantization division; beat jumps use at most one beat");
+        quantize.onClick=[this]{if(onQuantization)onQuantization();};quantizeDivision.onChange=[this]{if(onQuantization)onQuantization();};
+        addChildComponent(retryTransfer);retryTransfer.setTooltip("Try downloading this shared track again");retryTransfer.onClick=[this]{if(onRetryTransfer)onRetryTransfer();};
+        addChildComponent(grid);overview.overview=true;cue.setRange(0,1,.001);cue.setTextBoxStyle(Slider::TextBoxRight,false,65,20);cue.setNumDecimalPlacesToDisplay(3);
+        cue.onValueChange=[this]{seek(cue.getValue());};overview.onSeek=[this](double value){seek(value);};
+        title.setText("No track loaded",dontSendNotification);metadata.setText("Load a file or browse a rekordbox USB",dontSendNotification);cueLabel.setText("POSITION",dontSendNotification);
+        usb.onClick=[this]{if(onUsb)onUsb();};
+        vinyl.setClickingTogglesState(true);vinyl.setToggleState(true,dontSendNotification);vinyl.setTooltip("VINYL on: top touch scratches; off: platter bends pitch");
+        minus.setTooltip("Smooth nudge slower; Shift for fine bend");plus.setTooltip("Smooth nudge faster; Shift for fine bend");
+        for(size_t i=0;i<syzygy::beatJumpSizes.size();++i)jumpSize.addItem(syzygy::beatJumpSizes[i].label,static_cast<int>(i+1));
+        jumpSize.setSelectedId(7,dontSendNotification);
+        jumpBack.setTooltip("Beat jump backward by selected length");jumpForward.setTooltip("Beat jump forward by selected length");jumpBack.onClick=[this]{beatJump(-1);};jumpForward.onClick=[this]{beatJump(1);};
+        jog.command=[this](bool active,bool scratch,double hand,bool deadStop){jogDisplayUntil=Time::getMillisecondCounterHiRes()+250;if(onJog)onJog(active,scratch,hand,deadStop);load.setEnabled(!playing&&!active);unload.setEnabled(!playing&&!active);usb.setEnabled(!playing&&!active);};
+        minus.onStateChange=[this]{if(minusHeld==minus.isDown())return;minusHeld=minus.isDown();nudge(-1,minusHeld,ModifierKeys::getCurrentModifiersRealtime().isShiftDown());};plus.onStateChange=[this]{if(plusHeld==plus.isDown())return;plusHeld=plus.isDown();nudge(1,plusHeld,ModifierKeys::getCurrentModifiersRealtime().isShiftDown());};
+        loopIn.onClick=[this]{manualIn();};loopOut.onClick=[this]{manualOut();};
+        wave.onGestureStart=[this]{if(!track)return false;if(loopAdjust){gestureKind=2;gestureBase=loopAdjust==1?wave.loopStart:wave.loopEnd;return true;}if(gridOpen){gestureKind=1;gestureGrid=grid.value;grid.remember();return true;}if(!engineReady)return false;gestureKind=0;jog.beginScrub(Time::getMillisecondCounterHiRes());return true;};
+        wave.onGestureChange=[this](double delta){if(gestureKind==1){grid.value=gestureGrid;grid.value.origin+=delta;for(auto& beat:grid.value.beats)beat+=delta;settingGrid=true;grid.notify();settingGrid=false;if(onGridLiveEdit)onGridLiveEdit();}else if(gestureKind==2)adjustBoundary(gestureBase+delta);else jog.scrubTo(delta,Time::getMillisecondCounterHiRes());};
+        wave.onGestureEnd=[this]{if(gestureKind==1){if(onGridEdit)onGridEdit();}else if(gestureKind==0&&jog.scrubbing())jog.end(Time::getMillisecondCounterHiRes(),true);};
+        play.onClick=[this]{if(cueHeld&&playing){cueWasPlaying=true;return;}transport(currentPosition(),!(playing||queuedStart||startupPending),false);};
+        cueButton.setTooltip("Hold to audition the cue; Shift-click sets cue at the playhead");
+        cueButton.onStateChange=[this]{cuePress(cueButton.isDown(),ModifierKeys::getCurrentModifiersRealtime().isShiftDown());};
+        loop.onClick=[this]{reloop();};
+        addAndMakeVisible(loopSize);
+        loopSize.setTooltip("Choose a fixed loop length");
+        loopSize.setEnabled(false);
+        loopSize.onClick=[this]{
+            PopupMenu menu;
+            int item=1;
+            for(const auto& size:syzygy::beatLoopSizes)
+                menu.addItem(item++,String(size.label)+(size.beats==1?" beat":" beats"),true,
+                             std::abs(loopBeats-size.beats)<1e-8);
+            menu.showMenuAsync(PopupMenu::Options().withTargetComponent(&loopSize),
+                [safe=Component::SafePointer<Deck>(this)](int choice){
+                    if(safe&&choice>0&&static_cast<size_t>(choice)<=syzygy::beatLoopSizes.size())safe->chooseBeatLoop(syzygy::beatLoopSizes[static_cast<size_t>(choice-1)].beats);
+                });
+        };
+        loopHalf.onClick=[this]{resizeLoop(.5);};loopTwice.onClick=[this]{resizeLoop(2);};
+        edit.onClick=[this]{wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);gridOpen=!gridOpen;grid.setVisible(gridOpen);resized();if(onGridView)onGridView();};
+        grid.position=[this]{return currentPosition();};grid.changed=[this]{wave.bpm=overview.bpm=grid.value.bpm;wave.firstBeat=overview.firstBeat=grid.value.origin;
+            wave.beatTimes=overview.beatTimes=grid.value.variable?grid.value.beats:std::vector<double>{};wave.repaint();overview.repaint();
+            quantize.setEnabled(grid.value.bpm>0);loop.setEnabled(grid.value.bpm>0);loopSize.setEnabled(track&&grid.value.bpm>0);loopHalf.setEnabled(grid.value.bpm>0);loopTwice.setEnabled(grid.value.bpm>0);refreshMetadata();if(!settingGrid&&onGridEdit)onGridEdit();};
+        for(size_t i=0;i<hot.size();++i){addAndMakeVisible(hot[i]);hot[i].setButtonText(String::charToString(static_cast<juce_wchar>('A'+i)));
+            hot[i].setTooltip("Set or trigger cue; Ctrl replaces at playhead; Shift deletes");hot[i].onClick=[this,i]{
+                const auto modifiers=ModifierKeys::getCurrentModifiersRealtime();
+                activateHot(i,modifiers.isCtrlDown(),modifiers.isShiftDown());};}
+        unload.onClick=[this]{if(jog.active())return;pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();retryTransfer.setVisible(false);loadError.clear();metadata.setTooltip({});wave.endGesture();++generation;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();if(onUnload)onUnload();track.reset();playing=false;cueHeld=cueWasPlaying=false;engineReady=false;wave.clearWaveData();overview.clearWaveData();
+            wave.duration=overview.duration=0;wave.hotCues={};overview.hotCues={};hotLoopEnds={};hotLabels={};applyCuePoint(0);settingGrid=true;grid.setGrid({});settingGrid=false;grid.setEnabled(false);metadata.setText("Load a file or browse a rekordbox USB",dontSendNotification);wave.loopActive=false;play.setButtonText("PLAY");title.setText("No track loaded",dontSendNotification);
+            cue.setRange(0,1);cue.setValue(0,dontSendNotification);repaint();};
+    }
+    void applyCuePoint(double value){cuePoint=jlimit(0.,track?track->duration:0.,value);cueButton.setTooltip("Cue at "+String(cuePoint,3)+" s; hold to audition, Shift-click sets at playhead");}
+    bool editCuePoint(double value){if(!track||!std::isfinite(value))return false;value=jlimit(0.,track->duration,value);if(onCuePointEdit)return onCuePointEdit(value);applyCuePoint(value);return true;}
+    bool setCueAtPlayhead(){const auto point=currentPosition();return editCuePoint(point)&&transport(point,false,true);}
+    void cuePress(bool held,bool shift=false){if(held==cueHeld)return;cueHeld=held;
+        if(held){cueWasPlaying=playing;if(shift){if(!setCueAtPlayhead())cueWasPlaying=true;}else if(!transport(cuePoint,!playing,true))cueWasPlaying=true;}else if(!cueWasPlaying)transport(cuePoint,false,true);
+    }
+    var hotRecord(size_t i)const{if(!wave.hotCues[i])return {};const auto color=hotColors[i];auto result=syzygy::object({{"timeSec",*wave.hotCues[i]},{"comment",hotLabels[i]},{"color",syzygy::object({{"r",static_cast<int>(color.getRed())},{"g",static_cast<int>(color.getGreen())},{"b",static_cast<int>(color.getBlue())}})}});if(hotLoopEnds[i])result.getDynamicObject()->setProperty("loopTimeSec",*hotLoopEnds[i]);return result;}
+    void applyHotSlot(size_t i,const var& cueData){wave.hotCues[i].reset();hotLoopEnds[i].reset();hotLabels[i].clear();
+        if(cueData.isObject()){wave.hotCues[i]=static_cast<double>(cueData["timeSec"]);hotLabels[i]=cueData["comment"].toString();if(!cueData["loopTimeSec"].isVoid())hotLoopEnds[i]=static_cast<double>(cueData["loopTimeSec"]);const auto c=cueData["color"];hotColors[i]=Colour::fromRGB(static_cast<uint8>(static_cast<int>(c["r"])),static_cast<uint8>(static_cast<int>(c["g"])),static_cast<uint8>(static_cast<int>(c["b"])));}
+        hot[i].setTooltip((hotLabels[i].isEmpty()?String{}:hotLabels[i]+" | ")+"Set or trigger; Ctrl replaces, Shift deletes");overview.hotCues=wave.hotCues;refreshHot();
+    }
+    void applyHotBank(const var& bank){wave.hotCues={};hotLoopEnds={};hotLabels={};
+        hotColors={Colour(0xffe7463d),Colour(0xfff28c32),Colour(0xffffd85a),Colour(0xfff2e9c8),Colour(0xff5db1d1),Colour(0xff3567ad),Colour(0xff65528d),Colour(0xff4e8b78)};
+        for(auto& h:hot)h.setTooltip("Set or trigger cue; Ctrl replaces at playhead; Shift deletes");
+        if(auto* rows=bank.getArray())for(const auto& c:*rows){const int slot=static_cast<int>(c["hotCue"])-1;if(slot>=0&&slot<8){auto preparedCue=c.clone();const auto rgb=c["color"];if(static_cast<int>(rgb["r"])+static_cast<int>(rgb["g"])+static_cast<int>(rgb["b"])==0){const auto color=hotColors[static_cast<size_t>(slot)];preparedCue.getDynamicObject()->setProperty("color",syzygy::object({{"r",static_cast<int>(color.getRed())},{"g",static_cast<int>(color.getGreen())},{"b",static_cast<int>(color.getBlue())}}));}applyHotSlot(static_cast<size_t>(slot),preparedCue);}}
+        overview.hotCues=wave.hotCues;refreshHot();
+    }
+    void activateHot(size_t i,bool replace=false,bool erase=false){if(!track||i>=8)return;
+        if(erase||!wave.hotCues[i]||replace){var cueData;if(!erase){const auto color=hotColors[i];cueData=syzygy::object({{"timeSec",jlimit(0.,wave.duration,quantize.getToggleState()?nearest(currentPosition()):currentPosition())},{"comment",hotLabels[i]},{"color",syzygy::object({{"r",static_cast<int>(color.getRed())},{"g",static_cast<int>(color.getGreen())},{"b",static_cast<int>(color.getBlue())}})}});}
+            if(onHotEdit&&onHotEdit(i,cueData))return;applyHotSlot(i,cueData);return;}
+        if(onHotTrigger&&onHotTrigger(i))return;
+        if(!engineReady){transport(*wave.hotCues[i],true,true);return;}
+        if(hotLoopEnds[i]){wave.loopStart=*wave.hotCues[i];wave.loopEnd=*hotLoopEnds[i];if(grid.value.bpm>0)loopBeats=(wave.loopEnd-wave.loopStart)*grid.value.bpm/60;wave.loopActive=true;sendLoop();}else if(wave.loopActive){wave.loopActive=false;sendLoop();}
+        transport(*wave.hotCues[i],true,true);
+    }
+    void nudge(int direction,bool down,bool fine=false){if(gridOpen){if(down){grid.remember();const auto delta=direction*(fine?.0001:.001);grid.value.origin+=delta;for(auto& b:grid.value.beats)b+=delta;grid.notify();}return;}if(loopAdjust&&down){adjustBoundary((loopAdjust==1?wave.loopStart:wave.loopEnd)+direction*(fine?.0001:.001));return;}if(down){if(track&&engineReady)jog.nudge(direction,Time::getMillisecondCounterHiRes(),fine);}else if(!wave.gesturing)jog.releaseNudge(direction,Time::getMillisecondCounterHiRes());}
+    void beatJumpBy(double beats){
+        if(!track||grid.value.bpm<=0)return;
+        if(onBeatJump){onBeatJump(beats);return;}
+        seek(grid.value.timeAt(grid.value.beatAt(currentPosition())+beats),false);
+    }
+    void beatJump(int direction){
+        const auto index=jumpSize.getSelectedItemIndex();
+        if(juce::isPositiveAndBelow(index,static_cast<int>(syzygy::beatJumpSizes.size())))
+            beatJumpBy(direction*syzygy::beatJumpSizes[static_cast<size_t>(index)].beats);
+    }
+    void manualIn(){if(!track)return;if(wave.loopActive){loopAdjust=loopAdjust==1?0:1;refreshLoopButtons();return;}const auto point=quantize.getToggleState()?nearest(currentPosition()):currentPosition();if(!editCuePoint(point))return;wave.loopInMark=overview.loopInMark=jlimit(0.,wave.duration,point);sendLoop("marker");}
+    void manualOut(){if(!track)return;if(wave.loopActive){loopAdjust=loopAdjust==2?0:2;refreshLoopButtons();return;}const auto pos=currentPosition();const auto start=wave.loopInMark.value_or(cuePoint<pos-.05?cuePoint:-1);if(start<0)return;auto end=quantize.getToggleState()?nearest(pos):pos;if(end<=start&&grid.value.bpm>0)end=grid.value.timeAt(grid.value.beatAt(start)+1);if(end<=start||end>wave.duration)return;
+        wave.loopStart=start;wave.loopEnd=end;wave.loopActive=true;loopBeats=grid.value.bpm>0?grid.value.beatAt(end)-grid.value.beatAt(start):0;wave.loopInMark.reset();overview.loopInMark.reset();sendLoop("manual");}
+    void adjustBoundary(double value){if(!wave.loopActive)return;const auto gap=std::min(.005,(wave.loopEnd-wave.loopStart)*.5);if(loopAdjust==1)wave.loopStart=jlimit(0.,wave.loopEnd-gap,value);else if(loopAdjust==2)wave.loopEnd=jlimit(wave.loopStart+gap,wave.duration,value);if(grid.value.bpm>0)loopBeats=grid.value.beatAt(wave.loopEnd)-grid.value.beatAt(wave.loopStart);sendLoop("adjust");}
+    void refreshLoopButtons(){loopIn.setButtonText(loopAdjust==1?"IN*":"IN");loopOut.setButtonText(loopAdjust==2?"OUT*":"OUT");loop.setButtonText(wave.loopActive?"EXIT":hasLoop?"RELOOP":"LOOP");
+        const auto found=std::find_if(syzygy::beatLoopSizes.begin(),syzygy::beatLoopSizes.end(),
+            [this](const auto& size){return std::abs(loopBeats-size.beats)<1e-8;});
+        const auto label=found==syzygy::beatLoopSizes.end()
+            ?(loopBeats>0?String(loopBeats,2):String{}) : String(found->label);
+        loopSize.setButtonText(label.isEmpty()?"BEATS":label+(loopBeats==1?" BEAT":" BEATS"));
+        loopSize.setEnabled(track&&grid.value.bpm>0);}
+    void reloop(){if(wave.loopActive){wave.loopActive=false;loopAdjust=0;sendLoop("exit");}else if(hasLoop&&wave.loopEnd>wave.loopStart){wave.loopActive=true;sendLoop("reloop");}else toggleLoop();}
+    void toggleLoop(){
+        if(wave.loopActive){wave.loopActive=false;loopAdjust=0;sendLoop("exit");}
+        else startBeatLoop(loopBeats>0?loopBeats:4.);
+    }
+    double beatLoopStartAt(double position,double beats,bool fixed)const{
+        if(quantize.getToggleState()){
+            if(!fixed)position=nearest(position);
+            else{
+                const auto beat=grid.value.beatAt(position);
+                const auto subdivision=std::max(.125,beats);
+                const auto aligned=beats>=1.?std::floor(beat+.5):std::floor(beat/subdivision+1e-9)*subdivision;
+                position=grid.value.timeAt(aligned);
+            }
+        }
+        return jlimit(0.,wave.duration,position);
+    }
+    void startBeatLoop(double beats,bool fixed=false){
+        if(!track||grid.value.bpm<=0)return;
+        const double start=beatLoopStartAt(currentPosition(),beats,fixed);
+        const auto end=loopEndAt(start,beats);
+        if(!end)return;
+        loopAdjust=0;
+        loopBeats=beats;
+        wave.loopStart=start;
+        wave.loopEnd=*end;
+        wave.loopActive=true;
+        wave.loopInMark.reset();
+        sendLoop(fixed?"beat":"auto");
+    }
+    void chooseBeatLoop(double beats){
+        if(wave.loopActive)resizeBeatLoop(beats);
+        else startBeatLoop(beats,true);
+    }
+    void dedicatedBeatLoop(bool longer){
+        if(wave.loopActive){
+            const auto beats=jlimit(.125,64.,loopBeats*(longer?2.:.5));
+            if((longer&&beats>loopBeats)||(!longer&&beats<loopBeats))resizeBeatLoop(beats);
+        }else startBeatLoop(longer?8.:4.,true);
+    }
+    double currentPosition()const{return positionNow?positionNow():wave.position;}
+    double nearest(double pos)const{if(!(grid.value.bpm>0))return pos;const double unit=quantization().beats();double beat=std::floor(grid.value.beatAt(pos)/unit+.5)*unit;
+        if(grid.value.variable&&!grid.value.beats.empty())beat=jlimit(0.,static_cast<double>(grid.value.beats.size()-1),beat);return grid.value.timeAt(beat);}
+    void seek(double value,bool timed=true){value=jlimit(0.0,wave.duration,value);if(startupPending){transport(value,false,true);setPosition(value);return;}if(onTransport&&(playing||queuedStart||(sharedTransportActive&&sharedTransportActive()))){if(timed&&onSeek)onSeek(value);else transport(value,playing,true);}else setPosition(value);}
+    bool transport(double pos,bool run,bool jump){if(!track)return false;transportStateHandled=false;if(onTransport&&!onTransport(pos,run,jump))return false;if(!transportStateHandled&&!(sharedTransportActive&&sharedTransportActive()))applyTransportState(pos,run);return true;}
+    void setQueuedStart(bool queued){queuedStart=queued;unload.setEnabled(!playing&&!queued);load.setEnabled(!playing&&!queued);usb.setEnabled(!playing&&!queued);play.setButtonText(startupPending?"STARTING":queued?"QUEUED":playing?"PAUSE":"PLAY");}
+    void applyTransportState(double pos,bool run){playing=run;setQueuedStart(false);setPosition(pos);}
+    void setPosition(double pos){if(std::abs(wave.position-jlimit(0.,wave.duration,pos))<.00001)return;wave.position=overview.position=jlimit(0.0,wave.duration,pos);cue.setValue(wave.position,dontSendNotification);wave.repaint();overview.repaint();}
+    void refreshMetadata(){if(!track)return;const auto bpm=grid.value.bpm;const bool edited=std::abs(bpm-track->grid.bpm)>1e-7||std::abs(grid.value.origin-track->grid.origin)>1e-7;
+        metadata.setText((loadError.isEmpty()?String{}:"Load failed | previous shared track restored | ")+String(track->fromSharedAnalysis?"SHARED ":String{})+(track->prepared?"REKORDBOX":"NATIVE")+String(edited?" + LOCAL GRID | ":" | ")+String(track->duration,1)+" s | "+
+            (bpm>0?String(bpm,3)+" -> "+String(bpm*nominalRate,2)+" BPM":"Grid unavailable")+" | "+track->key,dontSendNotification);}
+    void refreshHot(){for(size_t i=0;i<hot.size();++i){hot[i].setColour(TextButton::buttonColourId,wave.hotCues[i]?hotColors[i].darker(.35f):Colour(0xff25282b));wave.hotColors[i]=hotColors[i].getARGB();}overview.hotColors=wave.hotColors;wave.repaint();overview.repaint();}
+    std::optional<double> loopEndAt(double start,double beats)const{
+        if(grid.value.bpm<=0||!std::isfinite(start)||!std::isfinite(beats)||beats<=0)return {};
+        const double end=std::min(wave.duration,grid.value.timeAt(grid.value.beatAt(start)+beats));
+        return end>start&&std::isfinite(end)?std::optional<double>(end):std::nullopt;
+    }
+    void resizeBeatLoop(double beats){
+        if(!std::isfinite(beats)||beats<=0||std::abs(loopBeats-beats)<=1e-8)return;
+        if(wave.loopActive){
+            const auto end=loopEndAt(wave.loopStart,beats);
+            if(!end)return;
+            wave.loopEnd=*end;
+        }
+        loopBeats=beats;
+        sendLoop("resize");
+    }
+    void resizeLoop(double factor){
+        if(std::isfinite(factor)&&factor>0)resizeBeatLoop(jlimit(1.0/32,512.0,loopBeats*factor));
+    }
+    var loopRecord()const{return syzygy::object({{"active",wave.loopActive},{"hasLoop",hasLoop||wave.loopActive},{"start",hasLoop||wave.loopActive?wave.loopStart:0.},{"end",hasLoop||wave.loopActive?wave.loopEnd:0.},{"beats",loopBeats>0?loopBeats:4.},{"pending",wave.loopInMark?var(*wave.loopInMark):var{}}});}
+    void applyLoopState(const var& state){if(!syzygy::validLoopState(state))return;wave.loopActive=state["active"];hasLoop=state["hasLoop"];wave.loopStart=state["start"];wave.loopEnd=state["end"];loopBeats=state["beats"];if(!wave.loopActive)loopAdjust=0;
+        wave.loopInMark=state["pending"].isVoid()?std::nullopt:std::optional<double>{static_cast<double>(state["pending"])};overview.loopInMark=wave.loopInMark;overview.loopStart=wave.loopStart;overview.loopEnd=wave.loopEnd;overview.loopActive=wave.loopActive;refreshLoopButtons();wave.repaint();overview.repaint();}
+    void sendLoop(String kind="edit"){if(wave.loopActive)hasLoop=true;else loopAdjust=0;refreshLoopButtons();overview.loopStart=wave.loopStart;overview.loopEnd=wave.loopEnd;overview.loopActive=wave.loopActive;overview.loopInMark=wave.loopInMark;wave.repaint();overview.repaint();if(onLoop)onLoop(kind);}
+    void show(std::shared_ptr<Track> value){pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();retryTransfer.setVisible(false);loadError.clear();wave.status.clear();wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);track=std::move(value);playing=false;cueHeld=cueWasPlaying=false;applyCuePoint(track->grid.origin>=0&&track->grid.origin<track->duration?track->grid.origin:0.);wave.loopActive=false;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();refreshLoopButtons();unload.setEnabled(true);load.setEnabled(true);usb.setEnabled(true);
+        grid.setEnabled(true);
+        hotColors={Colour(0xffe7463d),Colour(0xfff28c32),Colour(0xffffd85a),Colour(0xfff2e9c8),Colour(0xff5db1d1),Colour(0xff3567ad),Colour(0xff65528d),Colour(0xff4e8b78)};
+        for(auto& h:hot)h.setTooltip("Set or trigger cue; Ctrl replaces at playhead; Shift deletes");
+        title.setText(track->title.isEmpty()?track->source.getFileName():track->title+(track->artist.isEmpty()?"":"  |  "+track->artist),dontSendNotification);
+        metadata.setTooltip({});metadata.setText((track->prepared?"REKORDBOX | ":"NATIVE | ")+String(track->duration,1)+" s | "+(track->bpm>0?String(track->bpm,3)+" BPM":"Grid unavailable")+" | "+track->key,dontSendNotification);
+        wave.setWaveData(track->bands,track->rgb,track->duration);overview.setWaveData(track->bands,track->rgb,track->duration);
+        settingGrid=true;grid.setGrid(track->grid);settingGrid=false;applyHotBank(track->hotCues);
+        overview.hotCues=wave.hotCues;refreshHot();cue.setRange(0,track->duration,.001);setPosition(0);repaint();
+    }
+    bool isInterestedInFileDrag(const StringArray&)override{return true;}
+    void filesDropped(const StringArray& files,int,int)override{if(!files.isEmpty()&&onLoad)onLoad(File(files[0]));}
+    bool isInterestedInDragSource(const SourceDetails& details)override{return syzygy::isUsbTrackDrag(details.description);}
+    void itemDragEnter(const SourceDetails& details)override{trackDragOver=true;draggedTitle=details.description["title"].toString();repaint();}
+    void itemDragExit(const SourceDetails&)override{trackDragOver=false;draggedTitle.clear();repaint();}
+    void itemDropped(const SourceDetails& details)override{
+        itemDragExit(details);
+        if(isInterestedInDragSource(details)&&onUsbDrop)onUsbDrop(File(details.description["root"].toString()),static_cast<int>(details.description["trackId"]),details.description["contentId"].toString());
+    }
+    void paintOverChildren(Graphics& g)override{if(!trackDragOver)return;
+        const auto color=playing?Colour(0xffffb64a):Colour(0xff5ddcc8);
+        g.setColour(color.withAlpha(.08f));g.fillRoundedRectangle(getLocalBounds().toFloat().reduced(2),5);
+        g.setColour(color);g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(2),5,2);
+        auto box=getLocalBounds().reduced(14).withHeight(42);g.setColour(Colour(0xf0181a1d));g.fillRoundedRectangle(box.toFloat(),4);
+        g.setColour(color);g.drawFittedText(playing?"Pause this deck before loading":("Release to load: "+draggedTitle),box.reduced(8),Justification::centredLeft,1);
+    }
+    void paint(Graphics& g)override{g.setColour(Colour(0xff16181a));g.fillRoundedRectangle(getLocalBounds().toFloat(),5);g.setColour(Colour(0xff35383c));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(.5f),5,1);}
+    void resized()override{auto r=getLocalBounds().reduced(8);const bool compact=getHeight()<320;auto header=r.removeFromTop(compact?20:23);badge.setBounds(header.removeFromLeft(22));masterButton.setBounds(header.removeFromRight(64).reduced(1));syncButton.setBounds(header.removeFromRight(48).reduced(1));title.setBounds(header);metadata.setBounds(r.removeFromTop(compact?17:20));
+        cue.setVisible(!compact);cueLabel.setVisible(!compact);if(!compact){auto position=r.removeFromBottom(25);cueLabel.setBounds(position.removeFromLeft(65));cue.setBounds(position);}
+        auto transportRow=r.removeFromBottom(27);const int available=transportRow.getWidth();const double scale=std::min(1.,available/486.);const auto put=[&](Component& c,int width){c.setBounds(transportRow.removeFromLeft(static_cast<int>(width*scale)).reduced(1));};load.setButtonText("FILE");unload.setButtonText("EJECT");put(load,44);put(usb,38);put(unload,44);put(play,54);put(cueButton,44);put(edit,44);put(minus,28);put(plus,28);put(vinyl,58);put(jumpBack,28);put(jumpSize,48);put(jumpForward,28);
+        auto hotRow=r.removeFromBottom(26);const double hotScale=std::min(1.,hotRow.getWidth()/555.);const auto hotPut=[&](Component& c,int width){c.setBounds(hotRow.removeFromLeft(static_cast<int>(width*hotScale)).reduced(1));};for(auto& b:hot)hotPut(b,24);
+        hotPut(loopIn,32);hotPut(loopOut,32);hotPut(loop,58);hotPut(loopSize,72);hotPut(loopHalf,25);hotPut(loopTwice,25);hotPut(quantize,44);quantizeDivision.setBounds(hotRow.reduced(1));
+        if(gridOpen)grid.setBounds(r.removeFromBottom(53));overview.setBounds(r.removeFromBottom(compact?22:30).reduced(0,2));wave.setBounds(r.reduced(0,3));retryTransfer.setBounds(wave.getX()+8,wave.getBottom()-32,jmin(150,wave.getWidth()-16),24);retryTransfer.toFront(false);
+    }
+};
+struct Job : ThreadPoolJob {
+    std::function<void()> task;
+    explicit Job(std::function<void()> f):ThreadPoolJob("Syzygy native background job"),task(std::move(f)){}
+    JobStatus runJob() override { task(); return jobHasFinished; }
+};
+struct CallbackTimer : Timer {std::function<void()> action;void timerCallback()override{if(action)action();}};
+class Booth : public Component, public DragAndDropContainer, private Timer {
+public:
+    Skin skin;
+    TextButton midiButton{"MIDI"},roomButton{"ROOM"},performanceButton{"PERF"},programmeButton{"STREAM"};
+    std::unique_ptr<syzygy::ProgrammeOutputWindow> programmeWindow;
+    syzygy::WavePaintStats wavePaints;
+    std::unique_ptr<syzygy::PerformanceWindow> performanceWindow;
+    void showPerformance();juce::var performanceReport();
+    Label roomState;
+    std::unique_ptr<syzygy::RoomWindow> roomWindow;
+    String roomPeer;
+    void showRoom();void refreshRoom();
+    syzygy::MappingOverlay midiPicker;
+    syzygy::RemoteCursors remoteCursors{*this,[this]{return shared.get();},[this]() -> const std::vector<syzygy::MappingOverlay::Entry>& {return midiPicker.entries;}};
+    std::unique_ptr<DocumentWindow> midiWindow;
+    syzygy::MidiPanel* midiPanel=nullptr;
+    std::array<double,4> loopEncoderRemainder{};
+    std::array<bool,4> midiJogTouch{};
+    syzygy::BeatFx fx;
+    TextButton fxButton{"FX"};
+    bool fxOpen=false;
+    double lastFxBpm=0;
+    juce::int64 manualFxOrigin=0;
+    std::map<String,double> fxParameters;
+    var fxGridObservation;
+    int lastFxSource=0;
+    bool lastFxAutomatic=true,fxGridSent=false;
+    std::array<Deck,4> decks;
+    std::array<syzygy::MixerChannel,4> channels;
+    std::array<syzygy::TempoSlider,4> rate;
+    std::array<TextButton,4> tempoRange,tempoReset;
+    std::array<ToggleButton,4> mt;
+    syzygy::LocalSyncTimeline soloTimeline;
+    std::array<bool,4> soloSyncOn{};
+    std::array<double,4> soloProjectedAt{};
+    int soloMaster=0;
+    std::array<bool,4> soloImported{};
+    std::array<double,4> soloImportAfter{};
+    std::array<std::vector<std::pair<double,var>>,4> soloLoopStages;
+    struct SoloDeferredFollow{syzygy::SyncCarryResult result;size_t source=0;std::string sourceLoad;double wanted=1;};
+    std::array<std::optional<SoloDeferredFollow>,4> soloDeferredFollow;
+    bool leaveShared();bool enterRoom(const var&);
+    syzygy::SyncPolicy soloSyncState();
+    bool applySoloManual(size_t,const syzygy::SyncPlacement&,const var& geometry={});
+    bool triggerSoloHot(size_t,size_t);
+    bool seekDeck(size_t,double);
+    bool jumpDeck(size_t,double);
+    bool setDeckSync(size_t,bool);bool setTempoMaster(size_t);
+    bool applySoloSync(size_t,const std::vector<syzygy::SyncPlacement>&);
+    void followSoloTempo(size_t,const syzygy::SyncFollowChange&);
+    void tickSoloSync();void refreshSyncControls();
+    void adoptSoloJogAnchor(const syzygy::NativeAnchorSample&);
+    void cancelSoloSyncForJog(size_t);
+    ComboBox outputDevice,routing;
+    TextButton refreshDevice{"SCAN"};
+    Slider master,phonesLevel,phonesMix;
+    Label masterLabel,phonesLabel,mixLabel;
+    syzygy::LevelMeter masterMeter;
+    std::array<std::shared_ptr<std::atomic_bool>,4> cancelled;
+    TextButton render{"EXPORT TEST"},recordButton{"REC"};
+    ThreadPool recordingJobs{1};
+    bool recording=false,recordOpening=false,recordFinalizing=false,recordStopRequested=false,recordingSourceInterrupted=false;
+    File recordingFile;
+    var lastRecordingReport;
+    TextButton libraryButton{"LIBRARY"},audioButton{"Enable audio"},audioSettingsButton{"AUDIO"},layoutButton{"1 DECK"};
+    Label audioSummary;
+    std::unique_ptr<syzygy::AudioWindow> audioWindow;
+    bool scanningOutputs=false;
+    syzygy::UsbBrowser library;
+    std::unique_ptr<FileChooser> libraryChooser;
+    CallbackTimer libraryWatch;String libraryLoadedStamp;bool libraryReadPending=false,libraryStampPending=false;
+    syzygy::LiveEngine engine;
+    std::unique_ptr<syzygy::SharedSession> shared;
+    std::function<void()> sharedChanged;
+    std::function<void(String)> sharedError;
+    struct SharedAsset{File source,analysis;std::shared_ptr<Track> owner;bool registered=false,received=false,loading=false,registrationFailed=false;String failure,registrationId;std::shared_ptr<std::atomic_bool> cancel;};
+    struct Publication{size_t deck;uint64_t generation;String key;double at,cuePoint,position,rate;var loop;};
+    std::map<String,SharedAsset> sharedAssets;
+    std::function<void(const var&)> observeSharedTrack;
+    std::function<void(size_t,File&)> registrationSourceForTest;
+    std::function<void(const var&)> receiveRequestForTest;
+    std::function<void(size_t,File&,std::shared_ptr<std::atomic_bool>&)> sharedPreparationForTest;
+    std::shared_ptr<std::atomic_bool> heldSharedPreparationForTest;
+    int sharedPreparationCallbacksForTest=0;
+    std::shared_ptr<std::atomic_bool> recordingGateEnteredForTest;
+    std::vector<Publication> publications;
+    std::map<String,String> requestedAssets;
+    std::array<String,4> desiredLoad,installedAsset,appliedTransport;
+    std::array<Array<var>,4> submittedTransports,submittedLoops;
+    std::array<String,4> loopProjection;
+    String localManualIntent;
+    struct PendingSharedGrid {var patch;String load;double at=0;};
+    std::array<std::optional<PendingSharedGrid>,4> pendingSharedGrids;
+    std::array<String,4> gridProjection;
+    std::array<double,4> lastSharedGridSend{};
+    std::array<uint64_t,4> sharedGridSent{};
+    void publishSharedGrid(size_t,bool);void flushSharedGrid(size_t);void tickSharedGrid();void applySharedGrid(size_t,bool force=false);
+
+    struct LocalJog {int64 token=0;double began=0,lastSent=0,hand=0;bool active=false,scratch=false,pendingRelease=false;};
+    struct SharedJog {String load,token,stamp,owner;int track=0;bool active=false,settling=false,expired=false,scratch=false;double hand=0,lastPacket=0,minContext=0;uint64_t minAnchor=0;int64 releasedMono=0;std::optional<syzygy::NativeAnchorSample> anchor;};
+    struct JogStats {uint64_t packets=0,applied=0,landings=0,expired=0,recovered=0,checkpoints=0,ignoredAnchors=0;};
+    std::array<LocalJog,4> localJog;
+    std::array<SharedJog,4> sharedJog;
+    std::array<JogStats,4> jogStats;
+    bool sharedJogBusy(size_t i)const{return sharedTrackMode()&&(sharedJog[i].active||sharedJog[i].settling);}
+    void publishSharedJog(size_t,bool,bool,double,bool);void applySharedJog(size_t);void tickSharedJog();void finishSharedJogForStop();var sharedJogDiagnostics()const;
+
+    void publishSharedLoop(size_t,const String&);bool triggerSharedHot(size_t,size_t);
+    std::array<bool,4> localPreparing{};
+    std::array<double,4> localLoadAt{};
+    struct ServoRuntime{syzygy::ServoState policy;int trackId=0;double notBeforeHostNs=0;uint64_t samples=0,trims=0,snaps=0,deferred=0,ignoredReadiness=0,ignoredJog=0,ignoredLoop=0,ignoredOld=0,ignoredClock=0;double maxDriftMs=0,lastSampleAgeMs=0,reportedTrim=std::numeric_limits<double>::quiet_NaN();};
+    std::array<ServoRuntime,4> sharedServo;
+    bool servoWasShared=false;
+    void resetSharedServo(size_t);void tickSharedServo();var sharedServoDiagnostics()const;
+    uint64_t sharedEpoch=0;
+    bool sharedTracks=false,applyingShared=false;
+    static String assetKey(const var&);static String loadStamp(const var&);
+    std::array<String,4> cueProjection;
+    std::array<uint64_t,4> cueRevision{};
+    void applySharedCues(size_t);
+    bool retrySharedTrack(size_t);    void publishSharedTrack(size_t);void sharedTrackEvent(const var&);void reconcileSharedDeck(size_t);void applySharedTransport(size_t,bool repair=false);void releaseUnusedSharedAssets();
+    bool sharedTrackMode()const{return sharedTracks&&shared&&shared->active();}
+    bool libraryOpen=true,singleDeck=false,audioReady=false;
+    bool silentLiveCheck=false;
+    int focused=0;
+    uint64_t libraryGeneration=0;
+    uint64_t transportCommands=0;
+    double audioStarted=0;
+    // Opening/buffering intent is local, not a musical event. Publish only
+    // after readiness; a changed track or room plan invalidates this request.
+    struct AudioPlayRequest {uint64_t generation;double position,requested;String sharedPlan;bool followRoom=false;};
+    std::array<std::optional<AudioPlayRequest>,4> pendingAudioPlays;
+    std::function<bool()> audioStarter; // Isolated checks inject a muted opener.
+
+
+    uint64_t audioEpoch=0;
+    struct DisplayAnchor {bool valid=false;double pos=0,rate=1;juce::int64 at=0;uint64_t report=0;};
+    std::array<DisplayAnchor,4> displayAnchors;
+    Label status, heading;
+    // Keep read-only library/device work independent of long preparation jobs.
+    ThreadPool jobs{1};
+    ThreadPool preparationJobs{1};
+    ThreadPool analysisJobs{1};
+    ThreadPool saves{1};
+    CallbackTimer gridSaveTimer,quantizationSaveTimer;
+    std::map<String,std::pair<File,var>> pendingGridSaves;
+    std::array<double,4> midiGridAt{};
+    std::shared_ptr<std::atomic_bool> closing=std::make_shared<std::atomic_bool>(false);
+    File tempRoot = File::getSpecialLocation(File::tempDirectory).getChildFile("SyzygyNative-"+Uuid().toString());
+    std::unique_ptr<FileChooser> chooser;
+    std::function<void()> afterLoad;
+    std::function<void(bool,File)> afterRender;
+    Booth() {
+        quantizationSaveTimer.action=[this]{quantizationSaveTimer.stopTimer();try{std::array<int,4> values;for(size_t j=0;j<4;++j)values[j]=decks[j].quantization().encode();syzygy::writeQuantizationPreferences(values);}catch(const std::exception& e){status.setText("Preferences: "+String(e.what()),dontSendNotification);}};
+        const auto savedQuantization=syzygy::readQuantizationPreferences();
+        tempRoot.createDirectory(); setLookAndFeel(&skin);gridSaveTimer.action=[this]{flushGridSaves();};
+        for (size_t i=0;i<4;++i) {
+            addAndMakeVisible(decks[i]);addAndMakeVisible(channels[i]);addAndMakeVisible(rate[i]);addAndMakeVisible(tempoRange[i]);addAndMakeVisible(tempoReset[i]);addAndMakeVisible(mt[i]);channels[i].identify(static_cast<int>(i));decks[i].badge.setText(String::charToString(static_cast<juce_wchar>('A'+i)),dontSendNotification);decks[i].badge.setColour(Label::textColourId,channels[i].name.findColour(Label::textColourId));
+            decks[i].applyQuantization(savedQuantization[i]);decks[i].onQuantization=[this,i]{
+                if(sharedTrackMode()&&!applyingShared)shared->control("deck"+String(static_cast<int>(i))+".quantize",decks[i].quantization().encode());
+                quantizationSaveTimer.startTimer(500);
+            };
+            decks[i].syncButton.onClick=[this,i]{setDeckSync(i,decks[i].syncButton.getToggleState());};decks[i].masterButton.onClick=[this,i]{setTempoMaster(i);};
+            channels[i].changed=[this,i](String name,double value){if(shared&&shared->active())shared->control("ch"+String(static_cast<int>(i))+"."+name,value);else if(engine.running())engine.send(syzygy::mixerParam("strip"+String(static_cast<int>(i)),name,value));};
+            channels[i].cueChanged=[this]{applyMonitoring();};
+            rate[i].setRange(syzygy::TempoSlider::minimumRate,2,.00001);rate[i].setValue(1,dontSendNotification);
+            rate[i].setTextBoxStyle(Slider::TextBoxRight,false,65,20);rate[i].nominalBpm=[this,i]{return decks[i].grid.value.bpm;};
+            rate[i].textFromValueFunction=[](double v){return String((v-1)*100,2)+"%";};rate[i].valueFromTextFunction=[](const String& text){return 1+text.getDoubleValue()/100;};
+            rate[i].updateText();rate[i].setTooltip("Pitch percentage; wheel adjusts 0.1 BPM, Shift-wheel 0.01 BPM; double-click resets");rate[i].setDoubleClickReturnValue(true,1);
+            tempoRange[i].setTooltip("Cycle pitch fader range");
+            tempoReset[i].setButtonText("RESET");
+            tempoReset[i].setTooltip("Recall the track's original tempo. Press again to restore the fader.");
+            rate[i].controlsChanged=[this,i]{
+                tempoRange[i].setButtonText(rate[i].rangeText());
+                tempoReset[i].setToggleState(rate[i].resetActive(),dontSendNotification);
+            };
+            rate[i].controlsChanged();
+            tempoRange[i].onClick=[this,i]{rate[i].cycleRange();};
+            tempoReset[i].onClick=[this,i]{rate[i].toggleReset();};
+            mt[i].setButtonText("MASTER TEMPO"); mt[i].setToggleState(true,dontSendNotification);
+            decks[i].sharedTransportActive=[this]{return sharedTrackMode();};
+            decks[i].onHotEdit=[this,i](size_t slot,const var& cue){if(!sharedTrackMode())return false;
+                const auto load=shared->timelines.load(static_cast<int>(i));
+                if(!shared->clock.synced()||localPreparing[i]||desiredLoad[i]!=loadStamp(load)||installedAsset[i]!=assetKey(load)){status.setText("Wait for shared track and clock readiness before editing cues",dontSendNotification);return true;}
+                if(!shared->editCue(static_cast<int>(i),static_cast<int>(slot),cue))status.setText("Shared cue edit could not be applied",dontSendNotification);return true;
+            };
+            decks[i].onCuePointEdit=[this,i](double point){if(!sharedTrackMode()){decks[i].applyCuePoint(point);return true;}
+                const auto load=shared->timelines.load(static_cast<int>(i));
+                if(!shared->clock.synced()||localPreparing[i]||desiredLoad[i]!=loadStamp(load)||installedAsset[i]!=assetKey(load)){status.setText("Wait for shared track and clock readiness before setting the cue",dontSendNotification);return false;}
+                return shared->editCue(static_cast<int>(i),-1,syzygy::object({{"timeSec",point}}));
+            };
+            decks[i].onLoad=[this,i](File file){load(i,file);};
+            decks[i].onRetryTransfer=[this,i]{retrySharedTrack(i);};
+            decks[i].onUsbDrop=[this,i](File root,int id,String contentId){loadUsb(i,root,id,contentId);};
+            decks[i].positionNow=[this,i]{return position(i);};
+            decks[i].onJog=[this,i](bool active,bool scratch,double hand,bool deadStop){if(applyingShared){localJog[i].active=false;return;}if(sharedTrackMode()){publishSharedJog(i,active,scratch,hand,deadStop);return;}if(!audioReady||!decks[i].engineReady)return;if(active)cancelSoloSyncForJog(i);displayAnchors[i].valid=false;if(getTimerInterval()!=16)startTimerHz(60);engine.send(syzygy::object({{"t","jog"},{"deck",static_cast<int>(i)},{"active",active},{"scratch",scratch},{"hand",hand},{"deadStop",deadStop}}));};
+            decks[i].onUnload=[this,i]{cancelAudioPlay(i);soloImported[i]=false;soloLoopStages[i].clear();if(cancelled[i])cancelled[i]->store(true);if(engine.running())engine.unload(static_cast<int>(i));if(sharedTrackMode()&&!applyingShared){shared->loadTrack(static_cast<int>(i),"",0);MessageManager::callAsync([safe=Component::SafePointer<Booth>(this),i]{if(safe)safe->reconcileSharedDeck(i);});}};
+            decks[i].vinyl.onClick=[this,i]{
+                decks[i].jog.end(Time::getMillisecondCounterHiRes(),true);
+                const bool vinyl=decks[i].vinyl.getToggleState();
+                if(sharedTrackMode()){
+                    shared->control("deck"+String(static_cast<int>(i))+".jogMode",vinyl?1.:0.);
+                    if(shared->hasLegacyJogPeer())status.setText("Match VINYL manually on the older DJ build",dontSendNotification);
+                }else if(engine.running())engine.send(syzygy::object({{"t","jogmode"},{"deck",static_cast<int>(i)},{"cdj",!vinyl}}));
+            };
+            decks[i].onUsb=[this,i]{focused=static_cast<int>(i);library.target.setSelectedId(static_cast<int>(i+1));showLibrary();};
+            decks[i].onTransport=[this,i](double pos,bool playing,bool jump){if(!audioReady||!decks[i].engineReady){
+                    if(!playing||jump||decks[i].cueHeld){cancelAudioPlay(i);if(playing)status.setText("Wait for audio buffering, or press PLAY to open audio",dontSendNotification);return false;}
+                    {pendingAudioPlays[i]=AudioPlayRequest{decks[i].generation,pos,Time::getMillisecondCounterHiRes(),audioPlayPlan(i),sharedTrackMode()&&static_cast<bool>(shared->timelines.transportAt(static_cast<int>(i),shared->now())["playing"])};decks[i].setAudioPending(true);if(!openAudio())cancelAudioPlay(i);else status.setText("Preparing audio - press PLAY again to cancel",dontSendNotification);}
+                    return false;}if(sharedTrackMode()){
+                    if(!shared->clock.synced()||!engine.renderClockReady()||installedAsset[i]!=assetKey(shared->timelines.load(static_cast<int>(i)))){status.setText("Wait for shared track and clock readiness",dontSendNotification);return false;}
+                    decks[i].jog.end(Time::getMillisecondCounterHiRes(),true);ScopedValueSetter<String> manual(localManualIntent,shared->peerId()+":"+String(shared->nextAuthorSequence()));if(!decks[i].playing&&playing&&!jump&&shared->startSync(static_cast<int>(i)))return true;decks[i].playbackRate=decks[i].nominalRate;if(!playing)if(const auto cancelled=shared->cancelQueued(static_cast<int>(i),pos,decks[i].playbackRate,!jump,!jump))return *cancelled;return shared->transport(static_cast<int>(i),pos,decks[i].playbackRate,playing,true,!jump,!jump);
+                }
+                const auto policy=soloSyncState();if(!decks[i].playing&&playing&&!jump&&soloSyncOn[i]){const auto plan=policy.align(static_cast<int>(i),true);if(!plan.empty()&&applySoloSync(i,plan)){decks[i].transportStateHandled=true;return true;}}
+                decks[i].playbackRate=decks[i].nominalRate;
+                if(const auto next=policy.automaticMaster(static_cast<int>(i),playing))soloMaster=*next;
+                if(!soloLoopStages[i].empty()){const bool ok=applySoloManual(i,{static_cast<int>(i),engine.nowNs()*1e-6,pos,decks[i].playbackRate,playing,true,!jump,!jump});decks[i].transportStateHandled=ok;return ok;}
+                decks[i].jog.end(Time::getMillisecondCounterHiRes(),true);if(playing&&getTimerInterval()!=16)startTimerHz(60);++transportCommands;
+                if(static_cast<int>(i)==fx.source.getSelectedId()-1)sendFxGrid(pos);
+                const auto stamp=engine.nowNs();displayAnchors[i]={true,pos,decks[i].playbackRate,stamp,engine.snapshot().positionReports};
+                soloImported[i]=false;soloTimeline.schedule(static_cast<int>(i),decks[i].generation,{{static_cast<int>(i),stamp*1e-6,pos,decks[i].playbackRate,playing,true,!jump,!jump}},stamp*1e-6);soloProjectedAt[i]=stamp*1e-6;
+                engine.command(syzygy::object({{"t","transport"},{"deck",static_cast<int>(i)},{"pos",pos},{"rate",decks[i].playbackRate},
+                    {"playing",playing},{"immediate",true},{"seamless",!jump},{"ramp",!jump},{"at_ns",stamp}}));return true;};
+            decks[i].onSeek=[this,i](double target){seekDeck(i,target);};
+            decks[i].onBeatJump=[this,i](double beats){jumpDeck(i,beats);};
+            decks[i].onHotTrigger=[this,i](size_t slot){return sharedTrackMode()?triggerSharedHot(i,slot):triggerSoloHot(i,slot);};
+            decks[i].onLoop=[this,i](String kind){if(sharedTrackMode()){publishSharedLoop(i,kind);return;}soloLoopStages[i].clear();if(engine.running()){const auto& w=decks[i].wave;
+                engine.command(syzygy::object({{"t","loop"},{"deck",static_cast<int>(i)},{"active",w.loopActive},{"startSec",w.loopStart},{"endSec",w.loopEnd}}));}};
+            decks[i].onGridLiveEdit=[this,i]{if(sharedTrackMode()){publishSharedGrid(i,false);return;}if(static_cast<int>(i)==fx.source.getSelectedId()-1)sendFxGrid();};
+            decks[i].onGridEdit=[this,i]{if(sharedTrackMode()){publishSharedGrid(i,true);return;}saveGrid(i);if(static_cast<int>(i)==fx.source.getSelectedId()-1){applyFx();sendFxGrid();}};decks[i].onGridView=[this]{resized();};
+            rate[i].onValueChange=[this,i]{
+                double pos=position(i);const auto before=decks[i].playbackRate,value=rate[i].getValue();
+                // A shared tempo edit anchors to the musical timeline. Display
+                // telemetry can trail that line and must not shift its phase.
+                // A hand still owns its actual position while jogging.
+                if(sharedTrackMode()&&!sharedJogBusy(i)&&!decks[i].jog.active()){
+                    const auto at=shared->now();const auto current=shared->timelines.transportAt(static_cast<int>(i),at);
+                    if(current.isObject())pos=static_cast<double>(current["pos"])+(static_cast<bool>(current["playing"])?std::max(0.,at-static_cast<double>(current["at"]))*.001*static_cast<double>(current["rate"]):0.);
+                }
+                if(sharedTrackMode()&&static_cast<double>(shared->journal.winner("deck"+String(static_cast<int>(i))+".syncOn")["value"])==1)shared->control("deck"+String(static_cast<int>(i))+".syncOn",0);
+                if(!sharedTrackMode()){const auto state=soloSyncState();pos=state.decks[i].position;soloSyncOn[i]=false;}
+                decks[i].playbackRate=decks[i].nominalRate=value;decks[i].refreshMetadata();
+                if(decks[i].playing||(decks[i].engineReady)){const bool applied=decks[i].transport(pos,decks[i].playing,false);if(applied&&before!=value){if(sharedTrackMode())shared->followTempo(static_cast<int>(i),{shared->now(),before,value});else followSoloTempo(i,{engine.nowNs()*1e-6,before,value});}}refreshSyncControls();
+            };
+            mt[i].onClick=[this,i]{if(sharedTrackMode()){shared->control("deck"+String(static_cast<int>(i))+".masterTempo",mt[i].getToggleState()?1.:0.);return;}if(engine.running())engine.send(syzygy::object({{"t","mt"},{"deck",static_cast<int>(i)},{"on",mt[i].getToggleState()},{"studio",true}}));};
+            decks[i].load.onClick=[this,i] {
+                chooser=std::make_unique<FileChooser>("Load audio into native preview",File{},"*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg");
+                chooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles,
+                    [safe=Component::SafePointer<Booth>(this),i](const FileChooser& c){if(safe && c.getResult().existsAsFile())safe->load(i,c.getResult());});
+            };
+        }
+        addChildComponent(midiPicker);midiPicker.chosen=[this](String target){midiPicker.setVisible(false);showMidi();midiPanel->chooseTarget(target);};midiPicker.cancelled=[this]{midiPicker.setVisible(false);showMidi();midiPanel->cancel.onClick();};
+        addAndMakeVisible(midiButton);midiButton.onClick=[this]{showMidi();};
+        addAndMakeVisible(fxButton);addChildComponent(fx);fxButton.onClick=[this]{fxOpen=!fxOpen;fx.setVisible(fxOpen);resized();};
+        fx.changed=[this]{if(sharedTrackMode())publishSharedFx();else applyFx();};
+        fx.color.changed=[this]{if(sharedTrackMode())publishSoundColorFx();else applySoundColorFx();};
+        addAndMakeVisible(heading);heading.setText("SYZYGY",dontSendNotification);
+        addAndMakeVisible(status);status.setText("Offline Solo | Load a track and press PLAY | ROOM opens the shared booth",dontSendNotification);
+        addAndMakeVisible(libraryButton);addChildComponent(audioButton);addAndMakeVisible(audioSettingsButton);addAndMakeVisible(audioSummary);addAndMakeVisible(layoutButton);addAndMakeVisible(library);
+        libraryButton.onClick=[this]{if(libraryOpen){libraryOpen=false;library.setVisible(false);resized();}else showLibrary();};
+        layoutButton.onClick=[this]{singleDeck=!singleDeck;layoutButton.setButtonText(singleDeck?"4 DECKS":"1 DECK");resized();};
+        audioSettingsButton.onClick=[this]{showAudio();};
+        audioButton.onClick=[this]{if(engine.running())stopAudio();else openAudio();};
+        libraryWatch.action=[this]{pollLibraryStamp();};library.refreshRequested=[this]{refreshDrives();};library.openRequested=[this](File root){openUsb(root);};
+        library.loadRequested=[this](File root,int id,int deck,String contentId){focused=deck;loadUsb(static_cast<size_t>(deck),root,id,contentId);resized();};
+        library.chooseRequested=[this]{libraryChooser=std::make_unique<FileChooser>("Locate Rekordbox collection",File{},"*.db");libraryChooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles,[safe=Component::SafePointer<Booth>(this)](const FileChooser& picker){if(!safe)return;const auto file=picker.getResult();if(!file.existsAsFile())return;auto roots=safe->library.roots;const auto found=std::find(roots.begin(),roots.end(),file);const auto id=found==roots.end()?static_cast<int>(roots.size()+1):static_cast<int>(found-roots.begin()+1);if(found==roots.end())roots.push_back(file);safe->library.setRoots(std::move(roots));safe->library.drives.setSelectedId(id);});};
+        for(auto* c:std::initializer_list<Component*>{&master,&phonesLevel,&phonesMix,&masterLabel,&phonesLabel,&mixLabel,&masterMeter})addAndMakeVisible(c);
+        addChildComponent(outputDevice);addChildComponent(routing);addChildComponent(refreshDevice);
+        outputDevice.addItem("Default system output",1);outputDevice.setSelectedId(1,dontSendNotification);
+        routing.addItem("Stereo output",1);routing.addItem("Speakers 1-2 / headphones 3-4",2);routing.setSelectedId(1,dontSendNotification);
+        routing.setTooltip("Private headphone CUE needs an output exposing at least four channels");
+        refreshDevice.onClick=[this]{scanOutputs();};routing.onChange=[this]{applyMonitoring();};
+        syzygy::rotary(master,.8);syzygy::rotary(phonesLevel,.7);syzygy::rotary(phonesMix,0);
+        masterLabel.setText("MASTER",dontSendNotification);phonesLabel.setText("CUE LEVEL",dontSendNotification);mixLabel.setText("CUE / MIX",dontSendNotification);
+        master.onValueChange=phonesLevel.onValueChange=phonesMix.onValueChange=[this]{applyMonitoring();};
+        master.setTooltip("Local master output level");phonesLevel.setTooltip("Local headphone level on outputs 3-4");phonesMix.setTooltip("Headphones: selected CUE to shared master, equal-power blend");
+        refreshAudioSummary();applyMonitoring();render.setTooltip("Eight-second deck-only file test; excludes live mixer EQ and headphone routing");
+        addAndMakeVisible(programmeButton);programmeButton.onClick=[this]{showProgrammeOutput();};
+        addAndMakeVisible(recordButton);recordButton.setEnabled(false);recordButton.setTooltip("Record the programme to stereo Float32 WAV; excludes local master and private CUE");recordButton.onClick=[this]{if(recording)finishRecording();else startRecording();};
+        addChildComponent(render);render.onClick=[this]{renderProgramme();};addAndMakeVisible(performanceButton);performanceButton.onClick=[this]{showPerformance();};addAndMakeVisible(roomButton);addAndMakeVisible(roomState);roomButton.onClick=[this]{showRoom();};roomState.setText("Offline Solo",dontSendNotification);setSize(1440,900);beginMidiPick(false);refreshSyncControls();
+    }
+    ~Booth() override {
+        libraryWatch.stopTimer();
+        quantizationSaveTimer.stopTimer();if(quantizationSaveTimer.action)quantizationSaveTimer.action();
+
+        for(auto& [key,asset]:sharedAssets)if(asset.cancel)asset.cancel->store(true);
+        if(shared){shared->stop();shared.reset();}
+        gridSaveTimer.stopTimer();flushGridSaves();closing->store(true);
+        programmeWindow.reset();performanceWindow.reset();roomWindow.reset();audioWindow.reset();midiWindow.reset();midiPanel=nullptr;stopTimer();engine.stop();
+        for(auto& flag:cancelled)if(flag)flag->store(true);
+        recordingJobs.removeAllJobs(true,190000);engine.recorder.stop();preparationJobs.removeAllJobs(true,190000);analysisJobs.removeAllJobs(true,190000);jobs.removeAllJobs(true,190000);const auto wait=Time::getMillisecondCounter();while(saves.getNumJobs()>0&&Time::getMillisecondCounter()-wait<2000)Thread::sleep(5);saves.removeAllJobs(true,2000);setLookAndFeel(nullptr);
+        // This generated application-owned directory is the only recursive target.
+        if(tempRoot.getParentDirectory()==File::getSpecialLocation(File::tempDirectory)&&tempRoot.getFileName().startsWith("SyzygyNative-")&&!tempRoot.isSymbolicLink())tempRoot.deleteRecursively();
+    }
+    void load(size_t index,const File& file,var preparation={},File usbRoot={},int usbId=0,String contentId={}) {
+        cancelAudioPlay(index);
+        if(decks[index].playing||decks[index].jog.active()){status.setText("Pause this deck before loading another track",dontSendNotification);return;}
+        if(sharedTrackMode()&&!shared->clock.synced()){status.setText("Wait for the shared clock before loading",dontSendNotification);return;}
+        localPreparing[index]=sharedTrackMode();localLoadAt[index]=sharedTrackMode()?shared->now():0;installedAsset[index].clear();
+        displayAnchors[index].valid=false;
+        if(engine.running())engine.unload(static_cast<int>(index));decks[index].engineReady=false;decks[index].playing=false;
+        if(cancelled[index])cancelled[index]->store(true);
+        const auto cancellation=cancelled[index]=std::make_shared<std::atomic_bool>(false);
+        auto& d=decks[index];const auto token=++d.generation;
+        if(!sharedTrackMode()){soloImported[index]=false;soloLoopStages[index].clear();d.playbackRate=d.nominalRate=rate[index].getValue();soloTimeline.reset(static_cast<int>(index),token,0,d.playbackRate);soloProjectedAt[index]=0;}
+        d.pendingAnalysis.reset();d.analysisInFlight=true;d.analysisError.clear();d.retryTransfer.setVisible(false);d.grid.setEnabled(false);
+        d.wave.status="Preparing track in background...";d.wave.clearWaveData();d.overview.clearWaveData();d.wave.hotCues={};d.overview.hotCues={};d.hotLoopEnds={};d.wave.duration=d.overview.duration=0;d.track.reset();d.refreshHot();d.setPosition(0);d.repaint();
+        const auto root=tempRoot;
+        preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),index,token,file,root,cancellation,preparation,usbRoot,usbId,contentId]()mutable {
+            const auto completed=[safe,index,token](std::shared_ptr<Track> track,String error,bool workerInvoked=false){
+                MessageManager::callAsync([safe,index,token,track,error,workerInvoked]{
+                    if(!safe||safe->decks[index].generation!=token)return;
+                    auto& d=safe->decks[index];
+                    if(d.analysisInFlight&&d.track){
+                        d.analysisInFlight=false;
+                        if(track){
+                            d.pendingAnalysis=track;
+                            d.wave.setWaveData(track->bands,track->rgb,track->duration);d.overview.setWaveData(track->bands,track->rgb,track->duration);
+                            d.wave.status="Analysis ready - pause to apply timing";
+                            safe->installPendingAnalysis(index);
+                        }else{
+                            d.analysisError=error;d.track->analysisWorkerInvoked=workerInvoked;d.grid.setEnabled(true);
+                            d.wave.status="Analysis unavailable - audio remains playable";
+                            safe->status.setText("Analysis failed: "+error+" | decoded audio retained",dontSendNotification);
+                        }
+                    }else if(track){
+                        if(safe->sharedTrackMode()){
+                            const auto current=safe->shared->timelines.load(static_cast<int>(index));
+                            if(current["identity"].toString()==track->identity&&current["analysisHash"].toString().isNotEmpty()){safe->localPreparing[index]=false;safe->desiredLoad[index].clear();safe->reconcileSharedDeck(index);}
+                            else{d.show(track);safe->restoreGrid(index);safe->publishSharedTrack(index);}
+                        }else{safe->localPreparing[index]=false;d.show(track);safe->restoreGrid(index);if(safe->audioReady)safe->upload(index);}
+                    }else safe->failedPreparation(index,error);
+                    if(safe->afterLoad)safe->afterLoad();
+                });
+            };
+            try{
+                if(usbId)preparation=libraryRead("track",usbRoot,usbId,root,{},cancellation,contentId);
+                else if(!preparation.isObject()){auto volume=file;for(int depth=0;depth<64&&volume.getParentDirectory()!=volume;++depth)volume=volume.getParentDirectory();
+                    if(hasUsbExport(volume))try{preparation=libraryRead("track-file",volume,0,root,file,cancellation);}catch(...) {}}
+                auto track=decodeTrack(usbId?File(preparation["audio"].toString()):file,root,cancellation,preparation);
+                if(completeTrack(track,root,cancellation,preparation,{},false)){completed(track,{});return;}
+                MessageManager::callAsync([safe,index,token,track,root,cancellation,preparation,completed]{
+                    if(!safe||safe->decks[index].generation!=token||cancellation->load())return;
+                    // The renderer sees its own metadata snapshot, never the
+                    // object still being mutated by the analysis worker.
+                    if(!safe->sharedTrackMode()){
+                        auto playable=std::make_shared<Track>(*track);playable->pcmOwner=track;
+                        auto& d=safe->decks[index];d.show(playable);d.analysisInFlight=true;
+                        d.wave.status="Audio decoded - analyzing timing and key...";safe->restoreGrid(index);
+                        d.grid.setEnabled(d.grid.value.bpm>0);
+                        if(safe->audioReady)safe->upload(index);safe->refreshSyncControls();
+                    }
+                    safe->analysisJobs.addJob(new Job([track,root,cancellation,preparation,completed]{
+                        try{completeTrack(track,root,cancellation,preparation);completed(track,{});}
+                        catch(const std::exception& e){completed({},e.what(),track->analysisWorkerInvoked);}
+                    }),true);
+                });
+            }catch(const std::exception& e){completed({},e.what());}
+        }),true);
+    }
+    bool installPendingAnalysis(size_t i){
+        auto& d=decks[i];if(!d.pendingAnalysis||sharedTrackMode()||d.playing||d.queuedStart||d.cueHeld||d.jog.active()||pendingAudioPlays[i])return false;
+        if(d.engineReady&&engine.running()&&engine.snapshot().decks[i].playing)return false;
+        const bool keepGrid=d.grid.value.bpm>0;
+        d.track=std::move(d.pendingAnalysis);d.settingGrid=true;
+        if(keepGrid){d.grid.original=d.track->grid;d.grid.notify();}else d.grid.setGrid(d.track->grid);
+        d.settingGrid=false;d.grid.setEnabled(true);d.analysisError.clear();d.wave.status.clear();d.refreshMetadata();
+        refreshSyncControls();if(static_cast<int>(i)==fx.source.getSelectedId()-1){applyFx();sendFxGrid();}return true;
+    }
+    void failedPreparation(size_t index,const String& error){
+        // Only the caller's still-current proposal may enter this rollback.
+        decks[index].analysisInFlight=false;localPreparing[index]=false;if(sharedTrackMode())reconcileSharedDeck(index);
+        auto& deck=decks[index];deck.loadError=error;deck.wave.status=error;
+        if(deck.track)deck.refreshMetadata();else deck.metadata.setText("Load failed | choose another track",dontSendNotification);deck.metadata.setTooltip(error);
+        status.setText("Cannot load track: "+error,dontSendNotification);deck.repaint();
+    }
+    File gridPath(const String& identity){const auto home=SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","");
+        const auto folder=(home.isEmpty()?File::getSpecialLocation(File::userApplicationDataDirectory):File(home)).getChildFile("SyzygyNativePreview/grids-v1");return folder.getChildFile(identity+".json");}
+    void saveGrid(size_t i){if(sharedTrackMode()||!decks[i].track)return;const auto path=gridPath(decks[i].track->identity);const auto g=decks[i].grid.value;Array<var> beats;for(auto b:g.beats)beats.add(b);
+        const auto value=syzygy::object({{"bpm",g.bpm},{"origin",g.origin},{"variable",g.variable},{"beats",beats}});
+        pendingGridSaves[path.getFullPathName()]={path,value};if(!gridSaveTimer.isTimerRunning())gridSaveTimer.startTimer(100);}
+    void flushGridSaves(){gridSaveTimer.stopTimer();auto pending=std::move(pendingGridSaves);pendingGridSaves.clear();for(const auto& [key,item]:pending){const auto path=item.first;const auto value=item.second;
+        saves.addJob(new Job([path,value,safe=Component::SafePointer<Booth>(this)]{try{if(path.getParentDirectory().createDirectory().failed())throw std::runtime_error("Cannot create grid cache directory");TemporaryFile temporary(path);syzygy::writeJson(temporary.getFile(),value);if(!temporary.overwriteTargetFileWithTemporary())throw std::runtime_error("File replacement failed");}
+            catch(const std::exception& e){const String error=e.what();MessageManager::callAsync([safe,error]{if(safe&&!safe->closing->load())safe->status.setText("Grid applied, but could not save it: "+error,dontSendNotification);});}}),true);}}
+    void restoreGrid(size_t i){auto& d=decks[i];const auto path=gridPath(d.track->identity);if(!path.existsAsFile())return;
+        try{const auto v=syzygy::readJson(path);const double bpm=v["bpm"],origin=v["origin"];if(!std::isfinite(bpm)||bpm<20||bpm>400||!std::isfinite(origin))return;
+            syzygy::Grid g{bpm,origin,{},static_cast<bool>(v["variable"])};if(auto* b=v["beats"].getArray())for(const auto& x:*b){const double n=x;if(!std::isfinite(n)||(!g.beats.empty()&&n<=g.beats.back()))return;g.beats.push_back(n);}
+            d.settingGrid=true;d.grid.value=std::move(g);d.grid.notify();d.settingGrid=false;
+        }catch(...) {}}
+    void loadUsb(size_t index,const File& root,int id,String contentId={}){load(index,{}, {},root,id,contentId);}
+    void showLibrary(){if(getHeight()<850&&fxOpen&&std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;})){fxOpen=false;fx.setVisible(false);}libraryOpen=true;library.setVisible(true);resized();if(library.roots.empty())refreshDrives();}
+    void refreshDrives(){library.status.setText("Finding installed collections and USB exports...",dontSendNotification);
+        const auto temporary=tempRoot;const auto cancel=closing;const auto previous=library.roots;jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),temporary,cancel,previous]{Array<File> roots;File::findFileSystemRoots(roots);std::vector<File> matches;
+            try{const auto sources=libraryRead("sources",File::getSpecialLocation(File::userHomeDirectory),0,temporary,{},cancel);if(auto* list=sources["sources"].getArray())for(const auto& source:*list)matches.emplace_back(source.toString());}catch(...){}
+            for(const auto& root:previous)if(root.hasFileExtension("db")&&root.existsAsFile()&&std::find(matches.begin(),matches.end(),root)==matches.end())matches.push_back(root);
+            for(const auto& root:roots)if(hasUsbExport(root))matches.push_back(root);
+           #if JUCE_MAC
+            for(const auto& root:File("/Volumes").findChildFiles(File::findDirectories,false))if(hasUsbExport(root))matches.push_back(root);
+           #endif
+            MessageManager::callAsync([safe,matches=std::move(matches)]()mutable{if(safe)safe->library.setRoots(std::move(matches));});}),true);}
+    void openUsb(const File& root,bool preserve=false){const auto generation=++libraryGeneration;const auto temporary=tempRoot;libraryReadPending=true;libraryWatch.stopTimer();if(!preserve)library.setCatalog({});library.status.setText("Reading rekordbox playlists...",dontSendNotification);
+        jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),generation,root,temporary,preserve,cancel=closing]{var data;String error;const auto stamp=collectionFileStamp(root);
+            try{data=libraryRead("catalog",root,0,temporary,{},cancel);}catch(const std::exception& e){error=e.what();}
+            MessageManager::callAsync([safe,generation,data,error,stamp,preserve]{if(!safe||safe->libraryGeneration!=generation)return;safe->libraryReadPending=false;safe->libraryLoadedStamp=stamp;if(error.isEmpty())safe->library.setCatalog(data,preserve);else safe->library.status.setText(error,dontSendNotification);safe->updateLibraryWatch();});}),true);}
+    void updateLibraryWatch(){if(library.isVisible()&&!libraryReadPending&&library.catalog["sourceKind"].toString()=="collection"){if(!libraryWatch.isTimerRunning())libraryWatch.startTimer(3000);}else libraryWatch.stopTimer();}
+    void pollLibraryStamp(){
+        if(libraryStampPending||libraryReadPending||!isShowing()||(getPeer()&&getPeer()->isMinimised()))return;
+        const int selected=library.drives.getSelectedItemIndex();if(selected<0||static_cast<size_t>(selected)>=library.roots.size())return;
+        const auto root=library.roots[static_cast<size_t>(selected)];if(!root.hasFileExtension("db"))return;const auto generation=libraryGeneration;libraryStampPending=true;
+        jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),root,generation]{const auto stamp=collectionFileStamp(root);MessageManager::callAsync([safe,root,generation,stamp]{if(!safe)return;safe->libraryStampPending=false;if(safe->libraryGeneration==generation&&safe->library.isVisible()&&!safe->libraryReadPending&&stamp!=safe->libraryLoadedStamp)safe->openUsb(root,true);});}),true);
+    }
+    void upload(size_t i){auto& d=decks[i];if(!d.track)return;const auto token=d.generation;auto track=d.track;
+        const auto epoch=audioEpoch;
+        engine.load(static_cast<int>(i),track->pcm,track->frames,track->sampleRate,track->channels,track,[safe=Component::SafePointer<Booth>(this),i,token,epoch](bool ok){MessageManager::callAsync([safe,i,token,epoch,ok]{if(safe&&safe->decks[i].generation==token&&safe->audioEpoch==epoch&&safe->audioReady&&safe->engine.running()){
+            if(ok){safe->engine.send(syzygy::object({{"t","gain"},{"deck",static_cast<int>(i)},{"value",1}}));safe->engine.send(syzygy::object({{"t","mt"},{"deck",static_cast<int>(i)},{"on",safe->mt[i].getToggleState()},{"studio",true}}));}
+            if(ok){safe->applyChannel(i);safe->engine.send(syzygy::object({{"t","jogmode"},{"deck",static_cast<int>(i)},{"cdj",!safe->decks[i].vinyl.getToggleState()}}));}safe->decks[i].engineReady=ok;safe->refreshSyncControls();if(ok&&safe->sharedTrackMode()){safe->sharedServo[i].policy.placedAt=syzygy::SharedSession::localNow();safe->engine.command(syzygy::object({{"t","trim"},{"deck",static_cast<int>(i)},{"value",safe->sharedServo[i].policy.clockTrim}}));safe->applySharedTransport(i);}if(ok&&safe->sharedTrackMode())safe->applySharedJog(i);if(ok&&safe->decks[i].wave.loopActive&&!safe->sharedTrackMode())safe->decks[i].sendLoop();safe->status.setText(ok?"Native audio ready | "+safe->engine.snapshot().device:"Deck buffering stopped",dontSendNotification);}});});}
+    double position(size_t i){const auto s=engine.snapshot();auto p=s.decks[i];const bool gesture=sharedJogBusy(i)||decks[i].jog.active()||Time::getMillisecondCounterHiRes()<decks[i].jogDisplayUntil;if(!decks[i].playing&&!gesture)return decks[i].wave.position;
+        const auto now=engine.nowNs();const auto loopState=sharedTrackMode()?shared->timelines.loopAt(static_cast<int>(i),shared->now()):var{};
+        const auto wrap=[&](double pos){const auto& w=decks[i].wave;if(sharedTrackMode())pos=syzygy::foldLoopPosition(pos,decks[i].playbackRate,loopState);else if(w.loopActive&&w.loopEnd>w.loopStart&&pos>=w.loopEnd)pos=w.loopStart+std::fmod(pos-w.loopStart,w.loopEnd-w.loopStart);return jlimit(0.0,w.duration,pos);};
+        const auto& raw=s.servoLatest[i];if(sharedTrackMode()&&!gesture&&raw.correlated&&raw.trackId==engine.expectedTrackId(i)&&raw.renderHostNs>0){p.pos=raw.rawPosition;p.hostNs=static_cast<int64>(raw.renderHostNs);}
+        const auto& jog=decks[i].jog;const auto velocity=sharedJogBusy(i)?(sharedJog[i].active?(sharedJog[i].scratch?sharedJog[i].hand:(decks[i].playing?decks[i].playbackRate*(1+sharedJog[i].hand*.08):0)):(decks[i].playing?decks[i].playbackRate:0)):(jog.active()?(jog.scratch()?jog.hand:(decks[i].playing?decks[i].playbackRate*(1+jog.hand*.08):0)):(decks[i].playing?decks[i].playbackRate:0));const auto actual=wrap(p.pos+jlimit(0.,.05,(now-p.hostNs)*1e-9)*velocity);auto& a=displayAnchors[i];
+        if(a.valid){const auto expected=wrap(a.pos+(now-a.at)*1e-9*a.rate);
+            // Keep the immediate local line until fresh native telemetry confirms
+            // it. Old reports must not visually undo a seek or hot-cue trigger.
+            if(s.positionReports>a.report&&p.hostNs>=a.at&&p.playing&&std::abs(wrap(p.pos)-wrap(a.pos+(p.hostNs-a.at)*1e-9*a.rate))<.04)a.valid=false;
+            else if(now-a.at<700000000)return expected;
+            else {a.valid=false;status.setText("Deck timing report differs from the last action",dontSendNotification);}}
+        return p.hostNs>0&&(p.playing||gesture)?actual:decks[i].wave.position;}
+    var audioState(){const auto state=engine.snapshot();return syzygy::object({{"running",engine.running()},{"ready",audioReady},{"device",state.device},{"rate",state.rate},{"channels",state.channels}});}
+    void refreshAudioSummary(){
+        const bool running=engine.running();const auto state=engine.snapshot();audioButton.setButtonText(audioReady?"Disable audio":running?"Cancel opening":"Enable audio");
+        outputDevice.setEnabled(!running);routing.setEnabled(!running);refreshDevice.setEnabled(!running&&!scanningOutputs);
+        const String text=audioReady?"Output: "+state.device:running?"Opening output...":"Audio off / PLAY to start";audioSummary.setText(text,dontSendNotification);audioSummary.setTooltip(text);
+        if(audioWindow)audioWindow->panel->refresh();
+    }
+    void showAudio(){
+        if(!audioWindow){audioWindow=std::make_unique<syzygy::AudioWindow>(outputDevice,routing,refreshDevice,audioButton);audioWindow->setLookAndFeel(&skin);audioWindow->panel->readState=[this]{return audioState();};}
+        refreshAudioSummary();audioWindow->setVisible(true);audioWindow->toFront(true);audioWindow->panel->begin();if(!engine.running()&&outputDevice.getNumItems()==1)scanOutputs();
+    }
+    void setProgrammeOutput(bool on){
+        try{if(on){if(!audioReady)throw std::runtime_error("Start audio before enabling the programme feed");engine.programmeOutput.start(engine.snapshot().rate);}
+            else engine.programmeOutput.stop();
+        }catch(const std::exception& e){status.setText("Programme output: "+String(e.what()),dontSendNotification);}
+        if(programmeWindow)programmeWindow->panel->refresh();
+    }
+    void showProgrammeOutput(){
+        if(!programmeWindow){programmeWindow=std::make_unique<syzygy::ProgrammeOutputWindow>();programmeWindow->setLookAndFeel(&skin);
+            programmeWindow->panel->readState=[this]{auto r=engine.programmeOutput.report();r.getDynamicObject()->setProperty("audioReady",audioReady);return r;};
+            programmeWindow->panel->change=[this](bool on){setProgrammeOutput(on);};}
+        programmeWindow->setVisible(true);programmeWindow->toFront(true);programmeWindow->panel->begin();
+    }
+    String audioPlayPlan(size_t i)const{return sharedTrackMode()?JSON::toString(var(shared->timelines.transportPlan(static_cast<int>(i),shared->now())),true):String{};}
+    void cancelAudioPlay(size_t i){pendingAudioPlays[i].reset();decks[i].setAudioPending(false);}
+    bool openAudio(){
+        if(engine.running())return true;
+        try{if(audioStarter){if(audioStarter()){refreshAudioSummary();return true;}status.setText("Audio could not be opened. Check the selected output and press PLAY to retry.",dontSendNotification);return false;}
+            ++audioEpoch;engine.start(engineFile(),false,{},outputDevice.getSelectedId()>1?outputDevice.getText():String{});audioStarted=Time::getMillisecondCounterHiRes();refreshAudioSummary();startTimerHz(60);status.setText("Opening audio...",dontSendNotification);return true;
+        }catch(const std::exception& e){status.setText("Audio could not be opened: "+String(e.what()),dontSendNotification);return false;}
+    }
+    void tickAudioPlays(){
+        const double now=Time::getMillisecondCounterHiRes();for(size_t i=0;i<4;++i)if(pendingAudioPlays[i]){const auto request=*pendingAudioPlays[i];auto& d=decks[i];
+            if(!d.track||request.generation!=d.generation){cancelAudioPlay(i);continue;}
+            if(now-request.requested>10000){cancelAudioPlay(i);status.setText("Audio is not ready. Check the output and track, then press PLAY to retry.",dontSendNotification);continue;}
+            if(sharedTrackMode()&&request.sharedPlan!=audioPlayPlan(i)){cancelAudioPlay(i);status.setText("The shared deck changed while audio opened; following the room",dontSendNotification);continue;}
+            if(!audioReady||!d.engineReady)continue;
+            if(sharedTrackMode()&&(!shared->clock.synced()||!engine.renderClockReady()||installedAsset[i]!=assetKey(shared->timelines.load(static_cast<int>(i)))))continue;
+            // Existing room playback is already submitted by reconciliation.
+            cancelAudioPlay(i);if(!request.followRoom)d.transport(request.position,true,false);
+        }
+    }
+    void stopAudio(){for(size_t i=0;i<4;++i)cancelAudioPlay(i);for(size_t i=0;i<4;++i)flushSharedGrid(i);finishSharedJogForStop();ScopedValueSetter<bool> suppress(applyingShared,true);sharedJog={};localJog={};appliedTransport={};submittedTransports={};submittedLoops={};for(size_t i=0;i<4;++i)resetSharedServo(i);if(shared)shared->clock.audioLive=false;for(auto& d:decks){d.wave.endGesture();d.jog.end(Time::getMillisecondCounterHiRes(),true);}finishRecording();recordButton.setEnabled(false);stopTimer();++audioEpoch;engine.stop();audioReady=false;outputDevice.setEnabled(true);routing.setEnabled(true);refreshDevice.setEnabled(true);for(auto& c:channels)c.meter.update(0);masterMeter.update(0);for(auto& a:displayAnchors)a.valid=false;refreshAudioSummary();for(auto& d:decks){d.playing=false;d.engineReady=false;d.play.setButtonText("PLAY");d.load.setEnabled(true);d.usb.setEnabled(true);d.unload.setEnabled(true);}for(size_t i=0;i<4;++i){soloImported[i]=false;soloLoopStages[i].clear();decks[i].playbackRate=decks[i].nominalRate=rate[i].getValue();soloTimeline.reset(static_cast<int>(i),decks[i].generation,decks[i].wave.position,rate[i].getValue());soloProjectedAt[i]=0;}for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();status.setText("Native audio stopped",dontSendNotification);}
+    void applyChannel(size_t i){if(!engine.running())return;auto& c=channels[i];const auto node="strip"+String(static_cast<int>(i));
+        for(const auto& value:std::initializer_list<std::pair<String,double>>{{"model",2},{"trim",c.trim.getValue()},{"eqHi",c.hi.getValue()},{"eqMidHi",c.mid.getValue()},{"eqLo",c.low.getValue()},{"colorType",fx.color.selectedType},{"colorOn",1},{"color",c.filter.getValue()},{"fader",c.fader.getValue()}})engine.send(syzygy::mixerParam(node,value.first,value.second));applySoundColorFx();}
+    Slider* sharedSlider(const String& path){if(!syzygy::mixerControlPath(path))return nullptr;auto& c=channels[static_cast<size_t>(path[2]-'0')];const auto name=path.substring(4);return name=="trim"?&c.trim:name=="eqHi"?&c.hi:name=="eqMidHi"?&c.mid:name=="eqLo"?&c.low:name=="color"?&c.filter:&c.fader;}
+    void startShared(const var& config){
+        ++sharedEpoch;for(auto& [key,asset]:sharedAssets)if(asset.cancel)asset.cancel->store(true);if(shared)shared->stop();sharedAssets.clear();publications.clear();requestedAssets.clear();desiredLoad={};installedAsset={};appliedTransport={};submittedTransports={};submittedLoops={};loopProjection={};cueProjection={};gridProjection={};pendingSharedGrids={};lastSharedGridSend={};sharedGridSent={};localPreparing={};sharedServo={};sharedJog={};localJog={};jogStats={};servoWasShared=false;
+        sharedTracks=static_cast<bool>(config["sharedTracks"]);shared=std::make_unique<syzygy::SharedSession>();
+        shared->syncMetadata=[this](int deck)->std::optional<std::pair<double,double>>{if(deck<0||deck>=4)return {};const auto i=static_cast<size_t>(deck);if(!decks[i].track||installedAsset[i]!=assetKey(shared->timelines.load(deck)))return {};return std::pair{decks[i].grid.value.bpm,decks[i].grid.value.origin};};
+        shared->syncPositionOverride=[this](int deck)->std::optional<double>{const auto i=static_cast<size_t>(deck);if(sharedJogBusy(i)||decks[i].jog.active())return position(i);return {};};
+        shared->clockStepped=[this]{fxGridSent=false;if(audioReady)sendFxGrid();};
+        shared->seed=[this]{for(int i=0;i<4;++i)for(const auto* name:{"trim","eqHi","eqMidHi","eqLo","color","fader"}){const auto path="ch"+String(i)+"."+name;shared->control(path,sharedSlider(path)->getValue());}if(sharedTracks)for(const auto& [path,value]:fx.controlValues())shared->control(path,value);if(sharedTracks)for(const auto& [path,value]:fx.color.controlValues())shared->control(path,value);if(sharedTracks)for(size_t i=0;i<4;++i)shared->control("deck"+String(static_cast<int>(i))+".masterTempo",mt[i].getToggleState()?1.:0.);if(sharedTracks){for(size_t i=0;i<4;++i)shared->control("deck"+String(static_cast<int>(i))+".jogMode",decks[i].vinyl.getToggleState()?1.:0.);for(int i=0;i<4;++i)shared->control("deck"+String(i)+".quantize",decks[static_cast<size_t>(i)].quantization().encode());shared->control("session.masterDeck",soloMaster);for(int i=0;i<4;++i)shared->control("deck"+String(i)+".syncOn",soloSyncOn[static_cast<size_t>(i)]?1.:0.);}if(sharedTracks)for(size_t i=0;i<4;++i)if(decks[i].track&&!decks[i].playing){localLoadAt[i]=shared->now();localPreparing[i]=true;publishSharedTrack(i);}};
+        shared->controlApplied=[this](const var& event,bool){const auto path=event["path"].toString();
+            if(syzygy::colorControlPath(path)){fx.color.applyControl(path,event["value"]);applySoundColorFx();return;}
+            if(syzygy::fxControlPath(path)){fx.applyControl(path,event["value"]);if(path=="fx.bpm"||path=="fx.automatic")fxGridSent=false;applyFx();return;}
+            // Discrete native switches use the preserved immediate bridge; fact time orders authors.
+            if(syzygy::quantizationControlPath(path)){decks[static_cast<size_t>(path[4]-'0')].applyQuantization(static_cast<int>(event["value"]));quantizationSaveTimer.startTimer(500);return;}
+            if(syzygy::jogModePath(path)){
+                const auto i=static_cast<size_t>(path[4]-'0');
+                auto& d=decks[i];const bool vinyl=static_cast<double>(event["value"])==1.;
+                if(d.vinyl.getToggleState()!=vinyl)d.jog.end(Time::getMillisecondCounterHiRes(),true);
+                d.vinyl.setToggleState(vinyl,dontSendNotification);
+                if(audioReady&&d.engineReady)engine.send(syzygy::object({{"t","jogmode"},{"deck",static_cast<int>(i)},{"cdj",!vinyl}}));
+                return;
+            }
+            if(syzygy::masterTempoPath(path)){const auto i=static_cast<size_t>(path[4]-'0');const bool on=static_cast<double>(event["value"])>=.5;mt[i].setToggleState(on,dontSendNotification);if(engine.running()&&audioReady&&decks[i].engineReady)engine.send(syzygy::object({{"t","mt"},{"deck",static_cast<int>(i)},{"on",on},{"studio",true}}));return;}
+            auto* slider=sharedSlider(path);if(!slider)return;slider->setValue(event["value"],dontSendNotification);
+            if(engine.running()&&audioReady){const auto localAt=shared->controlLocalAt(event["at"]);const auto nativeAt=engine.nowNs()+static_cast<int64>((localAt-syzygy::SharedSession::localNow())*1e6);auto cancel=syzygy::mixerParam("strip"+path.substring(2,3),path.substring(4),event["value"]);cancel.getDynamicObject()->setProperty("op","cancel");cancel.getDynamicObject()->setProperty("at_ns",nativeAt);engine.command(cancel);auto ramp=cancel.clone();ramp.getDynamicObject()->setProperty("op","ramp");ramp.getDynamicObject()->setProperty("at_ns",nativeAt+static_cast<int64>(static_cast<double>(event["ramp"])*1e6));engine.command(ramp);}
+        };
+        shared->deckApplied=[this](int i,const var&,const var&,bool){if(sharedTrackMode())reconcileSharedDeck(static_cast<size_t>(i));};
+        shared->jogApplied=[this](int deck){if(sharedTrackMode())applySharedJog(static_cast<size_t>(deck));};
+        shared->gridApplied=[this](int deck){if(sharedTrackMode())applySharedGrid(static_cast<size_t>(deck));};
+        shared->cuesApplied=[this](int deck){if(sharedTrackMode())applySharedCues(static_cast<size_t>(deck));};
+        shared->trackEvent=[this](const var& event){if(sharedTrackMode())sharedTrackEvent(event);};
+        shared->changed=[this]{if(sharedTrackMode())for(size_t i=0;i<4;++i)reconcileSharedDeck(i);refreshSyncControls();refreshRoom();if(sharedChanged)sharedChanged();};shared->failed=[this](String message){status.setText("Session: "+message,dontSendNotification);if(roomWindow)roomWindow->panel->showMessage(message);refreshRoom();if(sharedError)sharedError(message);};auto start=config.clone();if(sharedTracks)start.getDynamicObject()->setProperty("transferRoot",tempRoot.getChildFile("shared-transfers").getFullPathName());shared->start(nodeFile(),resources().getChildFile("Network/room-client.mjs"),start);remoteCursors.activate();
+    }
+    void publishSoundColorFx(){if(!sharedTrackMode()||applyingShared)return;const auto desired=fx.color.controlValues();for(const auto& [path,value]:desired)if(!shared->journal.winner(path).isObject()){status.setText("Wait for shared Color FX state before editing",dontSendNotification);return;}for(const auto& [path,value]:desired)if(static_cast<double>(shared->journal.winner(path)["value"])!=value)shared->control(path,value);}
+    void applySoundColorFx(){if(!audioReady||!engine.running())return;for(int i=0;i<4;++i)for(const auto& [name,value]:fx.color.controlValues()){const auto node="strip"+String(i),field=name=="scfx.type"?String("colorType"):String("colorParam"),key=node+":"+field;const auto old=fxParameters.find(key);if(old!=fxParameters.end()&&old->second==value)continue;fxParameters[key]=value;auto command=syzygy::mixerParam(node,field,value);if(field=="colorParam"){command.getDynamicObject()->setProperty("op","target");command.getDynamicObject()->setProperty("tau",.01);}engine.command(command);}}
+    var sharedColorValues()const{auto* o=new DynamicObject;for(const auto& [path,value]:fx.color.controlValues())o->setProperty(Identifier(path),value);return var(o);}
+    void publishSharedFx(){
+        if(!sharedTrackMode()||applyingShared)return;const auto desired=fx.controlValues();
+        for(const auto& [path,value]:desired)if(!shared->journal.winner(path).isObject()){status.setText("Wait for shared FX state before editing",dontSendNotification);return;}
+        for(const auto& [path,value]:desired)if(static_cast<double>(shared->journal.winner(path)["value"])!=value)shared->control(path,value);
+    }
+    var sharedFxValues()const{auto* o=new DynamicObject;for(const auto& [path,value]:fx.controlValues())o->setProperty(Identifier(path),value);return var(o);}
+    void sendFxGrid(std::optional<double> targetPosition={}){if(!audioReady||(sharedTrackMode()&&!shared->clock.synced()))return;const auto i=static_cast<size_t>(jlimit(0,3,fx.source.getSelectedId()-1));const auto& d=decks[i];
+        const auto bpm=fx.effectiveBpm();if(!manualFxOrigin)manualFxOrigin=engine.nowNs();double phase=fx.automatic.getToggleState()&&d.grid.value.bpm>0?(targetPosition.value_or(position(i))-d.grid.value.origin)*d.grid.value.bpm/60:(engine.nowNs()-manualFxOrigin)*1e-9*bpm/60;
+        if(sharedTrackMode()&&(!fx.automatic.getToggleState()||d.grid.value.bpm<=0)){const auto manual=shared->journal.winner("fx.bpm"),automatic=shared->journal.winner("fx.automatic");const double origin=std::max(static_cast<double>(manual["at"]),static_cast<double>(automatic["at"]));phase=(shared->now()-origin)*1e-3*bpm/60;}
+        for(int stripIndex=0;stripIndex<4;++stripIndex){const auto node="strip"+String(stripIndex),key=node+":beatMs";const double beatMs=jlimit(50.,3000.,60000/std::max(20.,bpm));if(!fxParameters.count(key)||fxParameters[key]!=beatMs){fxParameters[key]=beatMs;engine.command(syzygy::mixerParam(node,"beatMs",beatMs));}}
+        const auto gridAt=engine.nowNs();fxGridObservation=syzygy::object({{"phase",phase},{"bps",bpm/60},{"sessionAt",sharedTrackMode()?shared->now():0.},{"nativeAt",gridAt}});engine.command(syzygy::object({{"t","grid"},{"phase",phase},{"bps",bpm/60},{"at_ns",gridAt}}));lastFxBpm=bpm;lastFxSource=fx.source.getSelectedId();lastFxAutomatic=fx.automatic.getToggleState();fxGridSent=true;}
+    void applyFx(){const auto i=static_cast<size_t>(jlimit(0,3,fx.source.getSelectedId()-1));const auto bpm=decks[i].grid.value.bpm*std::abs(decks[i].playbackRate);fx.updateTempo(bpm>0?bpm:120);
+        if(!audioReady||!engine.running())return;
+        const auto sendChanged=[this](String node,String name,double value,bool smoothing=false){const auto key=node+":"+name;const auto old=fxParameters.find(key);if(old!=fxParameters.end()&&old->second==value)return;fxParameters[key]=value;
+            auto message=syzygy::mixerParam(node,name,value);if(smoothing){message.getDynamicObject()->setProperty("op","target");message.getDynamicObject()->setProperty("tau",.008);}engine.command(message);};
+        for(const auto& [name,value]:std::initializer_list<std::pair<String,double>>{{"fx",fx.effect.getSelectedId()-1},{"beats",syzygy::BeatFx::beatValues[static_cast<size_t>(fx.beats.getSelectedId()-1)]},{"depth",fx.depth.getValue()},{"timeMul",fx.time.getValue()},{"on",fx.on.getToggleState()?1:0},{"fHi",fx.frequency[0].getToggleState()?1:0},{"fMid",fx.frequency[1].getToggleState()?1:0},{"fLow",fx.frequency[2].getToggleState()?1:0},{"desk",2}})sendChanged("fx",name,value);
+        const auto smooth=[&](String node,double value){sendChanged(node,"gain",value,true);};
+        for(size_t k=0;k<4;++k){const bool selected=fx.assign[k].getToggleState();smooth("dry"+String(static_cast<int>(k)),selected?0:1);smooth("fxSend"+String(static_cast<int>(k)),selected?1:0);}
+        smooth("masterDry",fx.assign[4].getToggleState()?0:1);smooth("masterFxSend",fx.assign[4].getToggleState()?1:0);if(!fxGridSent||lastFxSource!=fx.source.getSelectedId()||lastFxAutomatic!=fx.automatic.getToggleState()||std::abs(lastFxBpm-fx.effectiveBpm())>.0001)sendFxGrid();
+    }
+    void applyMonitoring(){const bool privateCue=routing.getSelectedId()==2;
+        for(auto& c:channels){c.cue.setEnabled(privateCue);c.cue.setTooltip(privateCue?"Private pre-fader headphones on outputs 3-4":"Choose a four-channel output for private CUE");}
+        phonesLevel.setEnabled(privateCue);phonesMix.setEnabled(privateCue);if(!engine.running()||!audioReady)return;
+        const auto send=[this](String node,double value){engine.send(syzygy::mixerParam(node,"gain",value));};
+        send("monitorGain",master.getValue());send("mainMonGain",1);send("phones",privateCue?phonesLevel.getValue():0);
+        const auto angle=phonesMix.getValue()*MathConstants<double>::halfPi;send("phonesCueBlend",std::cos(angle));send("phonesMasterBlend",privateCue?std::sin(angle):0);send("cueMonLevel",0);send("masterCue",0);
+        for(size_t i=0;i<4;++i)send("cue"+String(static_cast<int>(i)),privateCue&&channels[i].cue.getToggleState()?1:0);
+    }
+    void showMidi(){if(!midiWindow){struct MidiWindow:DocumentWindow{MidiWindow():DocumentWindow("Syzygy / MIDI mappings",Colour(0xff101113),DocumentWindow::closeButton){setUsingNativeTitleBar(true);}void closeButtonPressed()override{
+                if(auto* panel=dynamic_cast<syzygy::MidiPanel*>(getContentComponent()))panel->stopMonitoring();
+                setVisible(false);
+            }};
+            midiWindow=std::make_unique<MidiWindow>();midiPanel=new syzygy::MidiPanel();midiPanel->setLookAndFeel(&skin);midiPanel->pickControl=[this]{beginMidiPick();};midiPanel->router.emit=[this](const syzygy::MidiRouter::Event& event){midiAction(event);};midiWindow->setContentOwned(midiPanel,true);midiWindow->centreWithSize(900,570);}
+        midiWindow->setVisible(true);midiWindow->toFront(true);}
+    void beginMidiPick(bool show=true){midiPicker.entries.clear();const auto add=[this](Component& c,const String& target){midiPicker.entries.push_back({&c,target});};
+        for(size_t i=0;i<4;++i){auto& d=decks[i];auto& c=channels[i];const auto deck="d"+String(static_cast<int>(i))+"@cdj-3000x:";const auto strip="mx@djm-a9:ch"+String(static_cast<int>(i))+".";add(d.syncButton,deck+"sync");add(d.masterButton,deck+"master");
+            add(d.play,deck+"play");add(d.cueButton,deck+"cue");add(d.quantize,deck+"quantize");add(d.quantizeDivision,"midi:d"+String(static_cast<int>(i))+".quantize-division");add(mt[i],deck+"mastertempo");add(rate[i],deck+"tempo");add(tempoRange[i],deck+"temporange");add(tempoReset[i],deck+"temporeset");add(d.loop,deck+"reloop");add(d.loopHalf,"midi:d"+String(static_cast<int>(i))+".loop-half");add(d.loopTwice,"midi:d"+String(static_cast<int>(i))+".loop-double");add(d.minus,deck+"nudgeback");add(d.plus,deck+"nudgefwd");add(d.vinyl,deck+"jogmode/toggle");add(d.wave,deck+"jogtop");add(d.loopIn,deck+"loopin");add(d.loopOut,deck+"loopout");add(d.jumpBack,deck+"beatjumpl");add(d.jumpForward,deck+"beatjumpr");add(d.edit,deck+"screen/view=grid");add(d.grid.earlier,deck+"screen/grid=back");add(d.grid.later,deck+"screen/grid=forward");add(d.grid.reset,deck+"screen/grid=reset");
+            for(size_t h=0;h<8;++h)add(d.hot[h],deck+"hotcue"+String(static_cast<int>(h)));
+            add(c.trim,strip+"trim");add(c.hi,strip+"eqHi");add(c.mid,strip+"eqMid");add(c.low,strip+"eqLo");add(c.filter,strip+"color");add(c.fader,strip+"fader");add(c.cue,strip+"cue");}
+        add(master,"control:master.gain");add(phonesLevel,"mx@djm-a9:hpa.level");add(phonesMix,"mx@djm-a9:hpa.mix");add(fx.effect,"mx@djm-a9:fx.select");add(fx.on,"mx@djm-a9:fx.onoff");add(fx.time,"mx@djm-a9:fx.time");add(fx.depth,"mx@djm-a9:fx.depth");add(fx.earlier,"mx@djm-a9:fx.beatl");add(fx.later,"mx@djm-a9:fx.beatr");add(fx.automatic,"mx@djm-a9:fx.autotap");add(fx.tap,"mx@djm-a9:fx.tap");
+        for(size_t i=0;i<5;++i)add(fx.assign[i],i==4?"mx@djm-a9:fx.mst":"mx@djm-a9:fx.ch"+String(static_cast<int>(i)));
+        add(fx.color.parameter,"mx@djm-a9:scfx.param");for(size_t i=0;i<fx.color.select.size();++i)add(fx.color.select[i],"mx@djm-a9:scfx."+String(syzygy::colorControlNames[i]));
+        add(fx.frequency[0],"mx@djm-a9:fx.freqHi");add(fx.frequency[1],"mx@djm-a9:fx.freqMid");add(fx.frequency[2],"mx@djm-a9:fx.freqLow");
+        if(!show)return;if(midiWindow)midiWindow->closeButtonPressed();midiPicker.setBounds(getLocalBounds());midiPicker.hovered=-1;midiPicker.setVisible(true);midiPicker.toFront(true);midiPicker.grabKeyboardFocus();midiPicker.repaint();
+    }
+    void midiAction(const syzygy::MidiRouter::Event& e){const bool down=e.kind=="down",up=e.kind=="up",state=e.kind=="state";const auto axis=[&](Slider& s){if(e.kind=="abs")s.setValue(s.getMinimum()+e.value*(s.getMaximum()-s.getMinimum()),sendNotificationSync);else if(e.kind=="rel")s.setValue(s.getValue()+e.value*(s.getMaximum()-s.getMinimum())*.01,sendNotificationSync);};
+        const auto toggle=[&](Button& b){if(down){b.setToggleState(!b.getToggleState(),dontSendNotification);if(b.onClick)b.onClick();}};
+        const auto applySwitch=[&](Button& b){
+            if(!state){toggle(b);return;}
+            const bool desired=e.value!=0;
+            if(b.getToggleState()!=desired){b.setToggleState(desired,dontSendNotification);if(b.onClick)b.onClick();}
+        };
+        if(e.target=="control:master.gain"){axis(master);return;}
+        if(e.target.startsWith("d")&&e.target.contains("@cdj-3000x:")){const int i=e.target.substring(1,2).getIntValue();if(i<0||i>3)return;auto& d=decks[static_cast<size_t>(i)];const auto key=e.target.fromFirstOccurrenceOf(":",false,false);
+            if(key=="jog/touch"){if(d.gridOpen||d.loopAdjust){midiJogTouch[static_cast<size_t>(i)]=down;if(up)midiGridAt[static_cast<size_t>(i)]=0;return;}if(down&&d.engineReady){midiJogTouch[static_cast<size_t>(i)]=true;d.jog.input(0,d.vinyl.getToggleState(),Time::getMillisecondCounterHiRes(),true);}else if(up){midiJogTouch[static_cast<size_t>(i)]=false;if(d.jog.external())d.jog.end(Time::getMillisecondCounterHiRes(),true);}return;}
+            if(key=="jog"||key=="jogtop"){if(d.gridOpen||d.loopAdjust){if(up){midiGridAt[static_cast<size_t>(i)]=0;return;}if(e.kind=="rel"||e.kind=="speed"){const auto now=Time::getMillisecondCounterHiRes();auto& last=midiGridAt[static_cast<size_t>(i)];const bool first=last==0||now-last>300;const auto dt=last?jlimit(.001,.1,(now-last)/1000):.016;const auto delta=e.kind=="rel"?e.value*.001:e.value*.2*dt;last=now;
+                if(d.loopAdjust)d.adjustBoundary((d.loopAdjust==1?d.wave.loopStart:d.wave.loopEnd)+delta);else {if(first)d.grid.remember();d.grid.value.origin+=delta;for(auto& beat:d.grid.value.beats)beat+=delta;if(sharedTrackMode()){ScopedValueSetter<bool> setting(d.settingGrid,true);d.grid.notify();if(d.onGridLiveEdit)d.onGridLiveEdit();}else d.grid.notify();}}return;}if(up){if(d.jog.external())d.jog.end(Time::getMillisecondCounterHiRes(),true);return;}if(d.engineReady&&(e.kind=="rel"||e.kind=="speed")){const auto hand=e.kind=="speed"?e.value:jlimit(-6.,6.,e.value)*.1;d.jog.input(hand,key=="jogtop"&&d.vinyl.getToggleState(),Time::getMillisecondCounterHiRes(),midiJogTouch[static_cast<size_t>(i)]);}return;}
+            if(key=="nudgeback"||key=="nudgefwd"){d.nudge(key=="nudgeback"?-1:1,down);return;}
+            if(key=="tempo"){
+                auto& fader=rate[static_cast<size_t>(i)];
+                if(e.kind=="abs")fader.moveToPosition(e.value);
+                else if(e.kind=="rel")fader.adjust(e.value*.0005);
+                return;
+            }
+            if(key=="cue"){if(down||up)d.cuePress(down);return;}
+            if(!down)return;if(key=="sync")toggle(d.syncButton);else if(key=="master")d.masterButton.onClick();else if(key=="play")d.play.onClick();else if(key=="temporeset")tempoReset[static_cast<size_t>(i)].onClick();else if(key=="temporange")tempoRange[static_cast<size_t>(i)].onClick();else if(key=="mastertempo")toggle(mt[static_cast<size_t>(i)]);else if(key=="quantize")toggle(d.quantize);
+            else if(key=="jogmode/toggle")toggle(d.vinyl);else if(key=="loopin")d.manualIn();else if(key=="loopout")d.manualOut();else if(key=="reloop")d.reloop();else if(key=="beatloop4"||key=="beatloop8")d.dedicatedBeatLoop(key=="beatloop8");
+            else if(key.startsWith("screen/loop=")){
+                for(const auto& size:syzygy::beatLoopSizes)if(key==size.midiAction){d.chooseBeatLoop(size.beats);break;}
+            }
+            else if(key=="beatjumpl"||key=="beatjumpr")d.beatJump(key=="beatjumpl"?-1:1);
+            else if(key.startsWith("screen/jump=")){
+                const auto amount=key.fromFirstOccurrenceOf("=",false,false);
+                const bool backwards=amount.startsWithChar('-');
+                const auto value=backwards?amount.substring(1):amount;
+                for(const auto& size:syzygy::beatJumpSizes)
+                    if(value==size.argument){d.beatJumpBy(backwards?-size.beats:size.beats);break;}
+            }
+            else if(key=="screen/view=grid")d.edit.onClick();else if(key=="screen/grid=back")d.grid.earlier.onClick();else if(key=="screen/grid=forward")d.grid.later.onClick();else if(key=="screen/grid=reset")d.grid.reset.onClick();
+            else if(key.startsWith("hotcue")){const int slot=key.substring(6).getIntValue();if(slot>=0&&slot<8)d.activateHot(static_cast<size_t>(slot));}return;}
+        if(e.target.startsWith("midi:d")){const auto i=static_cast<size_t>(e.target.substring(6,7).getIntValue());if(i>=4)return;auto& d=decks[i];const auto key=e.target.fromFirstOccurrenceOf(".",false,false);
+            if(key=="quantize-division"){const int id=e.kind=="rel"?d.quantizeDivision.getSelectedId()+static_cast<int>(e.value):1+static_cast<int>(std::round(e.value*5));d.quantizeDivision.setSelectedId(jlimit(1,6,id),sendNotificationSync);return;}
+            if(key=="cue-set"&&down)d.setCueAtPlayhead();else if(key=="auto-loop"&&down)d.toggleLoop();else if(key=="loop-half"&&down)d.resizeLoop(.5);else if(key=="loop-double"&&down)d.resizeLoop(2);else if(key=="loop-size"&&e.kind=="rel"){loopEncoderRemainder[i]+=e.value;const auto whole=std::trunc(loopEncoderRemainder[i]);loopEncoderRemainder[i]-=whole;const auto steps=jlimit(-16.,16.,whole);if(steps!=0)d.resizeBeatLoop(jlimit(.125,64.,d.loopBeats*std::pow(2,steps)));}return;}
+        if(!e.target.startsWith("mx@djm-a9:"))return;const auto key=e.target.substring(10);
+        if(key.startsWith("ch")){const auto i=static_cast<size_t>(key.substring(2,3).getIntValue());if(i>=4)return;auto& c=channels[i];const auto control=key.fromFirstOccurrenceOf(".",false,false);
+            if(control=="trim")axis(c.trim);else if(control=="eqHi")axis(c.hi);else if(control=="eqMid")axis(c.mid);else if(control=="eqLo")axis(c.low);else if(control=="color")axis(c.filter);else if(control=="fader")axis(c.fader);else if(control=="cue"&&c.cue.isEnabled())applySwitch(c.cue);return;}
+        if(key=="scfx.param"){axis(fx.color.parameter);return;}if(key.startsWith("scfx.")&&(down||state)){
+            for(size_t i=0;i<syzygy::colorControlNames.size();++i){
+                if(key!="scfx."+String(syzygy::colorControlNames[i]))continue;
+                const bool selected=fx.color.selectedType==static_cast<int>(i);
+                if(down||selected!=(e.value!=0))fx.color.choose(static_cast<int>(i));
+                break;
+            }
+            return;
+        }
+        if(key=="hpa.level")axis(phonesLevel);else if(key=="hpa.mix")axis(phonesMix);else if(key=="fx.depth")axis(fx.depth);else if(key=="fx.time")axis(fx.time);
+        else if(key=="fx.select"){if(e.kind=="abs")fx.effect.setSelectedId(jlimit(1,17,1+static_cast<int>(std::round(e.value*16))),sendNotificationSync);else if(e.kind=="rel")fx.effect.setSelectedId(jlimit(1,17,fx.effect.getSelectedId()+static_cast<int>(e.value)),sendNotificationSync);}
+        else if(key=="fx.freqHi")applySwitch(fx.frequency[0]);
+        else if(key=="fx.freqMid")applySwitch(fx.frequency[1]);
+        else if(key=="fx.freqLow")applySwitch(fx.frequency[2]);
+        else if(down&&key.startsWith("fx.effect.")){
+            fx.effect.setSelectedId(1+key.fromLastOccurrenceOf(".",false,false).getIntValue(),sendNotificationSync);
+        }else if(down&&key.startsWith("fx.route.")){
+            const int channel=key.fromLastOccurrenceOf(".",false,false).getIntValue();
+            if(channel>=0&&channel<5){
+                for(int i=0;i<5;++i)fx.assign[static_cast<size_t>(i)].setToggleState(i==channel,dontSendNotification);
+                fx.assign[static_cast<size_t>(channel)].onClick();
+            }
+        }
+        else if(down){if(key=="fx.onoff")toggle(fx.on);else if(key=="fx.beatl")fx.earlier.onClick();else if(key=="fx.beatr")fx.later.onClick();else if(key=="fx.tap")fx.tap.onClick();else if(key=="fx.autotap")toggle(fx.automatic);else if(key.startsWith("fx.ch")){const int i=key.substring(5).getIntValue();if(i>=0&&i<4)toggle(fx.assign[static_cast<size_t>(i)]);}else if(key=="fx.mst")toggle(fx.assign[4]);}
+    }
+    void scanOutputs(){if(scanningOutputs)return;scanningOutputs=true;refreshDevice.setEnabled(false);refreshDevice.setButtonText("Refreshing...");jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this)]{const auto names=syzygy::outputDevices();MessageManager::callAsync([safe,names]{if(!safe)return;
+        const auto selected=safe->outputDevice.getText();safe->outputDevice.clear(dontSendNotification);safe->outputDevice.addItem("Default system output",1);int id=2,selectedId=1;
+        for(const auto& name:names){safe->outputDevice.addItem(name,id);if(name==selected)selectedId=id;++id;}safe->outputDevice.setSelectedId(selectedId,dontSendNotification);safe->scanningOutputs=false;safe->refreshDevice.setButtonText("Refresh devices");safe->refreshAudioSummary();});}),true);}
+    void startSimulation(const File& output,int simulatedChannels=2,bool clocked=false){++audioEpoch;engine.start(nodeFile(),true,{resources().getChildFile("live-stub.cjs").getFullPathName(),output.getFullPathName(),String(simulatedChannels),clocked?"clocked":""});audioStarted=Time::getMillisecondCounterHiRes();startTimerHz(60);}
+    void startMutedCheck(){++audioEpoch;silentLiveCheck=true;engine.observeTap(true);engine.start(engineFile());audioStarted=Time::getMillisecondCounterHiRes();startTimerHz(60);}
+    void timerCallback()override{if(shared)shared->clock.audioLive=std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.playing;});const auto s=engine.snapshot();if(!s.error.isEmpty()){const auto error=s.error;if(recording||recordOpening){recordingSourceInterrupted=true;engine.recorder.sourceFailed();}stopAudio();status.setText(error,dontSendNotification);return;}
+        if(!audioReady&&Time::getMillisecondCounterHiRes()-audioStarted>6000){stopAudio();status.setText("Native audio did not answer within six seconds",dontSendNotification);return;}
+        if(s.ready&&!audioReady){if(routing.getSelectedId()==2&&s.channels<4){stopAudio();status.setText("Private CUE requires at least four output channels; this endpoint exposes "+String(s.channels)+". Choose Stereo programme or a capable output.",dontSendNotification);return;}
+            fxParameters.clear();fxGridSent=false;manualFxOrigin=0;audioReady=true;refreshAudioSummary();recordButton.setEnabled(!recordOpening&&!recordFinalizing);outputDevice.setEnabled(false);routing.setEnabled(false);refreshDevice.setEnabled(false);status.setText("Native output: "+s.device,dontSendNotification);
+            if(silentLiveCheck)engine.send(syzygy::object({{"t","mute"},{"on",true}}));
+            for(const auto* node:{"hold","mainOut","masterDry","monitorGain","talkOver"})engine.send(syzygy::object({{"t","param"},{"node",node},{"name","gain"},{"op","value"},{"value",silentLiveCheck&&(String(node)=="hold"||String(node)=="mainOut")?0:1}}));
+            // Live channel strips default to closed faders. Deck gain alone
+            // cannot pass audio through them (finite --offline bypasses strips).
+            engine.send(syzygy::object({{"t","route"},{"deckChannel",Array<var>{0,1,2,3}},{"outChannels",routing.getSelectedId()==2?4:2},{"pedals",false},{"a9",false},{"m1",false}}));
+            for(size_t i=0;i<4;++i)applyChannel(i);applyMonitoring();applyFx();
+            // Silent checks keep hold AND mainOut at zero, while allowing the
+            // pre-output programme tap to prove the live graph carries audio.
+            engine.send(syzygy::object({{"t","mute"},{"on",false}}));for(size_t i=0;i<4;++i)upload(i);}
+        if(recording&&engine.recorder.failed())finishRecording();tickSoloSync();tickAudioPlays();for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();
+        for(size_t i=0;i<4;++i)channels[i].meter.update(s.channelPeaks[i]);masterMeter.update(s.peak*master.getValue());
+        bool moving=false;const auto nowMs=Time::getMillisecondCounterHiRes();for(size_t i=0;i<4;++i){auto& d=decks[i];d.jog.tick(nowMs);if(d.engineReady&&(d.playing||sharedJogBusy(i)||d.jog.active()||nowMs<d.jogDisplayUntil)){moving=true;d.setPosition(position(i));if(d.playing&&d.wave.position>=d.wave.duration-.001&&!d.jog.active()&&!sharedJogBusy(i))d.transport(d.wave.duration,false,false);}}
+        if(sharedTrackMode()&&!shared->clock.synced())fxGridSent=false;
+        if(audioReady){const auto i=static_cast<size_t>(jlimit(0,3,fx.source.getSelectedId()-1));const auto bpm=decks[i].grid.value.bpm*std::abs(decks[i].playbackRate);fx.updateTempo(bpm>0?bpm:120);if(!fxGridSent||std::abs(lastFxBpm-fx.effectiveBpm())>.0001)sendFxGrid();}
+        if(sharedTrackMode())for(size_t i=0;i<4;++i)applySharedTransport(i);
+        tickSharedGrid();if(std::any_of(pendingSharedGrids.begin(),pendingSharedGrids.end(),[](const auto& p){return p.has_value();}))moving=true;
+        tickSharedJog();
+        tickSharedServo();
+        if(!sharedTrackMode())for(size_t i=0;i<4;++i)moving|=soloTimeline.pending(static_cast<int>(i),engine.nowNs()*1e-6).has_value()||!soloLoopStages[i].empty();
+        moving|=std::any_of(pendingAudioPlays.begin(),pendingAudioPlays.end(),[](const auto& p){return p.has_value();});if(audioReady&&!moving)startTimer(250);}
+    void startRecording(File destination={}){if(!audioReady||recording||recordOpening||recordFinalizing){status.setText("Start audio before recording; wait for any file to finish saving",dontSendNotification);return;}
+        if(destination==File{}){const auto folder=File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("Syzygy Recordings");destination=folder.getNonexistentChildFile("Syzygy-"+Time::getCurrentTime().formatted("%Y-%m-%d_%H-%M-%S"),".wav");}
+        recordingFile=destination;recordOpening=true;recordStopRequested=false;recordingSourceInterrupted=false;recordButton.setButtonText("OPENING...");recordButton.setEnabled(false);const auto recordingRate=engine.snapshot().rate;lastRecordingReport=var{};
+        recordingJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),destination,recordingRate]{String error;if(!safe)return;try{safe->engine.recorder.start(destination,recordingRate);}catch(const std::exception& e){error=e.what();}
+            MessageManager::callAsync([safe,error]{if(!safe||safe->closing->load())return;safe->recordOpening=false;if(!error.isEmpty()){safe->recordButton.setButtonText("REC");safe->recordButton.setEnabled(safe->audioReady);safe->status.setText("Recording failed: "+error,dontSendNotification);return;}
+                safe->recording=true;if(safe->recordingSourceInterrupted)safe->engine.recorder.sourceFailed();if(safe->recordStopRequested||!safe->audioReady||safe->engine.recorder.failed()){safe->finishRecording();return;}safe->recordButton.setButtonText("STOP REC");safe->recordButton.setEnabled(true);safe->status.setText("Recording programme: "+safe->recordingFile.getFullPathName(),dontSendNotification);});}),true);
+    }
+    void finishRecording(){if(recordOpening){recordStopRequested=true;return;}if(!recording||recordFinalizing)return;engine.recorder.endInput();recording=false;recordFinalizing=true;recordButton.setButtonText("SAVING...");recordButton.setEnabled(false);const auto file=recordingFile;
+        recordingJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),file]{if(!safe)return;safe->engine.recorder.stop();const auto result=safe->engine.recorder.report();MessageManager::callAsync([safe,file,result]{if(!safe||safe->closing->load())return;safe->lastRecordingReport=result;safe->recordFinalizing=false;safe->recordButton.setButtonText("REC");safe->recordButton.setEnabled(safe->audioReady);
+            safe->status.setText(result["status"].toString()=="PASS"?"Saved programme: "+file.getFullPathName():"Recording incomplete: "+result["error"].toString()+" | "+file.getFullPathName(),dontSendNotification);safe->status.setTooltip(file.getFullPathName());});}),true);
+    }
+    void renderProgramme(File requestedOutput={}) {
+        Array<var> records,events;
+        std::vector<std::shared_ptr<Track>> retained;
+        for(size_t i=0;i<4;++i)if(const auto& t=decks[i].track){
+            retained.push_back(t);
+            const int deck=static_cast<int>(i),id=deck+1;
+            records.add(syzygy::object({{"id",id},{"rate",t->sampleRate},{"frames",t->frames},{"channels",t->channels},{"pcm",t->pcm.getFullPathName()}}));
+            const auto add=[&](var command){events.add(syzygy::object({{"frame",0},{"cmd",command}}));};
+            add(syzygy::object({{"t","alloc"},{"deck",deck},{"id",id},{"frames",t->frames},{"rate",t->sampleRate}}));
+            add(syzygy::object({{"t","gain"},{"deck",deck},{"value",channels[i].fader.getValue()}}));
+            add(syzygy::object({{"t","mt"},{"deck",deck},{"on",mt[i].getToggleState()},{"studio",true}}));
+            add(syzygy::object({{"t","transport"},{"deck",deck},{"pos",decks[i].cue.getValue()},
+                {"rate",rate[i].getValue()},{"playing",true},{"at_ns",0}}));
+        }
+        if(records.isEmpty()){status.setText("Load a track first",dontSendNotification);return;}
+        auto config=syzygy::object({{"rate",48000},{"channels",2},{"frames",48000*8},{"block",128},{"records",records},{"events",events}});
+        const auto input=tempRoot.getNonexistentChildFile("programme", ".json");syzygy::writeJson(input,config);
+        const auto destination=File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("Syzygy Native Renders");
+        if(requestedOutput==File{})destination.createDirectory();
+        const auto output=requestedOutput==File{}?destination.getNonexistentChildFile("programme", ".f32"):requestedOutput;
+        render.setEnabled(false);status.setText("Rendering through preserved Rust engine...",dontSendNotification);
+        preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),input,output,retained=std::move(retained)] {
+            String message;bool success=false;
+            try {syzygy::EngineFileHost host(engineFile());host.render("offline",input,output);success=true;message="Rendered stereo Float32 48 kHz: "+output.getFullPathName();}
+            catch(const std::exception& e){message=e.what();}
+            MessageManager::callAsync([safe,message,success,output]{if(safe){safe->render.setEnabled(true);safe->status.setText(message,dontSendNotification);if(safe->afterRender)safe->afterRender(success,output);}});
+        }),true);
+    }
+    void paint(Graphics& g) override {g.fillAll(Colour(0xff101113));}
+    void paintOverChildren(Graphics& g)override{remoteCursors.paint(g);}
+    void resized() override {
+        midiPicker.setBounds(getLocalBounds());auto area=getLocalBounds().reduced(8);auto top=area.removeFromTop(34);heading.setBounds(top.removeFromLeft(110));programmeButton.setBounds(top.removeFromRight(80).reduced(2));recordButton.setBounds(top.removeFromRight(95).reduced(2));
+        midiButton.setBounds(top.removeFromRight(55).reduced(2));fxButton.setBounds(top.removeFromRight(45).reduced(2));layoutButton.setBounds(top.removeFromRight(80).reduced(2));audioSettingsButton.setBounds(top.removeFromRight(76).reduced(2));libraryButton.setBounds(top.removeFromRight(110).reduced(2));
+        audioSummary.setBounds(top.reduced(16,2));
+        auto monitor=area.removeFromTop(42);performanceButton.setBounds(monitor.removeFromRight(66).reduced(2,7));roomButton.setBounds(monitor.removeFromRight(75).reduced(2,7));roomState.setBounds(monitor.removeFromRight(190).reduced(3,8));masterLabel.setBounds(monitor.removeFromLeft(60));master.setBounds(monitor.removeFromLeft(42));phonesLabel.setBounds(monitor.removeFromLeft(78));phonesLevel.setBounds(monitor.removeFromLeft(42));mixLabel.setBounds(monitor.removeFromLeft(78));phonesMix.setBounds(monitor.removeFromLeft(42));masterMeter.setBounds(monitor.reduced(10,13));
+        if(fxOpen){fx.setBounds(area.removeFromTop(72));area.removeFromTop(4);}
+        status.setBounds(area.removeFromBottom(26));const bool gridEditing=std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});const bool collapseLibrary=fxOpen&&gridEditing&&!singleDeck&&getHeight()<850;library.setVisible(libraryOpen&&!collapseLibrary);updateLibraryWatch();if(libraryOpen&&!collapseLibrary){const int libraryHeight=(gridEditing||fxOpen)&&!singleDeck&&getHeight()<850?120:210;library.setBounds(area.removeFromBottom(jmin(libraryHeight,area.getHeight()/3)));}
+        const auto place=[this](size_t i,juce::Rectangle<int> bounds){auto footer=bounds.removeFromBottom(27);mt[i].setBounds(footer.removeFromLeft(juce::jmin(135,bounds.getWidth()/4)).reduced(2));
+            tempoRange[i].setBounds(footer.removeFromRight(54).reduced(2));
+            tempoReset[i].setBounds(footer.removeFromRight(59).reduced(2));
+            rate[i].setBounds(footer.reduced(3));decks[i].setBounds(bounds);};
+        if(singleDeck){for(size_t i=0;i<4;++i){const bool visible=static_cast<int>(i)==focused;decks[i].setVisible(visible);channels[i].setVisible(visible);rate[i].setVisible(visible);tempoRange[i].setVisible(visible);tempoReset[i].setVisible(visible);mt[i].setVisible(visible);}
+            auto strip=area.removeFromRight(170);channels[static_cast<size_t>(focused)].setBounds(strip);place(static_cast<size_t>(focused),area);return;}
+        const int middle=310,gap=6,w=(area.getWidth()-middle-gap*2)/2,h=(area.getHeight()-gap)/2;
+        for(size_t i=0;i<4;++i){const int row=static_cast<int>(i)/2,col=static_cast<int>(i)%2;
+            decks[i].setVisible(true);channels[i].setVisible(true);rate[i].setVisible(true);tempoRange[i].setVisible(true);tempoReset[i].setVisible(true);mt[i].setVisible(true);
+            place(i,{area.getX()+col*(w+middle+gap*2),area.getY()+row*(h+gap),w,h});
+            channels[i].setBounds(area.getX()+w+gap+col*(middle/2),area.getY()+row*(h+gap),middle/2,h);
+        }
+    }
+};
+#include "BoothSharedTracks.h"
+#include "BoothSharedJog.h"
+#include "BoothSync.h"
+#include "BoothSessionExit.h"
+#include "BoothRoomPanel.h"
+#include "BoothPerformance.h"
+#include "BoothSharedGrid.h"
+#include "BoothServo.h"
+#include "Inpulse500Tests.h"
+class Window : public DocumentWindow {
+public:
+    Window(bool visible=true):DocumentWindow("Syzygy Development "+String(SYZYGY_VERSION),Colour(0xff151719),DocumentWindow::allButtons){
+        setUsingNativeTitleBar(true);setContentOwned(new Booth(),true);setResizable(true,false);centreWithSize(1440,900);setVisible(visible);
+    }
+    void closeButtonPressed() override {JUCEApplication::getInstance()->systemRequestedQuit();}
+};
+struct EventLoopProbe : Timer {
+    std::vector<double> gaps;
+    double last=Time::getMillisecondCounterHiRes();
+    EventLoopProbe(){startTimer(10);}
+    void timerCallback() override {const auto now=Time::getMillisecondCounterHiRes();gaps.push_back(now-last);last=now;}
+    var report(){auto copy=gaps;std::sort(copy.begin(),copy.end());
+        return syzygy::object({{"samples",static_cast<int>(copy.size())},
+            {"p95Ms",copy.empty()?0:copy[static_cast<size_t>((copy.size()-1)*.95)]},
+            {"maxMs",copy.empty()?0:copy.back()}});
+    }
+};
+#include "FrameProfile.h"
+#include "WaveRasterTests.h"
+class App : public JUCEApplication {
+public:
+    const String getApplicationName() override{return "Syzygy Native Preview";}
+    const String getApplicationVersion() override{return SYZYGY_VERSION;}
+    void initialise(const String& commandLine) override {
+        StringArray args;args.addTokens(commandLine,true);args.trim();for(auto& a:args)a=a.unquoted();
+        // Explicit acceptance modes never fall through to the user's profile.
+        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--wave-columns","--wave-raster-tests"};
+        if(!args.isEmpty()&&acceptanceModes.contains(args[0])&&SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","").isEmpty()){
+            temporaryTestProfile=File::getSpecialLocation(File::tempDirectory).getChildFile("SyzygyNative-acceptance-"+Uuid().toString());
+            if(temporaryTestProfile.createDirectory().failed()){setApplicationReturnValue(1);quit();return;}
+#if JUCE_WINDOWS
+            const auto environmentError=_wputenv_s(L"SYZYGY_NATIVE_PREVIEW_HOME",temporaryTestProfile.getFullPathName().toWideCharPointer());
+#else
+            const auto environmentError=setenv("SYZYGY_NATIVE_PREVIEW_HOME",temporaryTestProfile.getFullPathName().toRawUTF8(),1);
+#endif
+            if(environmentError!=0){setApplicationReturnValue(1);quit();return;}
+        }
+
+        if(args.size()==3&&args[0]=="--acceptance-profile-probe"){syzygy::writeJson(File(args[2]),syzygy::object({{"status","PASS"},{"targetIsAcceptance",acceptanceModes.contains(args[1])},{"automaticTestProfile",temporaryTestProfile.getFullPathName()},{"configuredProfile",SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","")},{"audioDeviceOpened",false},{"midiDeviceOpened",false}}));quit();return;}
+        if(args.size()==3&&args[0]=="--decode-file-test"){
+            const File source(args[1]),out(args[2]);const auto pcm=out.withFileExtension("f32");
+            const auto work=out.getParentDirectory().getChildFile("decode-test-"+Uuid().toString());bool created=false;
+            try{
+                if(out.exists()||pcm.exists())throw std::runtime_error("Decode test output already exists");
+                if(work.createDirectory().failed())throw std::runtime_error("Cannot create private decode test directory");created=true;
+                DecodeObservation observed;auto track=decodeTrack(source,work,std::make_shared<std::atomic_bool>(false),{},{},&observed);
+                if(!track->pcm.moveFileTo(pcm))throw std::runtime_error("Cannot preserve decoded test output");
+                syzygy::writeJson(out,syzygy::object({{"status","PASS"},{"sourceIdentity",track->identity},{"frames",track->frames},
+                    {"rate",track->sampleRate},{"channels",track->channels},{"readerCalls",observed.reads},{"decodeMs",observed.milliseconds},
+                    {"blockFrames",65536},{"pcmSHA256",syzygy::fileHash(pcm)},{"audioDeviceOpened",false},{"midiDeviceOpened",false}}));
+            }catch(const std::exception& e){if(!out.exists())syzygy::writeJson(out,syzygy::object({{"status","FAIL"},{"message",String(e.what())},{"audioDeviceOpened",false},{"midiDeviceOpened",false}}));setApplicationReturnValue(1);}
+            if(created)work.deleteRecursively();quit();return;
+        }
+        if(args.size()==3&&args[0]=="--shared-deck-state-probe"){
+            try{deckStateProbe=std::make_unique<syzygy::DeckStateProbe>(File(args[1]),File(args[2]),nodeFile(),resources().getChildFile("Network/room-client.mjs"),[this]{quit();});}
+            catch(const std::exception& e){syzygy::writeJson(File(args[2]),syzygy::object({{"status","FAIL"},{"message",String(e.what())}}));setApplicationReturnValue(1);quit();}return;
+        }
+        if(args.size()==3&&args[0]=="--room-transport-probe"){
+            try{const auto config=syzygy::readJson(File(args[1]));if(!config.isObject())throw std::runtime_error("Invalid room probe configuration");const File out(args[2]);out.getParentDirectory().createDirectory();const auto controls=out.withFileExtension("commands.json");
+                auto events=std::make_shared<Array<var>>();auto last=std::make_shared<int>(0);auto failed=std::make_shared<bool>(false);
+                const auto write=[out,events,failed](const String& state){syzygy::writeJson(out,syzygy::object({{"status",state},{"audioDeviceOpened",false},{"midiDeviceOpened",false},{"chromium",false},{"events",*events},{"errorObserved",*failed}}));};
+                roomProbe=std::make_unique<syzygy::RoomBridge>();roomProbe->onMessage=[events,failed,write](const var& message){if(message["t"].toString()=="error")*failed=true;if(events->size()<2048)events->add(message);write("RUNNING");};
+                roomProbe->start(nodeFile(),resources().getChildFile("Network/room-client.mjs"));auto initial=config.clone();initial.getDynamicObject()->setProperty("t","start");if(!roomProbe->send(initial))throw std::runtime_error("Cannot queue room request");
+                const auto started=Time::getMillisecondCounterHiRes();const auto duration=jlimit(1000,60000,config["durationMs"].isVoid()?15000:static_cast<int>(config["durationMs"]));
+                testTimer=std::make_unique<CallbackTimer>();testTimer->action=[this,write,controls,last,started,duration]{
+                    if(controls.existsAsFile()&&controls.getSize()<8*1024*1024)try{const auto commands=syzygy::readJson(controls);if(auto* rows=commands.getArray())for(const auto& row:*rows){const int id=row["id"];if(id>*last){*last=id;if(!roomProbe->send(row["command"]))roomProbe->onMessage(syzygy::object({{"t","error"},{"message","Room command queue rejected input"}}));}}}catch(...){}
+                    if(Time::getMillisecondCounterHiRes()-started>=duration){testTimer->stopTimer();roomProbe->stop();write("CAPTURED");quit();}
+                };testTimer->startTimer(25);write("RUNNING");
+            }catch(const std::exception& e){syzygy::writeJson(File(args[2]),syzygy::object({{"status","FAIL"},{"message",String(e.what())}}));setApplicationReturnValue(1);quit();}return;
+        }
+        if(args.size()==2&&args[0]=="--gesture-tests"){const File out(args[1]);out.getParentDirectory().createDirectory();const auto result=syzygy::gestureTests();syzygy::writeJson(out,result);if(result["status"].toString()!="PASS")setApplicationReturnValue(1);quit();return;}
+        if(args.size()==2&&args[0]=="--recorder-tests"){const File out(args[1]);out.getParentDirectory().createDirectory();const auto result=syzygy::recorderTests(out.withFileExtension("files"));syzygy::writeJson(out,result);if(result["status"].toString()!="PASS")setApplicationReturnValue(1);quit();return;}
+        if(args.size()==2&&args[0]=="--midi-router-test") {const File out(args[1]);out.getParentDirectory().createDirectory();const auto result=syzygy::midiRouterTests();syzygy::writeJson(out,result);if(result["status"].toString()!="PASS")setApplicationReturnValue(1);quit();return;}
+        if(args.size()==4 && args[0]=="--engine-goldens") {
+            try {
+                syzygy::EngineFileHost host{File(args[1])};File source(args[2]),out(args[3]);out.createDirectory();Array<var> rows;
+                const auto reference=syzygy::readJson(source.getChildFile("result.json"));
+                for(const auto& row:*reference["rows"].getArray()){
+                    const auto name=row["case"].toString();auto result=host.render(row["mode"].toString().substring(2),source.getChildFile(name+".json"),out.getChildFile(name+".f32"));
+                    if(result["sha256"].toString()!=row["sha256"].toString())throw std::runtime_error(("Golden mismatch: "+name).toStdString());
+                    result.getDynamicObject()->setProperty("case",name);rows.add(result);
+                }
+                syzygy::writeJson(out.getChildFile("result.json"),syzygy::object({{"status","PASS"},{"audioDeviceOpened",false},{"rows",rows}}));
+            }catch(const std::exception& e){Logger::writeToLog(e.what());setApplicationReturnValue(1);}
+            quit();return;
+        }
+        if(args.size()==3 && args[0]=="--wave-columns") {
+            try {
+                const auto fixture=syzygy::readJson(File(args[1]));MemoryBlock bytes;MemoryOutputStream decoded(bytes,false);
+                if(!Base64::convertFromBase64(decoded,fixture["threeBand"].toString()))throw std::runtime_error("Invalid base64 fixture");decoded.flush();
+                const auto* begin=static_cast<const unsigned char*>(bytes.getData());std::vector<unsigned char> data(begin,begin+bytes.getSize());Array<var> rows;
+                for(const auto& row:*fixture["windows"].getArray()) {auto h=syzygy::waveColumn(data,row["start"],row["end"],static_cast<float>(static_cast<double>(row["amplitude"])));Array<var> values;for(float v:h)values.add(v);rows.add(values);}
+                syzygy::writeJson(File(args[2]),rows);
+            }catch(const std::exception& e){Logger::writeToLog(e.what());setApplicationReturnValue(1);}quit();return;
+        }
+        if(args.size()==2&&args[0]=="--enumerate-outputs"){
+            Array<var> names;for(const auto& name:syzygy::outputDevices())names.add(name);
+            syzygy::writeJson(File(args[1]),syzygy::object({{"status",names.isEmpty()?"FAIL":"PASS"},{"audioDeviceOpened",false},{"outputs",names}}));if(names.isEmpty())setApplicationReturnValue(1);quit();return;
+        }
+        window=std::make_unique<Window>(!(args.size()==3&&args[0]=="--shared-mixer-probe"));
+        if(args.size()==2&&args[0]=="--wave-raster-tests"){const File out(args[1]);const auto result=waveRasterTests(out);syzygy::writeJson(out.getChildFile("result.json"),result);if(result["status"].toString()!="PASS")setApplicationReturnValue(1);quit();return;}
+        if(args.size()==3&&args[0]=="--frame-profile"){
+            try{frameProfiler=std::make_unique<FrameProfile>(*static_cast<Booth*>(window->getContentComponent()),File(args[1]),File(args[2]),[this](bool ok){if(!ok)setApplicationReturnValue(1);quit();});}
+            catch(const std::exception& e){syzygy::writeJson(File(args[2]),syzygy::object({{"status","FAIL"},{"message",String(e.what())}}));setApplicationReturnValue(1);quit();}return;
+        }
+        if(args.size()==3&&args[0]=="--shared-mixer-probe"){sharedMixerProbe(File(args[1]),File(args[2]));return;}
+        if(args.size()==2&&args[0]=="--deck-gestures-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();auto t=std::make_shared<Track>();t->pcm=booth->tempRoot.getChildFile("gestures.f32");t->frames=24000*12;t->sampleRate=24000;t->channels=2;t->duration=12;t->grid={120,0,{},false};t->bpm=120;t->identity=String::repeatedString("c",64);t->bands.resize(12*150*3,40);
+            {FileOutputStream pcm(t->pcm);for(int c=0;c<2;++c)for(int i=0;i<t->frames;++i)pcm.writeFloat(static_cast<float>(.04*std::sin(i*2*MathConstants<double>::pi*440/24000)));}booth->decks[0].show(t);booth->startSimulation(out.withFileExtension("ipc.json"));const auto started=Time::getMillisecondCounterHiRes();
+            struct Checks{int stage=0;double at=0;uint64_t commands=0;};auto checks=std::make_shared<Checks>();testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,started,checks]{const auto now=Time::getMillisecondCounterHiRes();auto& d=booth->decks[0];if(checks->stage==0&&booth->audioReady&&d.engineReady){d.play.onClick();checks->commands=booth->transportCommands;d.wave.beginAt(100);checks->at=now;checks->stage=1;}
+                else if(checks->stage==1&&now-checks->at>35){d.wave.dragTo(120);const bool scrub=d.jog.active()&&d.jog.scratch()&&d.jog.hand<0&&booth->transportCommands==checks->commands;d.wave.endGesture();const bool release=!d.jog.active();
+                    d.edit.onClick();const auto origin=d.grid.value.origin;const auto history=d.grid.history.size();d.wave.beginAt(100);d.wave.dragTo(110);d.wave.dragTo(120);const auto expected=origin+20.*8/d.wave.getWidth();const bool grid=d.grid.value.origin==expected&&d.grid.history.size()==history+1&&booth->transportCommands==checks->commands&&!d.jog.active();d.wave.endGesture();d.grid.undo.onClick();const bool undo=d.grid.value.origin==origin;d.edit.onClick();
+                    d.transport(1.25,false,true);d.positionNow=[&d]{return d.wave.position;};d.quantize.setToggleState(false,dontSendNotification);d.manualIn();d.setPosition(3.5);d.manualOut();const bool loop=d.wave.loopActive&&d.wave.loopStart==1.25&&d.wave.loopEnd==3.5;
+                    d.reloop();d.setPosition(5);d.reloop();const bool reloop=d.wave.loopActive&&d.wave.loopStart==1.25&&d.wave.loopEnd==3.5;d.manualIn();const auto point=d.wave.loopStart;const auto count=booth->transportCommands;d.wave.beginAt(100);d.wave.dragTo(110);d.wave.endGesture();const bool boundary=std::abs(d.wave.loopStart-(point+10.*8/d.wave.getWidth()))<1e-8&&booth->transportCommands==count;d.manualIn();d.reloop();
+                    d.grid.setGrid({120,0,{0,.5,1.1,1.9,2.7,3.6},true});d.jumpSize.setSelectedId(3,dontSendNotification);d.setPosition(.8);d.beatJump(1);const bool variable=std::abs(d.wave.position-1.5)<1e-9;d.beatJump(-1);const bool roundTrip=std::abs(d.wave.position-.8)<1e-9;
+                    for(int i=0;i<200;++i){d.grid.value.origin=i*.001;booth->saveGrid(0);}const bool coalesced=booth->pendingGridSaves.size()==1;booth->flushGridSaves();
+                    const bool pass=scrub&&release&&grid&&undo&&loop&&reloop&&boundary&&variable&&roundTrip&&coalesced;testTimer->stopTimer();Timer::callAfterDelay(400,[this,booth,out,pass,scrub,release,grid,undo,loop,reloop,boundary,variable,roundTrip,coalesced]{
+                        {FileOutputStream image(out.withFileExtension("png"));PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),image);}booth->stopAudio();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"scrubWithoutSeeks",scrub},{"scrubRelease",release},{"gridDragLiveWithoutTransport",grid},{"gridGestureUndo",undo},{"manualLoop",loop},{"reloopRetainsBounds",reloop},{"loopBoundaryDragWithoutSeeks",boundary},{"variableGridJump",variable&&roundTrip},{"gridSavesCoalesced",coalesced}}));if(!pass)setApplicationReturnValue(1);quit();});checks->stage=2;}
+                if(now-started>10000){booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}};testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&args[0]=="--engine-health-tests"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);booth->startSimulation(out.withFileExtension("ipc.json"));
+            const auto began=Time::getMillisecondCounterHiRes();auto sent=std::make_shared<bool>(false);testTimer=std::make_unique<CallbackTimer>();testTimer->action=[this,booth,out,began,sent]{
+                const auto state=booth->engine.snapshot();if(state.ready&&!*sent){*sent=true;booth->engine.send(syzygy::object({{"t","test-engine-health"}}));}
+                if(state.health.starvationEvents==2&&state.health.studioTransitions==3){
+                    const auto& health=state.health;const bool counts=health.lostTimeEvents==1&&health.stretchSteps==1&&health.maximumLostMs==3&&health.maximumStarvedMs==12&&health.maximumStretchStepMs==4;
+                    const bool studio=health.studioKnown[0]&&!health.studioOn[0]&&!health.studioKnown[1]&&health.studioKnown[3]&&health.studioOn[3];
+                    booth->showPerformance();const auto report=booth->performanceWindow->panel->report();FileOutputStream image(out.withFileExtension("png"));PNGImageFormat().writeImageToStream(booth->performanceWindow->panel->createComponentSnapshot(booth->performanceWindow->panel->getLocalBounds()),image);
+                    booth->performanceWindow->closeButtonPressed();booth->stopAudio();testTimer->stopTimer();const bool reset=static_cast<int64>(syzygy::EngineHealth{}.report()["starvationEvents"])==0;const bool pass=counts&&studio&&reset;
+                    syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"scope","Injected engine IPC through actual native reader and Performance panel; no hardware or audio-quality claim"},{"countsAndBounds",counts},{"studioState",studio},{"defaultReset",reset},{"health",health.report()},{"performance",report},{"automaticTestProfile",temporaryTestProfile.getFullPathName()}}));if(!pass)setApplicationReturnValue(1);quit();return;
+                }
+                if(Time::getMillisecondCounterHiRes()-began>10000){booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}
+            };testTimer->startTimer(20);return;
+        }
+        if(args.size()==2&&args[0]=="--native-gestures-audio-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();auto t=std::make_shared<Track>();t->pcm=booth->tempRoot.getChildFile("gestures-live.f32");t->frames=24000*30;t->sampleRate=24000;t->channels=2;t->duration=30;t->grid={120,0,{},false};t->bpm=120;t->bands.resize(30*150*3,40);
+            {FileOutputStream pcm(t->pcm);for(int c=0;c<2;++c)for(int i=0;i<t->frames;++i)pcm.writeFloat(static_cast<float>(.04*std::sin(i*2*MathConstants<double>::pi*(c?660:440)/24000)));}booth->decks[0].show(t);booth->channels[0].fader.setValue(1,dontSendNotification);booth->mt[0].setToggleState(false,dontSendNotification);booth->startMutedCheck();const auto started=Time::getMillisecondCounterHiRes();
+            struct Checks{int stage=-2;double at=0;juce::int64 frame=0,host=0;double pos=0;bool sampled=false;Array<var> rows;};auto checks=std::make_shared<Checks>();testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,started,checks]{const auto now=Time::getMillisecondCounterHiRes();auto& d=booth->decks[0];
+                if(checks->stage==-2&&booth->audioReady&&d.engineReady){d.transport(3,true,true);booth->startRecording(out.withFileExtension("wav"));checks->stage=-1;}
+                else if(checks->stage==-1&&booth->recording){checks->stage=0;checks->at=now;checks->frame=booth->engine.recorder.framesAccepted();}
+                if(checks->stage==5||checks->stage==8)d.wave.dragTo(static_cast<float>(100+(now-checks->at)/1000*d.wave.getWidth()/8));
+                if(checks->stage>=0&&checks->stage<10&&now-checks->at>300&&!checks->sampled){const auto p=booth->engine.snapshot().decks[0];checks->pos=p.pos;checks->host=p.hostNs;checks->sampled=true;}
+                if(checks->stage>=0&&checks->stage<10&&now-checks->at>1100){const auto state=booth->engine.snapshot();const auto p=state.decks[0];const auto end=booth->engine.recorder.framesAccepted();const char* names[]{"normal","nudge-plus","nudge-minus","release","scratch-hold","scratch-reverse","scratch-resume","master-tempo-nudge","paused-scratch","paused-release"};
+                    checks->rows.add(syzygy::object({{"case",names[checks->stage]},{"start",checks->frame},{"end",end},{"nativeStartPos",checks->pos},{"nativeEndPos",p.pos},{"nativeStartNs",checks->host},{"nativeEndNs",p.hostNs},{"timelineRate",p.hostNs>checks->host?(p.pos-checks->pos)/((p.hostNs-checks->host)*1e-9):0},{"transportCommands",static_cast<juce::int64>(booth->transportCommands)}}));
+                    ++checks->stage;checks->frame=end;checks->at=now;checks->sampled=false;
+                    if(checks->stage==1)d.nudge(1,true);if(checks->stage==2)d.nudge(-1,true);if(checks->stage==3)d.nudge(-1,false);
+                    if(checks->stage==4)d.wave.beginAt(100);if(checks->stage==5){d.wave.endGesture();d.wave.beginAt(100);}if(checks->stage==6)d.wave.endGesture();
+                    if(checks->stage==7){booth->mt[0].setToggleState(true,dontSendNotification);booth->mt[0].onClick();d.nudge(1,true);}
+                    if(checks->stage==8){d.jog.end(now,true);d.transport(booth->position(0),false,true);d.wave.beginAt(100);}if(checks->stage==9)d.wave.endGesture();if(checks->stage==10)booth->finishRecording();}
+                if(checks->stage==10&&!booth->recordFinalizing){const auto state=booth->engine.snapshot();const auto recording=booth->lastRecordingReport;booth->stopAudio();testTimer->stopTimer();syzygy::writeJson(out,syzygy::object({{"status",recording["status"].toString()=="PASS"&&state.mainsPeak<1e-8?"CAPTURED":"FAIL"},{"simulation",false},{"audioDeviceOpened",true},{"audiblePlayback",false},{"outputGates","hold=0, mainOut=0"},{"mainsPeak",state.mainsPeak},{"recording",recording},{"rows",checks->rows},{"nativeDiagnostic",state.positionDiagnostic}}));quit();return;}
+                if(now-started>25000){d.wave.endGesture();booth->finishRecording();booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}};testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&args[0]=="--native-jog-probe"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();auto t=std::make_shared<Track>();t->pcm=booth->tempRoot.getChildFile("jog-probe.f32");t->frames=24000*20;t->sampleRate=24000;t->channels=2;t->duration=20;t->grid={120,0,{},false};t->bpm=120;
+            {FileOutputStream pcm(t->pcm);for(int c=0;c<2;++c)for(int i=0;i<t->frames;++i)pcm.writeFloat(static_cast<float>(.04*std::sin(i*2*MathConstants<double>::pi*(c?660:440)/24000)));}booth->decks[0].show(t);booth->channels[0].fader.setValue(1,dontSendNotification);booth->mt[0].setToggleState(false,dontSendNotification);booth->startMutedCheck();const auto started=Time::getMillisecondCounterHiRes();
+            struct Checks{int stage=-1;double at=0;Array<var> rows;syzygy::JogController jog;};auto checks=std::make_shared<Checks>();checks->jog.command=[booth](bool active,bool scratch,double hand,bool deadStop){booth->engine.send(syzygy::object({{"t","jog"},{"deck",0},{"active",active},{"scratch",scratch},{"hand",hand},{"deadStop",deadStop}}));};testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,started,checks]{const auto now=Time::getMillisecondCounterHiRes();checks->jog.tick(now);if(checks->stage==5)checks->jog.input(-1,true,now,true);
+                if(checks->stage==-1&&booth->audioReady&&booth->decks[0].engineReady){booth->decks[0].transport(3,true,true);checks->stage=0;checks->at=now;}
+                else if(checks->stage>=0&&now-checks->at>700){const auto state=booth->engine.snapshot();checks->rows.add(syzygy::object({{"stage",checks->stage},{"position",state.positionDiagnostic}}));checks->at=now;++checks->stage;
+                    if(checks->stage==1)checks->jog.nudge(1,now);if(checks->stage==2)checks->jog.nudge(-1,now);if(checks->stage==3)checks->jog.end(now,true);if(checks->stage==4)checks->jog.input(0,true,now,true);if(checks->stage==5)checks->jog.input(-1,true,now,true);if(checks->stage==6)checks->jog.end(now,true);
+                    if(checks->stage==7){booth->mt[0].setToggleState(true,dontSendNotification);booth->mt[0].onClick();checks->jog.nudge(1,now);}if(checks->stage==8){checks->jog.end(now,true);booth->stopAudio();testTimer->stopTimer();syzygy::writeJson(out,syzygy::object({{"status","CAPTURED"},{"simulation",false},{"audiblePlayback",false},{"outputGates","hold=0, mainOut=0"},{"mainsPeak",state.mainsPeak},{"rows",checks->rows}}));quit();return;}}
+                if(now-started>16000){checks->jog.end(now,true);booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}};testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&args[0]=="--native-recording-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();
+            for(size_t d=0;d<2;++d){auto t=std::make_shared<Track>();t->pcm=booth->tempRoot.getChildFile("record-tone-"+String(static_cast<int>(d))+".f32");t->frames=24000*18;t->sampleRate=24000;t->channels=2;t->duration=18;t->grid={120,0,{},false};t->bpm=120;
+                {FileOutputStream pcm(t->pcm);for(int c=0;c<2;++c)for(int i=0;i<t->frames;++i)pcm.writeFloat(static_cast<float>(.04*std::sin(i*2*MathConstants<double>::pi*(d?880:c?660:440)/24000)));}booth->decks[d].show(t);booth->channels[d].fader.setValue(d?0:1,dontSendNotification);booth->mt[d].setToggleState(false,dontSendNotification);}
+            booth->startMutedCheck();const auto started=Time::getMillisecondCounterHiRes();struct Checks{int stage=-1;double at=0;juce::int64 frame=0;Array<var> rows;};auto checks=std::make_shared<Checks>();testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,started,checks]{const auto now=Time::getMillisecondCounterHiRes();
+                if(checks->stage==-1&&booth->audioReady&&booth->decks[0].engineReady&&booth->decks[1].engineReady){booth->decks[0].play.onClick();booth->decks[1].play.onClick();booth->master.setValue(0,sendNotificationSync);
+                    for(const auto& [node,value]:std::initializer_list<std::pair<String,double>>{{"cue1",1},{"phones",1},{"phonesCueBlend",1},{"phonesMasterBlend",0},{"cueMonLevel",0}})booth->engine.send(syzygy::mixerParam(node,"gain",value));
+                    booth->startRecording(out.withFileExtension("wav"));checks->stage=0;}
+                else if(checks->stage==0&&booth->recording){checks->stage=1;checks->at=now;checks->frame=booth->engine.recorder.framesAccepted();}
+                else if(checks->stage>=1&&checks->stage<=4&&now-checks->at>1100){const auto frame=booth->engine.recorder.framesAccepted();const char* names[]{"programme-master-zero-cue-only-B","fader-closed","programme-master-one","echo"};checks->rows.add(syzygy::object({{"case",names[checks->stage-1]},{"start",checks->frame},{"end",frame}}));checks->frame=frame;checks->at=now;
+                    if(checks->stage==1)booth->channels[0].fader.setValue(0,sendNotificationSync);
+                    if(checks->stage==2){booth->channels[0].fader.setValue(1,sendNotificationSync);booth->master.setValue(1,sendNotificationSync);}
+                    if(checks->stage==3){booth->fx.effect.setSelectedId(2,dontSendNotification);booth->fx.depth.setValue(.65,dontSendNotification);booth->fx.beats.setSelectedId(4,dontSendNotification);booth->fx.on.setToggleState(true,dontSendNotification);booth->applyFx();}
+                    if(checks->stage==4)booth->finishRecording();++checks->stage;}
+                else if(checks->stage==5&&!booth->recordFinalizing&&!booth->recording){const auto state=booth->engine.snapshot();const auto recording=booth->lastRecordingReport;booth->stopAudio();testTimer->stopTimer();syzygy::writeJson(out,syzygy::object({{"status",recording["status"].toString()=="PASS"&&state.mainsPeak<1e-8?"CAPTURED":"FAIL"},{"simulation",false},{"audioDeviceOpened",true},{"audiblePlayback",false},{"outputGates","hold=0, mainOut=0"},{"device",state.device},{"mainsPeak",state.mainsPeak},{"recording",recording},{"phases",checks->rows},{"scope","Real programme recording; internal CUE gate exercised, physical headphone output untested"}}));quit();return;}
+                if(now-started>20000){booth->finishRecording();booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}};testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&args[0]=="--upload-pressure-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();
+            std::array<File,4> pcm;for(size_t d=0;d<4;++d){pcm[d]=out.getSiblingFile("pressure-"+String(static_cast<int>(d))+".f32");FileOutputStream stream(pcm[d]);if(!stream.openedOk()){setApplicationReturnValue(1);quit();return;}for(int i=0;i<65536*2;++i)stream.writeFloat(static_cast<float>(d+1)*.125f);}
+            struct Checks{int stage=0;uint64_t reports=0;std::atomic<int> retired{0},cancelled{0},obsolete{0},unexpected{0};std::array<std::atomic<int>,4> winners{};bool saturated=false,pressureRetired=false;};auto checks=std::make_shared<Checks>();
+            struct Owner{std::shared_ptr<Checks> checks;explicit Owner(std::shared_ptr<Checks> c):checks(std::move(c)){}~Owner(){++checks->retired;}};
+            booth->engine.captureProtocolTrace(true);booth->startSimulation(out.getSiblingFile("pressure.ipc.json"));const auto started=Time::getMillisecondCounterHiRes();testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,pcm,started,checks]{
+                if(checks->stage==0&&booth->audioReady){checks->reports=booth->engine.snapshot().positionReports;booth->engine.send(syzygy::object({{"t","test-stall-input"}}));checks->stage=1;}
+                else if(checks->stage==1&&booth->engine.snapshot().positionReports>checks->reports){
+                    booth->engine.command(syzygy::object({{"t","transport"},{"deck",0},{"pos",8.0},{"rate",1},{"playing",false},{"testPadding",String::repeatedString("x",1048576)}}));checks->stage=6;
+                }
+                else if(checks->stage==6&&[booth]{for(const auto& row:booth->engine.protocolTrace())if(row["direction"].toString()=="sent"&&row["message"]["t"].toString()=="transport"&&static_cast<double>(row["message"]["pos"])==8.0)return true;return false;}()){
+                    // Child acknowledged it is no longer reading. At most one
+                    // padded control occupies the pipe as the queue hits 256.
+                    for(int i=0;i<300;++i)booth->engine.load(i%4,pcm[static_cast<size_t>(i%4)],65536,48000,2,std::make_shared<Owner>(checks),[checks](bool ok){if(ok)++checks->unexpected;else ++checks->cancelled;});
+                    checks->saturated=booth->engine.snapshot().error=="Engine control queue is full";booth->stopAudio();checks->pressureRetired=checks->retired==300&&checks->cancelled==300;
+                    booth->startSimulation(out.getSiblingFile("replacement.ipc.json"));checks->stage=2;
+                }
+                else if(checks->stage==2&&booth->audioReady){checks->reports=booth->engine.snapshot().positionReports;booth->engine.send(syzygy::object({{"t","test-stall-input"},{"resumeMs",400}}));checks->stage=3;}
+                else if(checks->stage==3&&booth->engine.snapshot().positionReports>checks->reports){
+                    // Same-size source changes, unload, then the final four
+                    // banks. Epoch checks must retire every superseded load.
+                    for(int i=0;i<96;++i)booth->engine.load(i%4,pcm[static_cast<size_t>((i+1)%4)],65536,48000,2,std::make_shared<Owner>(checks),[checks](bool ok){if(ok)++checks->unexpected;else ++checks->obsolete;});
+                    for(int i=0;i<4;++i){booth->engine.unload(i);booth->engine.load(i,pcm[static_cast<size_t>(i)],65536,48000,2,std::make_shared<Owner>(checks),[checks,i](bool ok){if(ok)++checks->winners[static_cast<size_t>(i)];else ++checks->unexpected;});}checks->stage=4;
+                }
+                else if(checks->stage==4&&std::all_of(checks->winners.begin(),checks->winners.end(),[](const auto& n){return n.load()==1;})){
+                    booth->engine.command(syzygy::object({{"t","transport"},{"deck",3},{"pos",9.0},{"rate",1},{"playing",false}}));checks->stage=5;
+                }
+                else if(checks->stage==5&&booth->engine.snapshot().decks[3].pos==9.0){
+                    std::array<int,4> expected;for(size_t i=0;i<4;++i)expected[i]=booth->engine.expectedTrackId(i);booth->stopAudio();const auto ipc=syzygy::readJson(out.getSiblingFile("replacement.ipc.json"));
+                    bool payloads=true,loaded=true;Array<var> winners;for(size_t d=0;d<4;++d){winners.add(checks->winners[d].load());int offset=0;bool allocation=false;for(const auto& m:*ipc["messages"].getArray())if(m["t"].toString()=="alloc"&&static_cast<int>(m["deck"])==static_cast<int>(d))allocation=static_cast<int>(m["id"])==expected[d];
+                        for(const auto& p:*ipc["patches"].getArray())if(static_cast<int>(p["deck"])==static_cast<int>(d)&&static_cast<int>(p["tid"])==expected[d]){payloads&=static_cast<int>(p["off"])==offset&&static_cast<double>(p["left1"])==(d+1)*.125&&static_cast<double>(p["right1"])==(d+1)*.125;offset+=static_cast<int>(p["frames"]);}loaded&=allocation&&offset==65536;}
+                    const bool pass=checks->saturated&&checks->pressureRetired&&checks->obsolete==96&&checks->retired==400&&checks->unexpected==0&&loaded&&payloads;testTimer->stopTimer();
+                    syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"saturationDetected",checks->saturated},{"pressureCallbacksAndOwnersRetired",checks->pressureRetired},{"cancelledLoads",checks->cancelled.load()},{"supersededLoads",checks->obsolete.load()},{"winnerCallbacks",winners},{"ownersRetired",checks->retired.load()},{"unexpectedCallbacks",checks->unexpected.load()},{"finalFourDeckPayloads",payloads&&loaded},{"retryTransportObserved",true}}));if(!pass)setApplicationReturnValue(1);quit();return;
+                }
+                if(Time::getMillisecondCounterHiRes()-started>15000){booth->stopAudio();testTimer->stopTimer();syzygy::writeJson(out,syzygy::object({{"status","FAIL"},{"stage",checks->stage},{"error","upload pressure timed out"},{"audioDeviceOpened",false}}));setApplicationReturnValue(1);quit();}
+            };testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&args[0]=="--upload-lifecycle-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();
+            const auto pcm=out.getSiblingFile("owned-upload.f32");{FileOutputStream stream(pcm);if(!stream.openedOk()||!stream.writeRepeatedByte(0,262144*4)){setApplicationReturnValue(1);quit();return;}}
+            struct Checks{int stage=0;uint64_t reports=0;std::atomic<int> inactive{0},unexpected{0},retired{0};std::array<std::atomic<int>,4> failed{},success{};bool allCancelled=false;};auto checks=std::make_shared<Checks>();
+            struct Owner{std::shared_ptr<Checks> checks;explicit Owner(std::shared_ptr<Checks> c):checks(std::move(c)){}~Owner(){++checks->retired;}};
+            booth->engine.load(0,pcm,262144,48000,1,std::make_shared<Owner>(checks),[checks](bool ok){++checks->inactive;if(ok)++checks->unexpected;});
+            booth->engine.captureProtocolTrace(true);booth->startSimulation(out.withFileExtension("ipc.json"));const auto started=Time::getMillisecondCounterHiRes();testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,pcm,started,checks]{const auto now=Time::getMillisecondCounterHiRes();
+                if(checks->stage==0&&booth->audioReady){checks->reports=booth->engine.snapshot().positionReports;booth->engine.send(syzygy::object({{"t","test-stall-input"}}));checks->stage=1;}
+                else if(checks->stage==1&&booth->engine.snapshot().positionReports>checks->reports){
+                    for(int i=0;i<4;++i)booth->engine.load(i,pcm,262144,48000,1,std::make_shared<Owner>(checks),[checks,i](bool ok){if(ok)++checks->unexpected;else ++checks->failed[static_cast<size_t>(i)];});
+                    booth->engine.command(syzygy::object({{"t","transport"},{"deck",0},{"pos",7.0},{"rate",1},{"playing",false}}));booth->stopAudio();
+                    checks->allCancelled=std::all_of(checks->failed.begin(),checks->failed.end(),[](const auto& n){return n.load()==1;});
+                    booth->startSimulation(out.getSiblingFile("retry.ipc.json"));checks->stage=2;
+                }
+                else if(checks->stage==2&&booth->audioReady){
+                    for(int i=0;i<4;++i)booth->engine.load(i,pcm,262144,48000,1,std::make_shared<Owner>(checks),[checks,i](bool ok){if(ok)++checks->success[static_cast<size_t>(i)];else ++checks->unexpected;});checks->stage=3;
+                }
+                else if(checks->stage==3&&std::all_of(checks->success.begin(),checks->success.end(),[](const auto& n){return n.load()==1;})){
+                    booth->engine.command(syzygy::object({{"t","transport"},{"deck",0},{"pos",3.0},{"rate",1},{"playing",false}}));checks->stage=4;
+                }
+                else if(checks->stage==4&&booth->engine.snapshot().decks[0].pos==3.0){
+                    booth->stopAudio();const auto trace=booth->engine.protocolTrace();int64 newestEpoch=0;for(const auto& row:trace)newestEpoch=jmax(newestEpoch,static_cast<int64>(row["epoch"]));bool stale=false;for(const auto& row:trace)if(static_cast<int64>(row["epoch"])==newestEpoch&&row["direction"].toString()=="sent"&&row["message"]["t"].toString()=="transport"&&static_cast<double>(row["message"]["pos"])==7.0)stale=true;
+                    Array<var> failed,success;for(size_t i=0;i<4;++i){failed.add(checks->failed[i].load());success.add(checks->success[i].load());}
+                    const bool pass=checks->inactive==1&&checks->allCancelled&&checks->unexpected==0&&checks->retired==9&&!stale;testTimer->stopTimer();
+                    syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"inactiveLoadCompleted",checks->inactive.load()},{"cancelledCallbacks",failed},{"retryCallbacks",success},{"ownersRetired",checks->retired.load()},{"unexpectedCallbacks",checks->unexpected.load()},{"staleTransportReplayed",stale},{"retryTransportObserved",true},{"protocol",trace}}));if(!pass)setApplicationReturnValue(1);quit();return;
+                }
+                if(now-started>14000){booth->stopAudio();testTimer->stopTimer();syzygy::writeJson(out,syzygy::object({{"status","FAIL"},{"stage",checks->stage},{"error","upload lifecycle timed out"},{"audioDeviceOpened",false}}));setApplicationReturnValue(1);quit();}
+            };testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&args[0]=="--recording-stop-boundary-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();
+            struct Checks{int stage=0;std::atomic_bool release{false},entered{false};int64 before=0;};auto checks=std::make_shared<Checks>();
+            booth->engine.observeTap(true);booth->startSimulation(out.withFileExtension("ipc.json"));const auto started=Time::getMillisecondCounterHiRes();testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,started,checks]{const auto now=Time::getMillisecondCounterHiRes();
+                if(checks->stage==0&&booth->audioReady){booth->startRecording(out.getSiblingFile("stopped-prefix.wav"));checks->stage=1;}
+                else if(checks->stage==1&&booth->recording){checks->before=booth->engine.snapshot().programmeFrames;booth->engine.send(syzygy::object({{"t","test-chunked-tap"}}));checks->stage=2;}
+                else if(checks->stage==2&&booth->engine.recorder.framesAccepted()==1000&&booth->engine.snapshot().programmeFrames>=checks->before+1000){
+                    booth->recordingJobs.addJob(new Job([checks,closing=booth->closing]{checks->entered=true;while(!checks->release.load()&&!closing->load())Thread::sleep(1);}),true);checks->stage=3;
+                }
+                else if(checks->stage==3&&checks->entered){
+                    booth->finishRecording();checks->before=booth->engine.snapshot().programmeFrames;booth->engine.send(syzygy::object({{"t","test-chunked-tap"}}));checks->stage=4;
+                }
+                else if(checks->stage==4&&booth->engine.snapshot().programmeFrames>=checks->before+1000){booth->engine.send(syzygy::object({{"t","test-truncated-tap"}}));checks->stage=5;}
+                else if(checks->stage==5&&!booth->audioReady&&booth->recordFinalizing){checks->release=true;checks->stage=6;}
+                else if(checks->stage==6&&!booth->recordFinalizing&&!booth->lastRecordingReport.isVoid()){
+                    const auto result=booth->lastRecordingReport;WavAudioFormat format;std::unique_ptr<AudioFormatReader> reader(format.createReaderFor(new FileInputStream(out.getSiblingFile("stopped-prefix.wav")),true));
+                    bool prefix=reader&&reader->lengthInSamples==1000;AudioBuffer<float> data(2,1000);if(prefix)prefix=reader->read(&data,0,1000,0,true,true);
+                    if(prefix)for(int i=0;i<1000;++i)prefix&=std::abs(data.getSample(0,i)-.1f*static_cast<float>(i)/1000)<1e-7f&&std::abs(data.getSample(1,i)+.2f*static_cast<float>(i)/1000)<1e-7f;
+                    const bool complete=result["status"].toString()=="PASS"&&result["sourceInterrupted"]==var(false)&&static_cast<int64>(result["acceptedFrames"])==1000&&static_cast<int64>(result["writtenFrames"])==1000;
+                    const bool pass=prefix&&complete;testTimer->stopTimer();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"exactRequestedStereoPrefix",prefix},{"laterProgrammeAndFailureExcluded",complete},{"programmeAfterStopObserved",true},{"recording",result}}));if(!pass)setApplicationReturnValue(1);quit();return;
+                }
+                if(now-started>14000){checks->release=true;booth->stopAudio();testTimer->stopTimer();syzygy::writeJson(out,syzygy::object({{"status","FAIL"},{"stage",checks->stage},{"error","recording stop boundary timed out"},{"audioDeviceOpened",false}}));setApplicationReturnValue(1);quit();}
+            };testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&args[0]=="--recording-opening-failure-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();
+            struct Checks{int stage=0;std::atomic_bool release{false},entered{false};var failed,cancelled;};auto checks=std::make_shared<Checks>();
+            const auto gate=[booth,checks]{checks->release=false;checks->entered=false;booth->recordingJobs.addJob(new Job([checks,closing=booth->closing]{checks->entered=true;while(!checks->release.load()&&!closing->load())Thread::sleep(1);}),true);};
+            booth->startSimulation(out.withFileExtension("ipc.json"));const auto started=Time::getMillisecondCounterHiRes();testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,started,checks,gate]{const auto now=Time::getMillisecondCounterHiRes();
+                if(checks->stage==0&&booth->audioReady){gate();booth->startRecording(out.getSiblingFile("failed-opening.wav"));checks->stage=1;}
+                else if(checks->stage==1&&booth->recordOpening&&checks->entered){booth->engine.send(syzygy::object({{"t","test-truncated-tap"}}));checks->stage=2;}
+                else if(checks->stage==2&&!booth->audioReady&&booth->recordOpening){checks->release=true;checks->stage=3;}
+                else if(checks->stage==3&&!booth->recordOpening&&!booth->recording&&!booth->recordFinalizing&&!booth->lastRecordingReport.isVoid()){
+                    checks->failed=booth->lastRecordingReport.clone();booth->startSimulation(out.getSiblingFile("cancel.ipc.json"));checks->stage=4;
+                }
+                else if(checks->stage==4&&booth->audioReady){gate();booth->startRecording(out.getSiblingFile("cancelled-opening.wav"));checks->stage=5;}
+                else if(checks->stage==5&&checks->entered&&booth->recordOpening){booth->stopAudio();checks->release=true;checks->stage=6;}
+                else if(checks->stage==6&&!booth->recordOpening&&!booth->recording&&!booth->recordFinalizing&&!booth->lastRecordingReport.isVoid()){
+                    checks->cancelled=booth->lastRecordingReport.clone();booth->startSimulation(out.getSiblingFile("healthy.ipc.json"));checks->stage=7;
+                }
+                else if(checks->stage==7&&booth->audioReady){booth->startRecording(out.getSiblingFile("healthy.wav"));checks->stage=8;}
+                else if(checks->stage==8&&booth->recording){booth->engine.send(syzygy::object({{"t","test-chunked-tap"}}));checks->stage=9;}
+                else if(checks->stage==9&&booth->engine.recorder.framesAccepted()==1000){booth->stopAudio();checks->stage=10;}
+                else if(checks->stage==10&&!booth->recordFinalizing&&!booth->recording){
+                    const auto healthy=booth->lastRecordingReport;const bool failed=checks->failed["status"].toString()=="FAIL"&&checks->failed["sourceInterrupted"]==var(true);
+                    const bool cancelled=checks->cancelled["status"].toString()=="PASS"&&checks->cancelled["sourceInterrupted"]==var(false)&&static_cast<int64>(checks->cancelled["writtenFrames"])==0;
+                    const bool resumed=healthy["status"].toString()=="PASS"&&static_cast<int64>(healthy["writtenFrames"])==1000;
+                    const bool pass=failed&&cancelled&&resumed;testTimer->stopTimer();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"pendingOpenFailureRetained",failed},{"intentionalPendingCancellationUnpoisoned",cancelled},{"nextTakeHealthy",resumed},{"failedOpening",checks->failed},{"cancelledOpening",checks->cancelled},{"healthy",healthy}}));if(!pass)setApplicationReturnValue(1);quit();return;
+                }
+                if(now-started>14000){checks->release=true;booth->stopAudio();testTimer->stopTimer();syzygy::writeJson(out,syzygy::object({{"status","FAIL"},{"stage",checks->stage},{"error","pending recording acceptance timed out"},{"audioDeviceOpened",false}}));setApplicationReturnValue(1);quit();}
+            };testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&args[0]=="--recording-source-failure-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();
+            booth->startSimulation(out.withFileExtension("ipc.json"));const auto started=Time::getMillisecondCounterHiRes();
+            struct Checks{int stage=0;double at=0;var interrupted,retry;bool audioStopped=false,partialAudio=false,recovered=false;};auto checks=std::make_shared<Checks>();testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,started,checks]{const auto now=Time::getMillisecondCounterHiRes();
+                if(checks->stage==0&&booth->audioReady){booth->startRecording(out.getSiblingFile("interrupted.wav"));checks->stage=1;}
+                else if(checks->stage==1&&booth->recording){booth->engine.send(syzygy::object({{"t","test-truncated-tap"}}));checks->stage=2;}
+                else if(checks->stage==2&&!booth->audioReady&&!booth->recording&&!booth->recordFinalizing&&!booth->lastRecordingReport.isVoid()){
+                    checks->interrupted=booth->lastRecordingReport.clone();checks->audioStopped=!booth->engine.running();
+                    WavAudioFormat format;std::unique_ptr<AudioFormatReader> reader(format.createReaderFor(new FileInputStream(out.getSiblingFile("interrupted.wav")),true));
+                    AudioBuffer<float> data(2,4);checks->partialAudio=reader&&reader->lengthInSamples==4&&reader->read(&data,0,4,0,true,true);
+                    if(checks->partialAudio)for(int i=0;i<4;++i)checks->partialAudio&=data.getSample(0,i)==.125f&&data.getSample(1,i)==-.25f;
+                    booth->startSimulation(out.getSiblingFile("retry.ipc.json"));checks->stage=3;
+                }
+                else if(checks->stage==3&&booth->audioReady){booth->startRecording(out.getSiblingFile("retry.wav"));checks->stage=4;}
+                else if(checks->stage==4&&booth->recording){booth->engine.send(syzygy::object({{"t","test-chunked-tap"}}));checks->at=now;checks->stage=5;}
+                else if(checks->stage==5&&now-checks->at>650){booth->stopAudio();checks->stage=6;}
+                else if(checks->stage==6&&!booth->recordFinalizing&&!booth->recording){
+                    checks->retry=booth->lastRecordingReport.clone();checks->recovered=checks->retry["status"].toString()=="PASS"&&static_cast<int64>(checks->retry["writtenFrames"])==1000&&!booth->engine.running()&&!booth->audioReady;
+                    booth->startSimulation(out.getSiblingFile("direct-stop.ipc.json"));checks->stage=7;
+                }
+                else if(checks->stage==7&&booth->audioReady){booth->engine.recorder.start(out.getSiblingFile("direct-stop.wav"),48000);booth->engine.send(syzygy::object({{"t","test-chunked-tap"}}));checks->stage=8;}
+                else if(checks->stage==8&&booth->engine.recorder.framesAccepted()==1000){
+                    // Direct adapter shutdown must not turn a requested quit
+                    // into source failure while the recorder is still active.
+                    booth->engine.stop();booth->engine.recorder.stop();const auto direct=booth->engine.recorder.report();booth->stopAudio();
+                    const bool requestedStop=direct["status"].toString()=="PASS"&&static_cast<int64>(direct["writtenFrames"])==1000;
+                    const bool incomplete=checks->interrupted["status"].toString()=="FAIL"&&checks->interrupted["sourceInterrupted"]==var(true);
+                    const bool pass=incomplete&&checks->audioStopped&&checks->partialAudio&&checks->recovered&&requestedStop;testTimer->stopTimer();
+                    syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"sourceFailureReported",incomplete},{"partialStereoAudioPreserved",checks->partialAudio},{"audioStoppedAfterFailure",checks->audioStopped},{"retryAndIntentionalStopPass",checks->recovered},{"directEngineStopPreservesRecording",requestedStop},{"interrupted",checks->interrupted},{"retry",checks->retry},{"directStop",direct}}));if(!pass)setApplicationReturnValue(1);quit();return;
+                }
+                if(now-started>12000){booth->stopAudio();testTimer->stopTimer();syzygy::writeJson(out,syzygy::object({{"status","FAIL"},{"stage",checks->stage},{"error","source-failure acceptance timed out"},{"simulation",true},{"audioDeviceOpened",false}}));setApplicationReturnValue(1);quit();}
+            };testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&args[0]=="--recording-lifecycle-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();booth->startSimulation(out.withFileExtension("ipc.json"));const auto started=Time::getMillisecondCounterHiRes();struct Checks{int stage=0;double at=0;bool autoStop=false;};auto checks=std::make_shared<Checks>();testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,started,checks]{const auto now=Time::getMillisecondCounterHiRes();
+                if(checks->stage==0&&booth->audioReady){booth->startRecording(out.getSiblingFile("stop-audio.wav"));checks->stage=1;}
+                else if(checks->stage==1&&booth->recording){booth->engine.send(syzygy::object({{"t","test-chunked-tap"}}));checks->stage=2;checks->at=now;}
+                else if(checks->stage==2&&now-checks->at>650){booth->stopAudio();checks->stage=3;}
+                else if(checks->stage==3&&!booth->recordFinalizing){checks->autoStop=!booth->recording&&booth->lastRecordingReport["status"].toString()=="PASS"&&static_cast<juce::int64>(booth->lastRecordingReport["writtenFrames"])==1000;
+                    booth->startSimulation(out.getSiblingFile("close.ipc.json"));checks->stage=4;}
+                else if(checks->stage==4&&booth->audioReady){booth->startRecording(out.getSiblingFile("close-app.wav"));checks->stage=5;}
+                else if(checks->stage==5&&booth->recording){booth->engine.send(syzygy::object({{"t","test-chunked-tap"}}));checks->stage=6;checks->at=now;}
+                else if(checks->stage==6&&now-checks->at>650){const bool pass=checks->autoStop&&booth->recording&&booth->engine.recorder.framesAccepted()==1000;testTimer->stopTimer();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"stopAudioFinalizesRecording",checks->autoStop},{"closingAppWhileRecording",booth->recording}}));if(!pass)setApplicationReturnValue(1);quit();return;}
+                if(now-started>12000){booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}};testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&args[0]=="--recording-boundary-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();booth->startSimulation(out.withFileExtension("ipc.json"));const auto started=Time::getMillisecondCounterHiRes();auto phase=std::make_shared<int>(0);auto at=std::make_shared<double>(0);testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,started,phase,at]{const auto now=Time::getMillisecondCounterHiRes();if(*phase==0&&booth->audioReady){booth->engine.send(syzygy::object({{"t","test-chunked-tap"}}));*phase=1;*at=now;}
+                else if(*phase==1&&now-*at>60){booth->engine.recorder.start(out.withFileExtension("wav"),48000);*phase=2;}
+                else if(*phase==2&&now-*at>650){booth->engine.recorder.stop();const auto report=booth->engine.recorder.report();booth->stopAudio();WavAudioFormat format;std::unique_ptr<AudioFormatReader> reader(format.createReaderFor(new FileInputStream(out.withFileExtension("wav")),true));bool pass=reader&&reader->lengthInSamples==999&&report["status"].toString()=="PASS";
+                    if(pass){AudioBuffer<float> samples(2,999);pass=reader->read(&samples,0,999,0,true,true);for(int i=0;i<999;++i)pass&=samples.getSample(0,i)==static_cast<float>(.1*(i+1)/1000)&&samples.getSample(1,i)==static_cast<float>(-.2*(i+1)/1000);}
+                    testTimer->stopTimer();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"partialFrameStartRecovered",pass},{"recording",report}}));if(!pass)setApplicationReturnValue(1);quit();return;}
+                if(now-started>8000){booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}};testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&args[0]=="--midi-picker-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();booth->showMidi();booth->midiPanel->router.bindings.clear();
+            const auto before=booth->channels[0].hi.getValue();const auto commands=booth->transportCommands;booth->midiPanel->pick.onClick();const auto point=booth->getLocalArea(&booth->channels[0].hi,booth->channels[0].hi.getLocalBounds()).getCentre();booth->midiPicker.hoverAt(point);const bool highlighted=booth->midiPicker.hovered>=0;
+            {FileOutputStream png(out.withFileExtension("png"));PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);}
+            booth->midiPicker.selectAt(point);const bool noAction=booth->channels[0].hi.getValue()==before&&booth->transportCommands==commands;
+            booth->midiPanel->enqueue({1,0,22,100});booth->midiPanel->drain();const auto& bindings=booth->midiPanel->router.bindings;const bool bound=bindings.size()==1&&bindings[0].target=="mx@djm-a9:ch0.eqHi"&&bindings[0].mode=="absolute";
+            const bool learnSilent=booth->channels[0].hi.getValue()==before;booth->midiPanel->enqueue({1,0,22,127});booth->midiPanel->drain();const bool acts=booth->channels[0].hi.getValue()==1;
+            booth->midiPanel->pick.onClick();booth->midiPicker.keyPressed(KeyPress(KeyPress::escapeKey));const bool cancel=!booth->midiPicker.isVisible();
+            booth->fxOpen=true;booth->fx.setVisible(true);booth->resized();
+            {FileOutputStream png(out.getSiblingFile(out.getFileNameWithoutExtension()+"-color-panel.png"));PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);}
+            const auto colorPoint=booth->getLocalArea(&booth->fx.color.parameter,booth->fx.color.parameter.getLocalBounds()).getCentre();const auto colorBefore=booth->fx.color.parameter.getValue();booth->midiPanel->pick.onClick();booth->midiPicker.hoverAt(colorPoint);const bool colorHighlight=booth->midiPicker.hovered>=0;booth->midiPicker.selectAt(colorPoint);booth->midiPanel->enqueue({1,0,23,95});booth->midiPanel->drain();const bool colorSilent=booth->fx.color.parameter.getValue()==colorBefore;booth->midiPanel->enqueue({1,0,23,127});booth->midiPanel->drain();
+            const auto selectorPoint=booth->getLocalArea(&booth->fx.color.select[0],booth->fx.color.select[0].getLocalBounds()).getCentre();booth->midiPanel->pick.onClick();booth->midiPicker.selectAt(selectorPoint);booth->midiPanel->enqueue({0,0,24,127});booth->midiPanel->drain();const bool selectSilent=booth->fx.color.selectedType==5;booth->midiPanel->enqueue({0,0,24,0});booth->midiPanel->drain();booth->midiPanel->enqueue({0,0,24,127});booth->midiPanel->drain();
+            const bool colorPicker=colorHighlight&&colorSilent&&selectSilent&&booth->fx.color.parameter.getValue()==1&&booth->fx.color.selectedType==0&&booth->midiPanel->router.bindings.size()==3;
+            const bool pass=highlighted&&noAction&&bound&&learnSilent&&acts&&cancel&&colorPicker;syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"midiDeviceOpened",false},{"hoverHighlight",highlighted},{"pickDoesNotChangeControl",noAction},{"mappingLearned",bound},{"learnDoesNotChangeControl",learnSilent},{"mappedControlWorks",acts},{"escapeCancels",cancel},{"soundColorPicker",colorPicker},{"automaticTestProfile",temporaryTestProfile.getFullPathName()}}));if(!pass)setApplicationReturnValue(1);quit();return;
+        }
+        if(args.size()==2&&(args[0]=="--midi-controls-test"||args[0]=="--inpulse-500-test"||args[0]=="--midi-inputs-test"||args[0]=="--club-midi-test")){
+            const bool clubMidi=args[0]=="--club-midi-test";
+            const bool multiInput=args[0]=="--midi-inputs-test"||clubMidi;
+            const bool starter=args[0]=="--inpulse-500-test";
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();
+            auto track=std::make_shared<Track>();track->pcm=booth->tempRoot.getChildFile("midi-control.f32");track->frames=24000*16;track->sampleRate=24000;track->channels=2;track->duration=16;track->grid={120,0,{},false};track->bpm=120;
+            {FileOutputStream samples(track->pcm);for(int c=0;c<2;++c)for(int i=0;i<track->frames;++i)samples.writeFloat(static_cast<float>(.02*std::sin(i*2*MathConstants<double>::pi*440/24000)));}
+            booth->decks[0].show(track);booth->decks[2].show(track);booth->showMidi();
+            if(starter||multiInput){
+                booth->decks[1].show(track);booth->decks[3].show(track);
+                booth->routing.setSelectedId(2,dontSendNotification);
+                booth->startSimulation(out.withFileExtension("ipc.json"),4);
+                const auto started=Time::getMillisecondCounterHiRes();
+                testTimer=std::make_unique<CallbackTimer>();
+                testTimer->action=[this,booth,out,started,multiInput,clubMidi]{
+                    if(booth->audioReady&&std::all_of(booth->decks.begin(),booth->decks.end(),[](const Deck& d){return d.engineReady;})){
+                        const auto result=multiInput?syzygy::MidiInputTests::run(*booth,clubMidi):exerciseInpulse500(*booth);
+                        testTimer->stopTimer();booth->stopAudio();syzygy::writeJson(out,result);
+                        if(result["status"].toString()!="PASS")setApplicationReturnValue(1);
+                        quit();
+                    }else if(Time::getMillisecondCounterHiRes()-started>12000){
+                        testTimer->stopTimer();booth->stopAudio();setApplicationReturnValue(1);quit();
+                    }
+                };
+                testTimer->startTimer(10);return;
+            }
+            booth->midiPanel->router.bindings.clear();booth->midiPanel->router.layered=true;
+            auto& r=booth->midiPanel->router;const auto bind=[&](const String& target,int type,int number,const String& mode="button"){syzygy::MidiBinding b;b.target=target;b.source={type,0,number,0};b.mode=mode;r.bind(b);};
+            bind("d0@cdj-3000x:play",0,60);bind("d0@cdj-3000x:cue",0,61);bind("midi:d0.cue-set",0,64);bind("midi:deck-left",0,62);bind("midi:d0.auto-loop",0,63);bind("midi:d0.loop-size",1,10,"relative-2c");bind("mx@djm-a9:ch0.fader",1,20,"absolute");bind("mx@djm-a9:scfx.param",1,21,"absolute");bind("mx@djm-a9:scfx.noise",0,65);bind("mx@djm-a9:scfx.filter",0,66);
+            booth->startSimulation(out.withFileExtension("ipc.json"));const auto started=Time::getMillisecondCounterHiRes();testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,started]{if(booth->audioReady&&booth->decks[0].engineReady&&booth->decks[2].engineReady){auto& p=*booth->midiPanel;const auto input=[&](int type,int number,int value){p.enqueue({type,0,number,value});p.drain();};
+                input(0,60,127);input(0,60,127);input(0,60,0);const bool play=booth->decks[0].playing;
+                input(0,60,127);input(0,60,0);input(0,61,127);const bool cue=booth->decks[0].playing;input(0,61,0);const bool release=!booth->decks[0].playing;
+                input(0,61,127);input(0,60,127);input(0,60,0);input(0,61,0);const bool latch=booth->decks[0].playing;
+                input(1,20,127);const bool fader=booth->channels[0].fader.getValue()==1;input(1,10,1);input(1,10,1);input(0,63,127);input(0,63,0);const bool loop=booth->decks[0].wave.loopActive&&booth->decks[0].loopBeats==16&&booth->decks[0].wave.loopEnd-booth->decks[0].wave.loopStart>7.9;
+                input(0,62,127);input(0,62,0);input(0,60,127);input(0,60,0);input(1,20,64);const bool bank=booth->decks[2].playing&&std::abs(booth->channels[2].fader.getValue()-64./127)<.001&&booth->channels[0].fader.getValue()==1;
+                booth->decks[2].transport(.5,false,true);input(0,64,127);input(0,64,0);const bool cueSet=std::abs(booth->decks[2].cuePoint-.5)<.0001&&!booth->decks[2].playing;input(0,61,127);const bool held=booth->decks[2].playing;p.disconnect();const bool disconnect=held&&!booth->decks[2].playing;
+                input(1,21,95);input(0,65,127);input(0,65,0);const bool colorChoice=booth->fx.color.selectedType==4&&std::abs(booth->fx.color.parameter.getValue()-95./127)<.001;input(0,65,127);input(0,65,0);const bool colorOff=booth->fx.color.selectedType==-1;input(0,66,127);input(0,66,0);const bool color=colorChoice&&colorOff&&booth->fx.color.selectedType==5;
+                p.router.releaseAll();p.router.bindings.erase(std::remove_if(p.router.bindings.begin(),p.router.bindings.end(),[](const auto& b){return b.source==syzygy::MidiPacket{0,0,62,0};}),p.router.bindings.end());syzygy::MidiBinding shiftedBank;shiftedBank.target="midi:deck-left";shiftedBank.source={0,0,62,0};shiftedBank.modifier=syzygy::MidiPacket{0,0,67,1};p.router.bind(shiftedBank);
+                input(0,67,127);input(0,62,127);const bool firstShift=p.router.layers[0]==0;input(0,62,127);const bool duplicateShift=p.router.layers[0]==0;input(0,62,0);input(0,62,127);input(0,62,0);input(1,20,96);const bool heldShift=firstShift&&duplicateShift&&p.router.layers[0]==2&&std::abs(booth->channels[2].fader.getValue()-96./127)<.001&&booth->channels[0].fader.getValue()==1;input(0,67,0);p.disconnect();
+                syzygy::MidiBinding plainPress;plainPress.target="d0@cdj-3000x:play";plainPress.source={0,0,68,0};p.router.bind(plainPress);auto shiftedPress=plainPress;shiftedPress.target="d0@cdj-3000x:cue";shiftedPress.modifier=syzygy::MidiPacket{0,0,67,1};p.router.bind(shiftedPress);booth->decks[2].transport(.5,false,true);
+                input(0,67,127);input(0,68,127);const bool chordAudition=booth->decks[2].playing&&booth->decks[2].cueHeld;input(0,67,0);const bool chordReleased=!booth->decks[2].playing&&!booth->decks[2].cueHeld;input(0,68,127);const bool duplicateCancelled=!booth->decks[2].playing&&!booth->decks[2].cueHeld;input(0,68,0);input(0,68,127);const bool chordOwnership=chordAudition&&chordReleased&&duplicateCancelled&&booth->decks[2].playing;input(0,68,0);p.disconnect();booth->decks[2].transport(.5,false,true);
+                const bool pass=play&&cue&&release&&latch&&fader&&loop&&bank&&disconnect&&cueSet&&color&&heldShift&&chordOwnership;testTimer->stopTimer();
+                Timer::callAfterDelay(400,[this,booth,out,pass,play,cue,release,latch,fader,loop,bank,disconnect,cueSet,color,heldShift,chordOwnership]{booth->stopAudio();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"midiDeviceOpened",false},{"playDuplicateRelease",play},{"cueAudition",cue&&release},{"cuePlayLatch",latch},{"fader",fader},{"autoLoopEncoder",loop},{"deckBank",bank},{"disconnectReleasesCue",disconnect},{"bankedMainCueSet",cueSet},{"soundColorMidi",color},{"heldShiftDeckBanks",heldShift},{"modifierReleaseRetainsButtonOwnership",chordOwnership}}));if(!pass)setApplicationReturnValue(1);quit();});return;}
+                if(Time::getMillisecondCounterHiRes()-started>12000){booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}};testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&(args[0]=="--mixer-controls-test"||args[0]=="--unsupported-cue-test")){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);const bool reject=args[0]=="--unsupported-cue-test";
+            booth->routing.setSelectedId(2,dontSendNotification);booth->applyMonitoring();booth->startSimulation(out.withFileExtension("ipc.json"),reject?2:4);
+            const auto started=Time::getMillisecondCounterHiRes();testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,reject,started]{
+                if(reject&&!booth->engine.running()){
+                    const bool pass=!booth->audioReady&&booth->status.getText().startsWith("Private CUE requires");syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"unsupportedPrivateCueRejected",pass}}));if(!pass)setApplicationReturnValue(1);testTimer->stopTimer();quit();return;}
+                if(!reject&&booth->audioReady){for(auto& c:booth->channels){c.trim.setValue(.6,sendNotificationSync);c.hi.setValue(.25,sendNotificationSync);c.mid.setValue(.35,sendNotificationSync);c.low.setValue(.45,sendNotificationSync);c.filter.setValue(.7,sendNotificationSync);c.fader.setValue(.4,sendNotificationSync);}
+                    booth->channels[1].cue.setToggleState(true,dontSendNotification);booth->channels[1].cue.onClick();booth->phonesMix.setValue(.5,sendNotificationSync);booth->phonesLevel.setValue(.6,sendNotificationSync);booth->master.setValue(.75,sendNotificationSync);
+                    booth->stopAudio();syzygy::writeJson(out,syzygy::object({{"status","PASS"},{"simulation",true},{"audioDeviceOpened",false},{"scope","UI commands into four-channel fake engine, not physical CUE"}}));testTimer->stopTimer();quit();return;}
+                if(Time::getMillisecondCounterHiRes()-started>8000){booth->stopAudio();setApplicationReturnValue(1);testTimer->stopTimer();quit();}};testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&args[0]=="--native-four-deck-audio-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);
+            for(size_t d=0;d<4;++d){auto t=std::make_shared<Track>();t->pcm=booth->tempRoot.getChildFile("four-"+String(static_cast<int>(d))+".f32");t->frames=24000*12;t->sampleRate=24000;t->channels=2;t->duration=12;t->bpm=120;t->grid={120,0,{},false};
+                {FileOutputStream samples(t->pcm);for(int c=0;c<2;++c)for(int i=0;i<t->frames;++i)samples.writeFloat(static_cast<float>(.02*std::sin(i*2*MathConstants<double>::pi*220*(d+1)/24000)));}
+                booth->channels[d].fader.setValue(1,dontSendNotification);booth->mt[d].setToggleState(false,dontSendNotification);booth->decks[d].show(t);}
+            booth->startMutedCheck();const auto started=Time::getMillisecondCounterHiRes();struct Checks {int stage=-1;bool capturing=false;double at=0;Array<var> rows;};auto checks=std::make_shared<Checks>();testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,started,checks]{const auto now=Time::getMillisecondCounterHiRes();
+                if(checks->stage==-1&&booth->audioReady&&std::all_of(booth->decks.begin(),booth->decks.end(),[](const Deck& d){return d.engineReady;})){
+                    for(auto& d:booth->decks)d.play.onClick();checks->stage=0;checks->at=now;}
+                else if(checks->stage>=0&&!checks->capturing&&now-checks->at>250){booth->engine.beginProgrammeCapture();checks->capturing=true;checks->at=now;}
+                else if(checks->capturing&&now-checks->at>600){const auto data=booth->engine.programmeCapture();const auto state=booth->engine.snapshot();Array<var> amplitudes;
+                    for(double f:{220.,440.,660.,880.}){double re=0,im=0;for(size_t i=0;i<data.size();++i){const auto a=i*2*MathConstants<double>::pi*f/state.rate;re+=data[i]*std::cos(a);im+=data[i]*std::sin(a);}amplitudes.add(data.empty()?0:2*std::hypot(re,im)/data.size());}
+                    checks->rows.add(syzygy::object({{"closedChannel",checks->stage-1},{"frames",static_cast<int>(data.size())},{"tones",amplitudes}}));checks->capturing=false;
+                    if(++checks->stage==5){booth->stopAudio();testTimer->stopTimer();syzygy::writeJson(out,syzygy::object({{"status",state.mainsPeak<1e-8?"CAPTURED":"FAIL"},{"simulation",false},{"audioDeviceOpened",true},{"audiblePlayback",false},{"outputGates","hold=0, mainOut=0"},{"mainsPeak",state.mainsPeak},{"rows",checks->rows}}));quit();return;}
+                    for(size_t i=0;i<4;++i)booth->channels[i].fader.setValue(static_cast<int>(i)==checks->stage-1?0:1,sendNotificationSync);checks->at=now;}
+                if(now-started>20000){booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}};testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&args[0]=="--fx-controls-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();booth->startSimulation(out.withFileExtension("ipc.json"));const auto started=Time::getMillisecondCounterHiRes();testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,started]{if(booth->audioReady){auto& f=booth->fx;
+                f.effect.setSelectedId(1,dontSendNotification);bool ordered=true;for(int i=2;i<=17;++i){f.effect.step(1);ordered&=f.effect.getSelectedId()==i;}f.effect.step(1);ordered&=f.effect.getSelectedId()==17;for(int i=16;i>=1;--i){f.effect.step(-1);ordered&=f.effect.getSelectedId()==i;}f.effect.step(-1);ordered&=f.effect.getSelectedId()==1;
+                f.assign[0].setToggleState(true,dontSendNotification);f.assign[0].onClick();f.assign[2].setToggleState(true,dontSendNotification);f.assign[2].onClick();bool assignment=!f.assign[4].getToggleState()&&f.assign[0].getToggleState()&&f.assign[2].getToggleState();
+                f.assign[4].setToggleState(true,dontSendNotification);f.assign[4].onClick();for(size_t i=0;i<4;++i)assignment&=!f.assign[i].getToggleState();
+                booth->decks[1].grid.value={128,.25,{},false};booth->decks[1].playbackRate=1.02;f.source.setSelectedId(2,sendNotificationSync);const bool autoTempo=std::abs(f.effectiveBpm()-130.56)<.001;f.source.setSelectedId(1,sendNotificationSync);
+                f.effect.setSelectedId(17,sendNotificationSync);f.beats.setSelectedId(5,sendNotificationSync);f.time.setValue(.6,sendNotificationSync);f.depth.setValue(.7,sendNotificationSync);f.frequency[0].setToggleState(false,dontSendNotification);f.frequency[0].onClick();
+                f.automatic.setToggleState(false,dontSendNotification);f.automatic.onClick();f.bpm.setValue(135,sendNotificationSync);f.on.setToggleState(true,dontSendNotification);f.on.onClick();
+                const bool manual=f.effectiveBpm()==135&&f.bpm.isEnabled();testTimer->stopTimer();const bool pass=ordered&&assignment&&manual&&autoTempo;
+                Timer::callAfterDelay(400,[this,booth,out,pass,ordered,assignment,manual,autoTempo]{booth->stopAudio();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"effectOrderAndWheelBounds",ordered},{"assignmentInterlock",assignment},{"manualBpm",manual},{"automaticTempoFollowsPitch",autoTempo}}));if(!pass)setApplicationReturnValue(1);quit();});return;}
+                if(Time::getMillisecondCounterHiRes()-started>8000){booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}};testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&args[0]=="--native-fx-audio-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);
+            auto track=std::make_shared<Track>();track->pcm=booth->tempRoot.getChildFile("fx-tones.f32");track->frames=24000*55;track->sampleRate=24000;track->channels=2;track->duration=55;track->grid={120,0,{},false};track->bpm=120;
+            {FileOutputStream samples(track->pcm);for(int c=0;c<2;++c)for(int i=0;i<track->frames;++i)samples.writeFloat(static_cast<float>(.04*(1+.6*std::sin(i*2*MathConstants<double>::pi*3/24000))*std::sin(i*2*MathConstants<double>::pi*(c?660:440)/24000)));}
+            booth->decks[0].show(track);booth->mt[0].setToggleState(false,dontSendNotification);booth->channels[0].fader.setValue(1,dontSendNotification);booth->fxOpen=true;booth->fx.setVisible(true);booth->resized();booth->startMutedCheck();const auto started=Time::getMillisecondCounterHiRes();
+            struct Checks{int stage=-1;bool capturing=false;double at=0;Array<var> rows;};auto checks=std::make_shared<Checks>();testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,started,checks]{const auto now=Time::getMillisecondCounterHiRes();const auto configure=[&]{
+                auto& f=booth->fx;f.on.setToggleState(checks->stage>0&&checks->stage<19,dontSendNotification);f.effect.setSelectedId(jlimit(1,17,checks->stage),dontSendNotification);f.depth.setValue(.65,dontSendNotification);f.beats.setSelectedId(4,dontSendNotification);
+                for(auto& b:f.assign)b.setToggleState(false,dontSendNotification);f.assign[checks->stage==18?0:4].setToggleState(true,dontSendNotification);
+                if(checks->stage==18)f.effect.setSelectedId(2,dontSendNotification);booth->applyFx();checks->at=now;};
+                if(checks->stage==-1&&booth->audioReady&&booth->decks[0].engineReady){booth->decks[0].play.onClick();checks->stage=0;configure();}
+                else if(checks->stage>=0&&!checks->capturing&&now-checks->at>450){booth->engine.beginProgrammeCapture();checks->capturing=true;checks->at=now;}
+                else if(checks->capturing&&now-checks->at>600){const auto data=booth->engine.programmeCapture();double energy=0,peak=0;bool finite=true;for(float v:data){finite&=std::isfinite(v);energy+=v*v;peak=std::max(peak,std::abs(static_cast<double>(v)));}
+                    checks->rows.add(syzygy::object({{"stage",checks->stage},{"effect",booth->fx.effect.getText()},{"frames",static_cast<int>(data.size())},{"finite",finite},{"peak",peak},{"rms",data.empty()?0:std::sqrt(energy/data.size())}}));checks->capturing=false;
+                    if(++checks->stage<20)configure();else {const auto state=booth->engine.snapshot();booth->stopAudio();testTimer->stopTimer();out.getParentDirectory().createDirectory();
+                        auto png=out.withFileExtension("png");FileOutputStream image(png);PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),image);
+                        syzygy::writeJson(out,syzygy::object({{"status",state.mainsPeak<1e-8&&state.error.isEmpty()?"CAPTURED":"FAIL"},{"simulation",false},{"audioDeviceOpened",true},{"audiblePlayback",false},{"outputGates","hold=0, mainOut=0"},{"mainsPeak",state.mainsPeak},{"device",state.device},{"rows",checks->rows}}));quit();return;}}
+                if(now-started>45000){booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}};testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&args[0]=="--native-mixer-audio-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);
+            auto track=std::make_shared<Track>();track->pcm=booth->tempRoot.getChildFile("mixer-tones.f32");track->frames=24000*30;track->sampleRate=24000;track->channels=2;track->duration=30;track->grid={120,0,{},false};track->bpm=120;
+            {FileOutputStream samples(track->pcm);for(int c=0;c<2;++c)for(int i=0;i<track->frames;++i)samples.writeFloat(static_cast<float>(.025*(std::sin(i*2*MathConstants<double>::pi*100/24000)+std::sin(i*2*MathConstants<double>::pi*1000/24000)+std::sin(i*2*MathConstants<double>::pi*8000/24000))));}
+            booth->decks[0].show(track);booth->mt[0].setToggleState(false,dontSendNotification);booth->startMutedCheck();const auto started=Time::getMillisecondCounterHiRes();
+            struct Checks {int stage=-1;bool capturing=false;double at=0;Array<var> rows;};auto checks=std::make_shared<Checks>();testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,started,checks]{const auto now=Time::getMillisecondCounterHiRes();auto& c=booth->channels[0];
+                const auto configure=[&](int stage){for(auto* s:{&c.trim,&c.hi,&c.mid,&c.low,&c.filter})s->setValue(.5,sendNotificationSync);c.fader.setValue(1,sendNotificationSync);
+                    if(stage==1)c.fader.setValue(0,sendNotificationSync);if(stage==2)c.fader.setValue(.5,sendNotificationSync);if(stage==3)c.low.setValue(0,sendNotificationSync);if(stage==4)c.mid.setValue(0,sendNotificationSync);if(stage==5)c.hi.setValue(0,sendNotificationSync);if(stage==6)c.filter.setValue(.2,sendNotificationSync);if(stage==7)c.filter.setValue(.8,sendNotificationSync);if(stage==8)c.trim.setValue(.25,sendNotificationSync);checks->at=now;};
+                if(checks->stage==-1&&booth->audioReady&&booth->decks[0].engineReady){booth->decks[0].play.onClick();checks->stage=0;configure(0);}
+                else if(checks->stage>=0&&!checks->capturing&&now-checks->at>250){booth->engine.beginProgrammeCapture();checks->capturing=true;checks->at=now;}
+                else if(checks->capturing&&now-checks->at>550){const auto data=booth->engine.programmeCapture();const auto rate=booth->engine.snapshot().rate;double energy=0;Array<var> amplitudes;
+                    for(float v:data)energy+=v*v;for(double f:{100.,1000.,8000.}){double re=0,im=0;for(size_t i=0;i<data.size();++i){const auto angle=i*2*MathConstants<double>::pi*f/rate;re+=data[i]*std::cos(angle);im+=data[i]*std::sin(angle);}amplitudes.add(data.empty()?0:2*std::hypot(re,im)/data.size());}
+                    const char* names[]{"unity","fader-off","fader-half","low-cut","mid-cut","high-cut","filter-low","filter-high","trim-low"};checks->rows.add(syzygy::object({{"case",names[checks->stage]},{"frames",static_cast<int>(data.size())},{"rms",data.empty()?0:std::sqrt(energy/data.size())},{"tones",amplitudes}}));
+                    checks->capturing=false;if(++checks->stage<9)configure(checks->stage);else {const auto state=booth->engine.snapshot();booth->stopAudio();testTimer->stopTimer();syzygy::writeJson(out,syzygy::object({{"status",checks->rows.size()==9&&state.mainsPeak<1e-8?"CAPTURED":"FAIL"},{"audiblePlayback",false},{"audioDeviceOpened",true},{"simulation",false},{"outputGates","hold=0, mainOut=0"},{"rows",checks->rows},{"mainsPeak",state.mainsPeak},{"device",state.device}}));quit();return;}}
+                if(now-started>25000){booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}};testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&args[0]=="--muted-live-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);
+            auto track=std::make_shared<Track>();track->pcm=booth->tempRoot.getChildFile("muted-live.f32");track->frames=192000;track->sampleRate=24000;track->channels=2;track->duration=8;track->grid={120,0,{},false};track->bpm=120;
+            {FileOutputStream samples(track->pcm);for(int c=0;c<2;++c)for(int i=0;i<192000;++i)samples.writeFloat(static_cast<float>(.1*std::sin(i*2*MathConstants<double>::pi*(c?660:440)/24000)));}
+            booth->decks[0].show(track);booth->startMutedCheck();const auto started=Time::getMillisecondCounterHiRes();
+            struct Checks {int phase=0;double at=0,last=0;bool advance=false,rate=false,seek=false,seekDisplay=false,hot=false,loop=false,grid=false,pause=false;Array<var> samples;};
+            auto checks=std::make_shared<Checks>();testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,started,checks]{const auto now=Time::getMillisecondCounterHiRes();auto& d=booth->decks[0];auto state=booth->engine.snapshot();
+                const auto sample=[&](const char* name){checks->samples.add(syzygy::object({{"phase",name},{"pos",state.decks[0].pos},{"playing",state.decks[0].playing}}));};
+                const auto next=[&]{++checks->phase;checks->at=now;};
+                if(checks->phase==0&&booth->audioReady&&d.engineReady){d.play.onClick();next();}
+                else if(checks->phase==1&&now-checks->at>650){sample("play");checks->advance=state.decks[0].playing&&state.decks[0].pos>.1;checks->last=booth->position(0);booth->rate[0].setValue(1.25,sendNotificationSync);next();}
+                else if(checks->phase==2&&now-checks->at>850){sample("rate 1.25");const auto delta=booth->position(0)-checks->last;checks->rate=delta>.6&&delta<1.5;d.seek(2);checks->seekDisplay=std::abs(booth->position(0)-2)<.03;next();}
+                else if(checks->phase==3&&now-checks->at>400){sample("seek 2");checks->seek=state.decks[0].pos>2.1&&state.decks[0].pos<2.8;d.wave.hotCues[0]=1;d.refreshHot();d.hot[0].onClick();next();}
+                else if(checks->phase==4&&now-checks->at>400){sample("hot cue 1");checks->hot=state.decks[0].pos>=1&&state.decks[0].pos<1.8;
+                    const auto count=booth->transportCommands;d.grid.bpm.setText("125",false);d.grid.bpm.onTextChange();checks->grid=d.playing&&d.wave.bpm==125&&booth->transportCommands==count;d.grid.reset.onClick();
+                    d.seek(1);d.quantize.setToggleState(false,dontSendNotification);d.loop.onClick();d.loopHalf.onClick();next();}
+                else if(checks->phase==5&&now-checks->at>1350){sample("loop 1 to 2");checks->loop=state.decks[0].pos>=1&&state.decks[0].pos<2.01;d.play.onClick();next();}
+                else if(checks->phase==6&&now-checks->at>450){sample("pause");checks->pause=!state.decks[0].playing;checks->phase=7;}
+                if(checks->phase==7||now-started>15000||!state.error.isEmpty()){
+                    testTimer->stopTimer();const bool pass=checks->advance&&checks->rate&&checks->seek&&checks->seekDisplay&&checks->hot&&checks->loop&&checks->grid&&checks->pause&&state.programmePeak>1e-4&&state.mainsPeak<1e-8&&state.error.isEmpty();
+                    booth->stopAudio();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",false},{"audioDeviceOpened",true},{"audiblePlayback",false},
+                        {"outputGates","hold=0, mainOut=0; programme tap active"},{"device",state.device},{"rate",state.rate},{"positionSec",state.decks[0].pos},
+                        {"play",checks->advance},{"rateChange",checks->rate},{"seek",checks->seek},{"seekDisplayImmediate",checks->seekDisplay},{"hotCue",checks->hot},{"loop",checks->loop},{"gridLiveWithoutTransport",checks->grid},{"pause",checks->pause},
+                        {"samples",checks->samples},{"programmePeak",state.programmePeak},{"mainsPeak",state.mainsPeak},{"tapFrames",state.programmeFrames},{"error",state.error}}));
+                    if(!pass)setApplicationReturnValue(1);quit();}
+            };testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&args[0]=="--native-controls-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.createDirectory();
+            auto track=std::make_shared<Track>();track->pcm=booth->tempRoot.getChildFile("control-test.f32");track->frames=192000;track->sampleRate=24000;track->channels=2;track->duration=8;track->grid={120,0,{},false};track->bpm=120;track->identity=String::repeatedString("a",64);track->bands.resize(3600,32);
+            {FileOutputStream samples(track->pcm);for(int c=0;c<2;++c)for(int i=0;i<192000;++i)samples.writeFloat(static_cast<float>(.3*std::sin(i*2*MathConstants<double>::pi*(c?660:440)/24000)));}
+            booth->decks[0].show(track);booth->startSimulation(out.getChildFile("ipc.json"));
+            const auto started=Time::getMillisecondCounterHiRes();auto markerSent=std::make_shared<bool>(false);testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out,started,markerSent]{
+                if(Time::getMillisecondCounterHiRes()-started>10000){syzygy::writeJson(out.getChildFile("result.json"),syzygy::object({{"status","FAIL"},{"error","Simulated engine startup timed out"}}));setApplicationReturnValue(1);testTimer->stopTimer();quit();return;}
+                auto& d=booth->decks[0];if(booth->audioReady&&!d.engineReady&&!*markerSent){*markerSent=true;booth->channels[0].fader.setValue(.65,sendNotificationSync);}if(!d.engineReady||!booth->audioReady)return;testTimer->stopTimer();
+                d.setPosition(.25);d.play.onClick();const auto count=booth->transportCommands;
+                d.grid.bpm.setText("125",false);d.grid.bpm.onTextChange();const bool gridLive=d.wave.bpm==125&&d.playing&&booth->transportCommands==count;
+                d.grid.earlier.onClick();d.grid.undo.onClick();d.grid.reset.onClick();const bool reset=d.wave.bpm==120&&d.wave.firstBeat==0;
+                d.hot[0].onClick();const bool cueSet=d.wave.hotCues[0].has_value();d.hot[0].onClick();
+                d.quantize.setToggleState(true,dontSendNotification);d.loop.onClick();d.loopHalf.onClick();d.loopTwice.onClick();d.loop.onClick();
+                booth->rate[0].setValue(1.01,sendNotificationSync);booth->channels[0].fader.setValue(.4,sendNotificationSync);
+                booth->mt[0].setToggleState(false,dontSendNotification);booth->mt[0].onClick();d.play.onClick();
+                booth->stopAudio();const bool pass=gridLive&&reset&&cueSet;
+                syzygy::writeJson(out.getChildFile("result.json"),syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},
+                    {"gridLiveWithoutTransport",gridLive},{"controlSentDuringUpload",*markerSent},{"gridReset",reset},{"hotCueSet",cueSet},{"transportCommands",static_cast<juce::int64>(booth->transportCommands)},{"pcmFrames",192000}}));
+                if(!pass)setApplicationReturnValue(1);quit();};testTimer->startTimer(10);return;
+        }
+        if(args.size()==2&&args[0]=="--mixer-layout-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);Array<var> rows;bool pass=true;
+            for(const auto size:std::array<Point<int>,3>{{{1366,768},{1440,900},{1920,1080}}})for(bool single:{false,true})for(bool grid:{false,true})for(bool effects:{false,true}){
+                booth->fxOpen=effects;booth->fx.setVisible(effects);booth->singleDeck=single;booth->focused=0;booth->decks[0].gridOpen=grid;booth->decks[0].grid.setVisible(grid);booth->setSize(size.x,size.y);booth->resized();for(auto& d:booth->decks)d.resized();
+                const std::array<Component*,9> toolbar{&booth->heading,&booth->programmeButton,&booth->recordButton,&booth->midiButton,&booth->fxButton,&booth->layoutButton,&booth->audioSettingsButton,&booth->libraryButton,&booth->audioSummary};
+                bool valid=true;for(size_t i=0;i<toolbar.size();++i){valid&=booth->getLocalBounds().contains(toolbar[i]->getBounds())&&!toolbar[i]->getBounds().isEmpty();for(size_t j=i+1;j<toolbar.size();++j)valid&=!toolbar[i]->getBounds().intersects(toolbar[j]->getBounds());}
+                for(size_t i=0;i<(single?1u:4u);++i){auto& d=booth->decks[i];auto& c=booth->channels[i];valid&=d.wave.getHeight()>=20&&c.fader.getHeight()>=32&&d.getLocalBounds().contains(d.wave.getBounds())&&c.getLocalBounds().contains(c.fader.getBounds());
+                    const std::array<Component*,4> footer{&booth->mt[i],&booth->rate[i],&booth->tempoReset[i],&booth->tempoRange[i]};
+                    for(size_t x=0;x<footer.size();++x){
+                        valid&=footer[x]->isVisible()&&booth->getLocalBounds().contains(footer[x]->getBounds())&&!footer[x]->getBounds().isEmpty();
+                        for(size_t y=x+1;y<footer.size();++y)valid&=!footer[x]->getBounds().intersects(footer[y]->getBounds());
+                    }
+                    for(auto* component:std::initializer_list<Component*>{&d.title,&d.metadata,&d.hot[0],&d.hot[7],&d.play,&d.loopSize,&d.edit,&d.overview,&d.minus,&d.plus,&d.vinyl,&d.loopIn,&d.loopOut,&d.jumpBack,&d.jumpForward,&d.jumpSize})valid&=d.getLocalBounds().contains(component->getBounds());}
+                valid&=booth->getLocalBounds().contains(booth->library.getBounds())&&booth->getLocalBounds().contains(booth->outputDevice.getBounds());
+                if(effects){valid&=booth->fx.getLocalBounds().contains(booth->fx.color.getBounds());for(auto& b:booth->fx.color.select)valid&=booth->fx.color.getLocalBounds().contains(b.getBounds());valid&=booth->fx.color.getLocalBounds().contains(booth->fx.color.parameter.getBounds());for(auto& b:booth->fx.color.select)for(auto* knob:{&booth->fx.time,&booth->fx.depth})valid&=!booth->fx.getLocalArea(&booth->fx.color,b.getBounds()).intersects(knob->getBounds());}if(effects)for(auto* c:std::initializer_list<Component*>{&booth->fx.effect,&booth->fx.on,&booth->fx.depth,&booth->fx.time,&booth->fx.beats,&booth->fx.assign[4],&booth->fx.frequency[2]})valid&=booth->fx.getLocalBounds().contains(c->getBounds());
+                pass&=valid;rows.add(syzygy::object({{"fx",effects},{"width",size.x},{"height",size.y},{"single",single},{"grid",grid},{"pass",valid},{"waveHeight",booth->decks[0].wave.getHeight()}}));
+            }
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows}}));if(!pass)setApplicationReturnValue(1);quit();return;
+        }
+        if(args.size()==2&&args[0]=="--library-drag-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());auto& library=booth->library;const File output(args[1]);
+            library.roots={booth->tempRoot};library.drives.addItem("TEST USB",1);library.drives.setSelectedId(1,dontSendNotification);
+            Array<var> tracks{syzygy::object({{"id",11},{"title","Alpha"}}),syzygy::object({{"id",22},{"title","Beta"}})};
+            library.setCatalog(syzygy::object({{"tracks",tracks}}));library.search.setText("Beta",false);library.filter();
+            SparseSet<int> selected;selected.addRange({0,1});const auto payload=library.getDragSourceDescription(selected);
+            library.search.setText("Alpha",false);library.filter(); // Original drag must still be Beta.
+            library.target.setSelectedId(4,dontSendNotification);
+            bool routed=true,highlight=true;int calls=0;
+            for(size_t i=0;i<4;++i){auto& d=booth->decks[i];const auto real=d.onUsbDrop;
+                d.onUsbDrop=[&,i](File root,int id,String){++calls;routed&=root==booth->tempRoot&&id==22&& &d==&booth->decks[i];};
+                const DragAndDropTarget::SourceDetails details(payload,&library.table,{20,20});
+                routed&=d.isInterestedInDragSource(details);d.itemDragEnter(details);highlight&=d.trackDragOver;d.itemDragExit(details);highlight&=!d.trackDragOver;
+                d.itemDragEnter(details);d.itemDropped(details);highlight&=!d.trackDragOver;d.onUsbDrop=real;
+            }
+            auto& d=booth->decks[0];const auto generation=d.generation;d.playing=true;
+            d.itemDropped({payload,&library.table,{20,20}});const bool protectedDeck=d.generation==generation&&booth->status.getText().startsWith("Pause this deck");d.playing=false;
+            const bool invalid=!d.isInterestedInDragSource({"unrelated",&library.table,{}})&&library.getDragSourceDescription({}).isVoid();
+            const bool pass=routed&&calls==4&&highlight&&protectedDeck&&invalid&&static_cast<int>(payload["trackId"])==22;
+            syzygy::writeJson(output,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"scope","Native component drag/drop handlers, not OS mouse gesture"},
+                {"filteredTrackIdentity",static_cast<int>(payload["trackId"])==22},{"allFourDeckTargets",routed&&calls==4},{"highlightCleared",highlight},
+                {"playingDeckProtected",protectedDeck},{"invalidPayloadRejected",invalid}}));if(!pass)setApplicationReturnValue(1);quit();return;
+        }
+        if(args.size()==4&&(args[0]=="--usb-capture"||args[0]=="--usb-render")){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File output(args[1]),root(args[2]);const int id=args[3].getIntValue();
+            probe=std::make_unique<EventLoopProbe>();booth->libraryOpen=true;booth->library.setVisible(true);booth->resized();
+            booth->library.roots={root};booth->library.drives.addItem(root.getVolumeLabel()+" ("+root.getFullPathName()+")",1);booth->library.drives.setSelectedId(1,dontSendNotification);
+            const bool renderAudio=args[0]=="--usb-render";
+            booth->openUsb(root);booth->afterLoad=[this,booth,output,renderAudio]{
+                auto& deck=booth->decks[0];if(!deck.track){setApplicationReturnValue(1);syzygy::writeJson(output.withFileExtension("json"),syzygy::object({{"error",deck.wave.status}}));quit();return;}
+                deck.gridOpen=true;deck.grid.setVisible(true);deck.resized();deck.setPosition(std::min(60.,deck.wave.duration*.5));
+                const auto before=deck.grid.value;deck.grid.earlier.onClick();const bool immediate=deck.wave.firstBeat==deck.grid.value.origin&&deck.grid.value.origin<before.origin;
+                deck.grid.undo.onClick();const bool undone=deck.grid.value.origin==before.origin;deck.grid.bpm.setText(String(before.bpm+.1,6),false);deck.grid.bpm.onTextChange();
+                const bool bpmLive=std::abs(deck.wave.bpm-(before.bpm+.1))<.00001;deck.grid.reset.onClick();
+                bool playlistOrder=true,searchWorks=true;
+                if(auto* entries=booth->library.catalog["entries"].getArray())if(!entries->isEmpty()){
+                    const int id=(*entries)[0]["playlistId"];auto* lists=booth->library.catalog["playlists"].getArray();
+                    if(lists)for(int i=0;i<lists->size();++i)if(static_cast<int>((*lists)[i]["id"])==id){booth->library.playlists.setSelectedId(i+2,dontSendNotification);booth->library.filter();break;}
+                    std::vector<std::pair<int,int>> expected;for(const auto& e:*entries)if(static_cast<int>(e["playlistId"])==id)expected.emplace_back(static_cast<int>(e["entryIndex"]),static_cast<int>(e["trackId"]));std::sort(expected.begin(),expected.end());
+                    auto* tracks=booth->library.catalog["tracks"].getArray();playlistOrder=booth->library.visible.size()==expected.size();
+                    if(tracks&&playlistOrder)for(size_t i=0;i<expected.size();++i)playlistOrder&=static_cast<int>((*tracks)[booth->library.visible[i]]["id"])==expected[i].second;
+                    const auto query=deck.track->title.substring(0,8);booth->library.playlists.setSelectedId(1,dontSendNotification);booth->library.search.setText(query,false);booth->library.filter();
+                    size_t expectedCount=0;if(tracks)for(const auto& t:*tracks)if((t["title"].toString()+" "+t["artist"].toString()).containsIgnoreCase(query))++expectedCount;
+                    searchWorks=expectedCount>0&&booth->library.visible.size()==expectedCount;
+                    booth->library.search.setText("",false);booth->library.playlists.setSelectedId(1,dontSendNotification);booth->library.filter();}
+                FileOutputStream pngFile(output);PNGImageFormat png;png.writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),pngFile);
+                int cues=0;for(const auto& c:deck.wave.hotCues)if(c)++cues;
+                const double savedBpm=deck.grid.value.bpm+.125;deck.grid.bpm.setText(String(savedBpm,6),false);deck.grid.bpm.onTextChange();
+                syzygy::writeJson(output.withFileExtension("json"),syzygy::object({{"status",immediate&&undone&&bpmLive&&playlistOrder&&searchWorks?"PASS":"FAIL"},{"prepared",deck.track->prepared},
+                    {"analysisWorkerInvoked",deck.track->analysisWorkerInvoked},
+                    {"bpm",deck.track->bpm},{"firstBeatSec",deck.track->firstBeat},{"bandBytes",static_cast<int>(deck.track->bands.size())},
+                    {"hotCues",cues},{"tracks",booth->library.getNumRows()},{"gridImmediate",immediate},{"gridUndo",undone},{"gridBpmLive",bpmLive},{"playlistOrder",playlistOrder},{"searchWorks",searchWorks},
+                    {"savedGridBpm",savedBpm},{"temporaryDirectory",booth->tempRoot.getFullPathName()},
+                    {"audioDeviceOpened",false},{"messageLoop",probe->report()}}));
+                if(!immediate||!undone||!bpmLive||!playlistOrder||!searchWorks)setApplicationReturnValue(1);
+                if(renderAudio){booth->afterRender=[this,output](bool ok,File){auto report=syzygy::readJson(output.withFileExtension("json"));report.getDynamicObject()->setProperty("nativeFileRender",ok);syzygy::writeJson(output.withFileExtension("json"),report);if(!ok)setApplicationReturnValue(1);quit();};booth->renderProgramme(output.withFileExtension("f32"));}else quit();};
+            // Exercise the actual library payload -> deck drop -> prepared
+            // loader path, not a direct call to loadUsb from the test.
+            const auto started=Time::getMillisecondCounterHiRes();testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,id,started]{auto& library=booth->library;
+                if(auto* tracks=library.catalog["tracks"].getArray())for(int row=0;row<library.getNumRows();++row)if(static_cast<int>((*tracks)[library.visible[static_cast<size_t>(row)]]["id"])==id){
+                    SparseSet<int> selected;selected.addRange({row,row+1});const auto payload=library.getDragSourceDescription(selected);
+                    testTimer->stopTimer();library.target.setSelectedId(4,dontSendNotification);booth->decks[0].itemDropped({payload,&library.table,{20,20}});return;}
+                if(Time::getMillisecondCounterHiRes()-started>20000){testTimer->stopTimer();setApplicationReturnValue(1);quit();}};
+            testTimer->startTimer(20);return;
+        }
+        if(args.isEmpty()){auto* booth=static_cast<Booth*>(window->getContentComponent());booth->scanOutputs();booth->showLibrary();}
+        if(args.size()==2 && args[0]=="--idle-probe") {
+            const File out(args[1]);Timer::callAfterDelay(30000,[this,out]{
+                syzygy::writeJson(out,syzygy::object({{"nativeJUCE",true},{"chromium",false},{"audioDeviceOpened",false}}));quit();});
+        }
+        if(args.size()>=2 && (args[0]=="--capture" || args[0]=="--capture-render" || args[0]=="--capture-four")) {
+            probe=std::make_unique<EventLoopProbe>();
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File image(args[1]);
+            const auto capture=[this,booth,image] {
+                FileOutputStream output(image);PNGImageFormat png;png.writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),output);
+                syzygy::writeJson(image.withFileExtension("json"),syzygy::object({{"nativeJUCE",true},{"chromium",false},
+                    {"audioDeviceOpened",false},{"loaded",booth->decks[0].track!=nullptr},
+                    {"status",booth->status.getText()},
+                    {"error",booth->decks[0].track?String{}:booth->decks[0].wave.status},
+                    {"bpm",booth->decks[0].track?booth->decks[0].track->bpm:0},
+                    {"duration",booth->decks[0].track?booth->decks[0].track->duration:0},
+                    {"analysisError",booth->decks[0].analysisError},{"cacheHit",booth->decks[0].track?booth->decks[0].track->analysisCacheHit:false},
+                    {"prepared",booth->decks[0].track?booth->decks[0].track->prepared:false},
+                    {"analysisWorkerInvoked",booth->decks[0].track?booth->decks[0].track->analysisWorkerInvoked:false},
+                    {"gridBpm",booth->decks[0].grid.value.bpm},
+                    {"temporaryDirectory",booth->tempRoot.getFullPathName()},
+                    {"loadedDecks",static_cast<int>(std::count_if(booth->decks.begin(),booth->decks.end(),[](const Deck& d){return d.track!=nullptr;}))},
+                    {"messageLoop",probe->report()}}));
+                if(booth->afterLoad && !booth->decks[0].track)setApplicationReturnValue(1);
+                quit();
+            };
+            if(args.size()==3){
+                if(args[0]=="--capture-four") {
+                    auto completions=std::make_shared<int>(0);
+                    booth->afterLoad=[this,booth,image,capture,completions]{if(++*completions<4)return;
+                        if(std::any_of(booth->decks.begin(),booth->decks.end(),[](const Deck& d){return d.track==nullptr;})){setApplicationReturnValue(1);capture();return;}
+                        booth->afterRender=[this,capture](bool success,File){if(!success)setApplicationReturnValue(1);capture();};booth->renderProgramme(image.withFileExtension("f32"));};
+                    for(size_t i=0;i<4;++i)booth->load(i,File(args[2]));return;
+                }else if(args[0]=="--capture-render") {
+                    booth->afterLoad=[this,booth,image,capture]{if(!booth->decks[0].track){capture();return;}
+                        booth->afterRender=[this,capture](bool success,File){if(!success)setApplicationReturnValue(1);capture();};booth->renderProgramme(image.withFileExtension("f32"));};
+                }else booth->afterLoad=capture;
+                booth->load(0,File(args[2]));
+            }
+            else Timer::callAfterDelay(500,capture);
+        }
+    }
+    void shutdown() override{frameProfiler.reset();deckStateProbe.reset();testTimer.reset();roomProbe.reset();probe.reset();window.reset();if(temporaryTestProfile!=File{}&&temporaryTestProfile.getParentDirectory()==File::getSpecialLocation(File::tempDirectory)&&temporaryTestProfile.getFileName().startsWith("SyzygyNative-acceptance-")&&!temporaryTestProfile.isSymbolicLink())temporaryTestProfile.deleteRecursively();}
+private:
+
+    std::unique_ptr<FrameProfile> frameProfiler;
+    void sharedMixerProbe(const File& configFile,const File& output){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(output);out.getParentDirectory().createDirectory();
+            try{const auto config=syzygy::readJson(configFile);if(!config.isObject())throw std::runtime_error("Invalid shared mixer configuration");
+                struct Checks{bool started=false,finishing=false,restarting=false,networkStarted=false;int command=0;double mainsPeak=0;Array<var> errors;var capturedAudio;};auto checks=std::make_shared<Checks>();auto responsiveness=std::make_shared<EventLoopProbe>();
+                if(!static_cast<bool>(config["sharedTracks"]))for(size_t d=0;d<4;++d){auto t=std::make_shared<Track>();t->pcm=booth->tempRoot.getChildFile("shared-tone-"+String(static_cast<int>(d))+".f32");t->frames=24000*60;t->sampleRate=24000;t->channels=2;t->duration=60;t->bpm=120;t->grid={120,0,{},false};t->identity=String::repeatedString(String::charToString(static_cast<juce_wchar>('a'+d)),64);t->title="Shared mixer fixture "+String(static_cast<int>(d)+1);t->bands.resize(60*150*3,40);
+                    {FileOutputStream pcm(t->pcm);for(int c=0;c<2;++c)for(int i=0;i<t->frames;++i)pcm.writeFloat(static_cast<float>(.025*std::sin(i*2*MathConstants<double>::pi*(220+d*110+c*55)/24000)));}booth->decks[d].show(t);}
+                booth->sharedError=[checks](String message){checks->errors.add(message);};booth->engine.captureProtocolTrace(true);
+                if(static_cast<bool>(config["offlineSolo"])){booth->shared=std::make_unique<syzygy::SharedSession>();checks->networkStarted=true;}else if(config["seedSolo"].isObject()){
+                    booth->shared=std::make_unique<syzygy::SharedSession>();const auto seed=config["seedSolo"];booth->load(static_cast<size_t>(jlimit(0,3,static_cast<int>(seed["deck"]))),File(seed["source"].toString()),seed["preparation"]);
+                }else {booth->startShared(config);checks->networkStarted=true;}
+                const bool deviceFree=config["deviceFreeIpc"]==var(true);const auto startProbeAudio=[booth,out,deviceFree]{if(deviceFree){booth->routing.setSelectedId(2,dontSendNotification);booth->startSimulation(out.withFileExtension("ipc.json"),4,true);}else booth->startMutedCheck();};if(deviceFree||static_cast<bool>(config["deferAudio"]))booth->audioStarter=[startProbeAudio]{startProbeAudio();return true;};if(!static_cast<bool>(config["deferAudio"]))startProbeAudio();
+                auto transferEvents=std::make_shared<Array<var>>();booth->observeSharedTrack=[transferEvents](const var& e){if(transferEvents->size()<128)transferEvents->add(e);};
+                const auto write=[booth,out,checks,responsiveness,transferEvents,deviceFree](const String& state){Array<var> rows;const auto snapshot=booth->engine.snapshot();const auto nativeNow=booth->engine.nowNs();const auto sessionNow=booth->shared->now();for(size_t i=0;i<4;++i){const auto& d=booth->decks[i];const auto& p=snapshot.decks[i];rows.add(syzygy::object({{"identity",d.track?d.track->identity:String{}},{"analysisHash",d.track?d.track->analysisHash:String{}},{"quantization",d.quantization().encode()},{"quantizeDivision",d.quantizeDivision.getSelectedId()},{"masterTempo",booth->mt[i].getToggleState()},{"vinyl",d.vinyl.getToggleState()},{"sharedAnalysis",d.track&&d.track->fromSharedAnalysis},{"analysisWorker",d.track&&d.track->analysisWorkerInvoked},{"analysisInFlight",d.analysisInFlight},{"analysisReadyPending",d.pendingAnalysis!=nullptr},{"analysisError",d.analysisError},{"localPreparing",booth->localPreparing[i]},{"retryVisible",d.retryTransfer.isVisible()},{"metadata",d.metadata.getText()},{"metadataTooltip",booth->decks[i].metadata.getTooltip()},{"prepared",d.track&&d.track->prepared},{"ready",d.engineReady},{"playing",d.playing},{"nativePlaying",p.playing},{"nativeTrackId",booth->engine.expectedTrackId(static_cast<int>(i))},{"position",p.pos},{"sessionAtPosition",sessionNow+(p.hostNs-nativeNow)*1e-6},{"gridBpm",d.grid.value.bpm},{"gridOrigin",d.grid.value.origin},{"gridText",d.grid.bpm.getText()},{"gridVariable",d.grid.value.variable},{"gridBeatCount",static_cast<int>(d.grid.value.beats.size())},{"gridFirstBeat",d.grid.value.beats.empty()?var{}:var(d.grid.value.beats.front())},{"gridLastBeat",d.grid.value.beats.empty()?var{}:var(d.grid.value.beats.back())},{"baseGridBpm",d.grid.original.bpm},{"baseGridOrigin",d.grid.original.origin},{"gridPackets",static_cast<int64>(booth->sharedGridSent[i])},{"rate",d.playbackRate},{"nominalRate",d.nominalRate},{"pitchValue",booth->rate[i].getValue()},{"pitchRange",booth->rate[i].rangeText()},{"tempoReset",booth->rate[i].resetActive()},{"syncOn",d.syncButton.getToggleState()},{"tempoMaster",d.masterButton.getToggleState()},{"syncEnabled",d.syncButton.isEnabled()},{"startupPending",d.startupPending},{"queuedStart",d.queuedStart},{"playText",d.play.getButtonText()},{"localPending",[booth,i,nativeNow]{const auto p=booth->soloTimeline.pending(static_cast<int>(i),nativeNow*1e-6);return p?syzygy::object({{"at",p->at},{"pos",p->position},{"rate",p->rate},{"playing",p->playing}}):var{};}()},{"localTransport",[booth,i,nativeNow]{const auto p=booth->soloTimeline.at(static_cast<int>(i),nativeNow*1e-6);return syzygy::object({{"at",p.at},{"pos",p.position},{"rate",p.rate},{"playing",p.playing},{"slide",p.slide}});}()},{"waveBytes",static_cast<int>(d.wave.bandBytes())},{"rgbBytes",static_cast<int>(d.wave.rgbBytes())},{"cueBank",[&d]{Array<var> slots;for(size_t slot=0;slot<8;++slot)slots.add(d.hotRecord(slot));return var(slots);}()},{"loop",d.loopRecord()},{"loopAtNow",booth->shared->timelines.loopAt(static_cast<int>(i),sessionNow)},{"transportAtNow",booth->shared->timelines.transportAt(static_cast<int>(i),sessionNow)},{"uiPosition",d.wave.position},{"mainCuePoint",d.cuePoint},{ "cueHeld",d.cueHeld},{"cueWasPlaying",d.cueWasPlaying},{"cueA",d.wave.hotCues[0]?var(*d.wave.hotCues[0]):var{}},{"cueLabelA",d.hotLabels[0]},{"cueColorA",static_cast<int64>(d.hotColors[0].getARGB())},{"status",d.wave.status},{"anchorPos",booth->displayAnchors[i].pos},{"anchorNs",booth->displayAnchors[i].at},{"nativeNs",p.hostNs},{"renderedPosition",snapshot.servoLatest[i].position},{ "rawPosition",snapshot.servoLatest[i].rawPosition},{"rawHostNs",snapshot.servoLatest[i].renderHostNs},{"nativeJogging",snapshot.servoLatest[i].jogging&&(snapshot.anchorLatest[i].trackId!=snapshot.servoLatest[i].trackId||snapshot.anchorLatest[i].contextSeconds<snapshot.servoLatest[i].contextSeconds)},{"nativeAnchor",syzygy::object({{"sequence",static_cast<int64>(snapshot.anchorLatest[i].sequence)},{"pos",snapshot.anchorLatest[i].position},{"hostNs",snapshot.anchorLatest[i].renderHostNs},{"trackId",snapshot.anchorLatest[i].trackId},{"correlated",snapshot.anchorLatest[i].correlated}})},{"anchorValid",booth->displayAnchors[i].valid}}));}Array<var> cue;for(const auto& c:booth->channels)cue.add(c.cue.getToggleState());syzygy::writeJson(out,syzygy::object({{"status",state},{"commandId",checks->command},{"audioDeviceOpened",booth->audioReady&&!deviceFree},{"engineSimulation",deviceFree},{"engineRunning",booth->engine.running()},{"audiblePlayback",false},{"outputGates",deviceFree?"SIMULATED - NO DEVICE":"hold=0/mainOut=0"},{"mainsPeak",checks->mainsPeak},{"session",booth->shared->diagnostics()},{"errors",checks->errors},{"ready",booth->audioReady&&std::all_of(booth->decks.begin(),booth->decks.end(),[](const Deck& d){return d.engineReady;})},{"recording",booth->recording},{"recordFinalizing",booth->recordFinalizing},{"recordingFinalizerHeld",booth->recordingGateEnteredForTest&&booth->recordingGateEnteredForTest->load()},{"acceptanceProfile",SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","")},{"recordingReport",booth->engine.recorder.report()},{"programmeOutput",booth->engine.programmeOutput.report()},{"programmePanel",booth->programmeWindow?booth->programmeWindow->panel->report():var{}},{"privateCue",cue},{"master",booth->master.getValue()},{"phonesLevel",booth->phonesLevel.getValue()},{"phonesMix",booth->phonesMix.getValue()},{"servo",booth->sharedServoDiagnostics()},{"fxGrid",booth->fxGridObservation},{"colorControls",booth->sharedColorValues()},{"fxControls",booth->sharedFxValues()},{"jogRuntime",booth->sharedJogDiagnostics()},{"capturedAudio",checks->capturedAudio},{"nativeNowNs",nativeNow},{"nativeServoSamples",static_cast<int64>(snapshot.servoSamples)},{"nativeServoDropped",static_cast<int64>(snapshot.servoDropped)},{"nativeAnchorSamples",static_cast<int64>(snapshot.anchorSamples)},{"nativeAnchorDropped",static_cast<int64>(snapshot.anchorDropped)},{"nativeProtocol",booth->engine.protocolTrace()},{"nativeRenderClockReady",booth->engine.renderClockReady()},{"message",booth->status.getText()},{"messageLoop",responsiveness->report()},{"transferEvents",*transferEvents},{"performance",booth->performanceWindow?booth->performanceWindow->panel->report():var{}},{"performancePolling",booth->performanceWindow&&booth->performanceWindow->panel->polling()},{"audioPanel",booth->audioWindow?booth->audioWindow->panel->report():var{}},{"audioPanelVisible",booth->audioWindow&&booth->audioWindow->isVisible()},{"deviceInToolbar",booth->outputDevice.getParentComponent()==booth&&booth->outputDevice.isVisible()},{"audioSummary",booth->audioSummary.getText()},{"roomPanel",booth->roomWindow?syzygy::object({{"visible",booth->roomWindow->isVisible()},{"polling",booth->roomWindow->panel->polling()},{"connection",booth->roomWindow->panel->connectionText()},{"name",booth->roomWindow->panel->djName.getText()},{"hostEnabled",booth->roomWindow->panel->host.isEnabled()},{"joinEnabled",booth->roomWindow->panel->join.isEnabled()},{"leaveEnabled",booth->roomWindow->panel->leave.isEnabled()}}):var{}},{"libraryState",[booth]{Array<var> rows;auto& browser=booth->library;if(auto* tracks=browser.catalog["tracks"].getArray())for(int i=0;i<jmin(200,static_cast<int>(browser.visible.size()));++i)rows.add((*tracks)[browser.visible[static_cast<size_t>(i)]]);SparseSet<int> selected;const int row=browser.table.getSelectedRow();if(row>=0)selected.addRange({row,row+1});return syzygy::object({{"tracks",browser.getNumRows()},{"rows",rows},{"kind",browser.catalog["sourceKind"]},{"watching",booth->libraryWatch.isTimerRunning()},{"reading",booth->libraryReadPending},{"generation",static_cast<int64>(booth->libraryGeneration)},{"drag",browser.getDragSourceDescription(selected)},{"status",browser.status.getText()}});}()},{"sharedTracksEnabled",booth->sharedTracks},{"pendingPublications",static_cast<int>(booth->publications.size())},{"sharedAssetCount",static_cast<int>(booth->sharedAssets.size())},{"preparationHeld",booth->heldSharedPreparationForTest&&!booth->heldSharedPreparationForTest->load()},{"preparationCallbacks",booth->sharedPreparationCallbacksForTest},{"decks",rows},{"audioReady",booth->audioReady},{"musicalTimelineShared",booth->sharedTracks},{"outputChannels",booth->engine.snapshot().channels},{"temporaryDirectory",booth->tempRoot.getFullPathName()}}));};
+                const auto began=Time::getMillisecondCounterHiRes();const auto duration=jlimit(3000,60000,config["durationMs"].isVoid()?30000:static_cast<int>(config["durationMs"]));const auto controls=out.withFileExtension("commands.json");
+                testTimer=std::make_unique<CallbackTimer>();testTimer->action=[this,booth,out,checks,write,began,duration,controls,config,startProbeAudio,deviceFree]{const auto now=Time::getMillisecondCounterHiRes();checks->mainsPeak=std::max(checks->mainsPeak,booth->engine.snapshot().mainsPeak);
+                    if(!checks->networkStarted&&booth->audioReady){const auto seed=config["seedSolo"];const auto i=static_cast<size_t>(jlimit(0,3,static_cast<int>(seed["deck"])));auto& d=booth->decks[i];if(d.track&&d.engineReady){d.seek(seed["cuePoint"]);if(d.setCueAtPlayhead()){if(syzygy::validLoopState(seed["loop"])){d.applyLoopState(seed["loop"]);d.sendLoop();}booth->startShared(config);checks->networkStarted=true;}}}
+                    if(!checks->started&&booth->audioReady&&(static_cast<bool>(config["offlineSolo"])||booth->sharedTracks||std::all_of(booth->decks.begin(),booth->decks.end(),[](const Deck& d){return d.engineReady;}))){checks->started=true;if(!booth->sharedTracks&&!static_cast<bool>(config["offlineSolo"]))for(auto& d:booth->decks)d.transport(0,true,false);booth->startRecording(out.withFileExtension("wav"));}
+                    if(controls.existsAsFile()&&controls.getSize()<8*1024*1024)try{const auto input=syzygy::readJson(controls);if(auto* commands=input.getArray())for(const auto& row:*commands){const int id=row["id"];if(id<=checks->command)continue;checks->command=id;const auto m=row["command"];const auto t=m["t"].toString();
+                        if(t=="native-loop")booth->engine.command(syzygy::object({{"t","loop"},{"deck",m["deck"]},{"active",m["active"]},{"startSec",m["start"]},{"endSec",m["end"]},{"at_ns",m["at_ns"].isVoid()?var(booth->engine.nowNs()+static_cast<int64>(static_cast<double>(m["delayMs"])*1e6)):m["at_ns"]}}));
+                        else if(t=="native-place")booth->engine.command(syzygy::object({{"t","transport"},{"deck",m["deck"]},{"pos",m["pos"]},{"rate",1.},{"playing",true},{"immediate",false},{"seamless",false},{"releaseJog",m["releaseJog"].isVoid()?var(true):m["releaseJog"]},{"at_ns",m["at_ns"].isVoid()?var(booth->engine.nowNs()+static_cast<int64>(static_cast<double>(m["delayMs"])*1e6)):m["at_ns"]}}));
+                        else if(t=="servo-fault"){const auto i=static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])));booth->displayAnchors[i].valid=false;const auto observed=booth->engine.snapshot().decks[i];const auto at=booth->engine.nowNs();const auto pos=observed.pos+(at-observed.hostNs)*1e-9*booth->decks[i].playbackRate*booth->sharedServo[i].policy.clockTrim;booth->engine.command(syzygy::object({{"t","transport"},{"deck",static_cast<int>(i)},{"pos",pos+static_cast<double>(m["offset"])},{"at_ns",at},{"rate",booth->decks[i].playbackRate},{"playing",booth->decks[i].playing},{"immediate",false},{"seamless",false},{"releaseJog",false}}));}
+                        else if(t=="servo-clock-step")booth->shared->lastClockStepPerf=syzygy::SharedSession::localNow();
+                        else if(t=="begin-capture")booth->engine.beginProgrammeCapture();
+                        else if(t=="finish-capture"){const auto data=booth->engine.programmeCapture();if(m["save"].isBool()&&static_cast<bool>(m["save"])){FileOutputStream raw(out.getSiblingFile(out.getFileNameWithoutExtension()+"-capture.f32"));raw.setPosition(0);raw.truncate();for(float v:data)raw.writeFloat(v);}double sum=0,energy=0;bool finite=true;for(float v:data){sum+=v;energy+=v*v;finite&=std::isfinite(v);}const double mean=data.empty()?0:sum/data.size();checks->capturedAudio=syzygy::object({{"channels",1},{"sampleRate",booth->engine.snapshot().rate},{"scope","Diagnostic mono programme-left; stereo is in the recording"},{"frames",static_cast<int>(data.size())},{"finite",finite},{"mean",mean},{"rms",data.empty()?0:std::sqrt(energy/data.size())},{"acRms",data.empty()?0:std::sqrt(std::max(0.,energy/data.size()-mean*mean))}});}
+                        else if(t=="native-jog")booth->engine.command(syzygy::object({{"t","jog"},{"deck",m["deck"]},{"active",m["active"]},{"scratch",m["scratch"]},{"hand",m["hand"]},{"deadStop",m["deadStop"]}}),static_cast<double>(m["delayMs"])*.001);
+                        else if(t=="servo-native-jog")booth->engine.command(syzygy::object({{"t","jog"},{"deck",m["deck"]},{"active",m["active"]},{"scratch",true},{"hand",0}}));
+                        else if(t=="restart-audio"){booth->stopAudio();checks->restarting=true;}else if(t=="simulate-engine-failure"&&deviceFree)booth->engine.send(syzygy::object({{"t","test-truncated-tap"}}));else if(t=="simulate-registration-failure"&&deviceFree){const auto deck=static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])));auto armed=std::make_shared<bool>(true);booth->registrationSourceForTest=[booth,deck,armed](size_t i,File& source){if(i==deck&&*armed){*armed=false;source=booth->tempRoot.getNonexistentChildFile("missing-registration-source",".wav");}};}else if(t=="simulate-registration-replay"&&deviceFree){const auto deck=static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])));auto armed=std::make_shared<bool>(true);const auto event=m["event"].clone();booth->registrationSourceForTest=[booth,deck,armed,event](size_t i,File&){if(i==deck&&*armed){*armed=false;booth->sharedTrackEvent(event);}};}else if(t=="simulate-track-event"&&deviceFree&&(m["event"]["t"].toString()=="track-error"||m["event"]["t"].toString()=="track-registered"))booth->sharedTrackEvent(m["event"]);else if(t=="simulate-receive-failure"&&deviceFree){const int deck=m["deck"];auto armed=std::make_shared<bool>(true);booth->receiveRequestForTest=[booth,deck,armed](const var& request){if(*armed&&static_cast<int>(request["deck"])==deck){*armed=false;booth->shared->releaseTrack(request["identity"].toString(),request["analysisHash"].toString());booth->sharedTrackEvent(syzygy::object({{"t","track-error"},{"operation","receive"},{"from",request["peer"]},{"identity",request["identity"]},{"analysisHash",request["analysisHash"]},{"message","Interrupted receiving fixture"}}));}};}else if((t=="hold-shared-preparation"||t=="fail-shared-preparation")&&deviceFree){const int deck=m["deck"];const bool fail=t=="fail-shared-preparation";auto armed=std::make_shared<bool>(true);booth->sharedPreparationForTest=[booth,deck,fail,armed](size_t i,File& source,std::shared_ptr<std::atomic_bool>& gate){if(*armed&&static_cast<int>(i)==deck){*armed=false;if(fail)source=booth->tempRoot.getChildFile("missing-received-fixture.wav");else {gate=std::make_shared<std::atomic_bool>(false);booth->heldSharedPreparationForTest=gate;}}};}else if(t=="release-shared-preparation"&&deviceFree){if(booth->heldSharedPreparationForTest)booth->heldSharedPreparationForTest->store(true);}else if(t=="programme-output"&&deviceFree){const auto action=m["action"].toString();if(action=="start")booth->setProgrammeOutput(true);else if(action=="stop")booth->setProgrammeOutput(false);else if(action=="pressure")booth->engine.programmeOutput.push(nullptr,nullptr,65536);else if(action=="invalid"){const float invalid=std::numeric_limits<float>::quiet_NaN();booth->engine.programmeOutput.push(&invalid,&invalid,1);}else if(action=="record-stop")booth->finishRecording();else if(action=="show")booth->showProgrammeOutput();else if(action=="close"&&booth->programmeWindow)booth->programmeWindow->closeButtonPressed();else if(action=="snapshot"&&booth->programmeWindow){FileOutputStream image(out.getSiblingFile("programme-panel.png"));image.setPosition(0);image.truncate();PNGImageFormat().writeImageToStream(booth->programmeWindow->panel->createComponentSnapshot(booth->programmeWindow->panel->getLocalBounds()),image);}}else if(t=="fixture-tap"&&deviceFree)booth->engine.send(syzygy::object({{"t","test-chunked-tap"}}));else if(t=="hold-record-finalization"&&deviceFree){auto entered=std::make_shared<std::atomic_bool>(false);booth->recordingGateEnteredForTest=entered;booth->recordingJobs.addJob(new Job([entered,closing=booth->closing]{entered->store(true);while(!closing->load())Thread::sleep(1);}),true);booth->finishRecording();}else if(t=="close-app"&&deviceFree){write("CLOSING");testTimer->stopTimer();window->closeButtonPressed();return;}else if(t=="retry-transfer"&&deviceFree)booth->decks[static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])))].retryTransfer.onClick();else if(t=="capture-booth"&&deviceFree){FileOutputStream image(out.getSiblingFile(out.getFileNameWithoutExtension()+"-booth.png"));PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),image);}
+                        else if(t=="load")booth->load(static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"]))),File(m["source"].toString()),m["preparation"]);
+                        else if(t=="hot"){const auto d=static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])));booth->decks[d].activateHot(static_cast<size_t>(jlimit(0,7,static_cast<int>(m["slot"]))),static_cast<bool>(m["replace"]),static_cast<bool>(m["erase"]));}
+                        else if(t=="cue-button"){const auto d=static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])));booth->decks[d].cuePress(m["held"],m["shift"]);}
+                        else if(t=="manual-in"){const auto d=static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])));booth->decks[d].manualIn();}
+                        else if(t=="nudge"||t=="jog-input"||t=="jog-release"||t=="scrub-start"||t=="scrub-to"){
+                            auto& d=booth->decks[static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])))];const auto at=Time::getMillisecondCounterHiRes();if(t=="nudge")d.nudge(m["direction"],m["down"],m["fine"]);else if(t=="jog-input")d.jog.input(m["hand"],m["scratch"],at,m["held"]);else if(t=="jog-release")d.jog.end(at,true);else if(t=="scrub-start")d.jog.beginScrub(at);else d.jog.scrubTo(m["distance"],at);
+                        }
+                        else if(t=="sync-enable"){const auto i=static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])));booth->decks[i].syncButton.setToggleState(m["on"],dontSendNotification);booth->decks[i].syncButton.onClick();if(booth->decks[i].syncButton.getToggleState()!=static_cast<bool>(m["on"]))checks->errors.add("SYNC input rejected");}
+                        else if(t=="sync-master"){const auto i=static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])));booth->decks[i].masterButton.onClick();if(!booth->decks[i].masterButton.getToggleState())checks->errors.add("Master input rejected: deck="+String(static_cast<int>(i))+" selected="+String(booth->soloMaster)+" ready="+String(static_cast<int>(booth->decks[i].engineReady))+" bpm="+String(booth->decks[i].grid.value.bpm)+" shared="+String(static_cast<int>(booth->sharedTrackMode())));}
+                        else if(t=="cursor"){if(!booth->shared->publishCursor(m["x"],m["y"],m["target"].toString(),m["u"],m["v"],m["pressed"]))checks->errors.add("Cursor input rejected");}
+                        else if(t=="cursor-snapshot"){FileOutputStream image(out.getSiblingFile(out.getFileNameWithoutExtension()+"-cursor.png"));image.setPosition(0);image.truncate();PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),image);}
+                        else if(t=="audio-ui"){booth->showAudio();const auto action=m["action"].toString();if(action=="close")booth->audioWindow->closeButtonPressed();else if(action=="toggle")booth->audioButton.onClick();else if(action=="scan")booth->refreshDevice.onClick();else if(action=="snapshot"){booth->audioWindow->panel->refresh();FileOutputStream image(out.getSiblingFile(out.getFileNameWithoutExtension()+"-audio.png"));image.setPosition(0);image.truncate();PNGImageFormat().writeImageToStream(booth->audioWindow->panel->createComponentSnapshot(booth->audioWindow->panel->getLocalBounds()),image);}}
+                        else if(t=="audio-stop")booth->stopAudio();
+                        else if(t=="audio-start-failure"){if(static_cast<bool>(m["on"]))booth->audioStarter=[] {return false;};else booth->audioStarter=[startProbeAudio]{startProbeAudio();return true;};}
+                        else if(t=="midi-axis"){syzygy::MidiRouter router;syzygy::MidiBinding binding;binding.target=m["target"].toString();binding.source={1,0,16,0};binding.mode=m["mode"].toString();router.bind(binding);router.emit=[booth](const auto& e){booth->midiAction(e);};router.accept({1,0,16,jlimit(0,127,static_cast<int>(m["value"]))});}
+                        else if(t=="midi-button"){syzygy::MidiRouter router;router.layered=static_cast<bool>(m["upperBank"]);if(router.layered)router.layers={2,3};syzygy::MidiBinding binding;binding.target=m["target"].toString();binding.source={0,0,60,0};binding.mode="button";router.bind(binding);router.emit=[booth](const auto& e){booth->midiAction(e);};router.accept({0,0,60,127});router.accept({0,0,60,0});}
+                        else if(t=="sync-plan")booth->shared->syncPlan(m["deck"],m["plan"]);
+                        else if(t=="plan-replay")booth->shared->retransmitSyncPlan(m["facts"]);
+                        else if(t=="scheduled-transport")booth->shared->transport(m["deck"],m["pos"],m["rate"].isVoid()?1.:static_cast<double>(m["rate"]),m["playing"],static_cast<bool>(m["launch"]),static_cast<bool>(m["seamless"]),static_cast<bool>(m["ramp"]),m["at"]);
+                        else if(t=="jog-replay")booth->shared->retransmitJog(m["fact"]);
+                        else if(t=="manual-out"||t=="auto-loop"||t=="reloop"||t=="loop-resize"||t=="loop-adjust"||t=="quantize"){
+                            auto& d=booth->decks[static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])))];if(t=="manual-out")d.manualOut();else if(t=="auto-loop")d.toggleLoop();else if(t=="reloop")d.reloop();else if(t=="loop-resize")d.resizeLoop(m["factor"]);else if(t=="quantize"){if(!m["division"].isVoid())d.quantizeDivision.setSelectedId(jlimit(1,6,static_cast<int>(m["division"])),dontSendNotification);d.quantize.setToggleState(m["on"],dontSendNotification);if(d.onQuantization)d.onQuantization();}else {d.loopAdjust=static_cast<int>(m["boundary"]);d.adjustBoundary(m["position"]);}
+                        }
+                        else if(t=="loop-edit")booth->shared->loop(m["deck"],m["state"],m["placement"],m["at"].isVoid()?std::nullopt:std::optional<double>{static_cast<double>(m["at"])});
+                        else if(t=="cue-replay")booth->shared->retransmitCue(m["fact"]);
+                        else if(t=="cue-edit")booth->shared->editCue(m["deck"],m["slot"],m["cue"],m["at"].isVoid()?std::nullopt:std::optional<double>{static_cast<double>(m["at"])});
+                        else if(t=="beat-jump"){auto& d=booth->decks[static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])))];if(!m["sizeId"].isVoid())d.jumpSize.setSelectedId(jlimit(1,9,static_cast<int>(m["sizeId"])),dontSendNotification);if(static_cast<double>(m["direction"])<0)d.jumpBack.onClick();else d.jumpForward.onClick();}
+                        else if(t=="play"||t=="seek"||t=="rate"||t=="unload"){const auto d=static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])));if(t=="play")booth->decks[d].play.onClick();else if(t=="seek")booth->decks[d].seek(m["position"]);else if(t=="rate")booth->rate[d].setValue(m["value"],sendNotificationSync);else booth->decks[d].unload.onClick();}
+                        else if(t=="grid-midi"){const auto i=jlimit(0,3,static_cast<int>(m["deck"]));booth->decks[static_cast<size_t>(i)].gridOpen=true;booth->decks[static_cast<size_t>(i)].grid.setVisible(true);booth->decks[static_cast<size_t>(i)].resized();booth->midiAction({"d"+String(i)+"@cdj-3000x:jogtop","rel",m["value"]});}
+                        else if(t=="grid-edit")booth->shared->editGrid(m["deck"],m["grid"],m["at"].isVoid()?std::nullopt:std::optional<double>{static_cast<double>(m["at"])});
+                        else if(t=="grid-replay")booth->shared->retransmitGrid(m["fact"]);
+                        else if(t=="grid-input"){
+                            auto& d=booth->decks[static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])))];const auto action=m["action"].toString();if(action=="bpm")d.grid.bpm.setText(m["text"].isString()?m["text"].toString():String(static_cast<double>(m["value"]),4),true);else if(action=="earlier")d.grid.shift(-1,static_cast<bool>(m["fine"]));else if(action=="later")d.grid.shift(1,static_cast<bool>(m["fine"]));else if(action=="beatOne")d.grid.beatOne.onClick();else if(action=="half")d.grid.half.onClick();else if(action=="double")d.grid.twice.onClick();else if(action=="constant")d.grid.constant.onClick();else if(action=="undo")d.grid.undo.onClick();else if(action=="reset")d.grid.reset.onClick();else if(action=="dragStart"){d.gridOpen=true;d.grid.setVisible(true);d.resized();d.wave.onGestureStart();}else if(action=="drag")d.wave.onGestureChange(m["value"]);else if(action=="dragEnd")d.wave.onGestureEnd();
+                        }
+                        else if(t=="color-select")booth->fx.color.choose(m["index"]);
+                        else if(t=="color-param")booth->fx.color.parameter.setValue(m["value"],sendNotificationSync);
+                        else if(t=="fx-control"){const auto path=m["path"].toString();if(booth->fx.applyControl(path,m["value"]))booth->fx.changed();}
+                        else if(t=="fx-assign"){const auto i=static_cast<size_t>(jlimit(0,4,static_cast<int>(m["index"])));auto& b=booth->fx.assign[i];b.setToggleState(m["on"],dontSendNotification);b.onClick();}
+                        else if(t=="master-tempo"){const auto i=static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])));booth->mt[i].setToggleState(m["on"],dontSendNotification);booth->mt[i].onClick();}
+                        else if(t=="ui-control"){if(auto* slider=booth->sharedSlider(m["path"].toString()))slider->setValue(m["value"],sendNotificationSync);}
+                        else if(t=="control")booth->shared->control(m["path"].toString(),m["value"],m["at"].isVoid()?std::nullopt:std::optional<double>{static_cast<double>(m["at"])});
+                        else if(t=="performance-ui"){booth->showPerformance();const auto action=m["action"].toString();if(action=="show-booth")booth->getTopLevelComponent()->setVisible(true);else if(action=="close")booth->performanceWindow->closeButtonPressed();else if(action=="snapshot"){FileOutputStream image(out.getSiblingFile(out.getFileNameWithoutExtension()+"-performance.png"));image.setPosition(0);image.truncate();PNGImageFormat().writeImageToStream(booth->performanceWindow->panel->createComponentSnapshot(booth->performanceWindow->panel->getLocalBounds()),image);}}
+                        else if(t=="library-ui"){const auto action=m["action"].toString();auto& browser=booth->library;if(action=="source"){booth->libraryOpen=true;browser.setVisible(true);booth->resized();browser.setRoots({File(m["root"].toString())});}else if(action=="select")browser.table.selectRow(m["row"]);else if(action=="load"){browser.target.setSelectedId(static_cast<int>(m["deck"])+1);browser.loadSelected();}else if(action=="drop")booth->decks[static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])))].itemDropped({m["payload"],&browser.table,{20,20}});else if(action=="show-window")booth->getTopLevelComponent()->setVisible(true);else if(action=="hide"){booth->libraryOpen=false;browser.setVisible(false);booth->resized();}else if(action=="show")booth->showLibrary();}
+                        else if(t=="room-ui"){booth->showRoom();auto* p=booth->roomWindow->panel;const auto inputs=m["config"];if(inputs.isObject()){p->djName.setText(inputs["name"].toString(),false);p->service.setText(inputs["service"].toString(),false);p->roomCode.setText(inputs["code"].toString(),false);}const auto action=m["action"].toString();if(action=="host")p->host.onClick();else if(action=="join")p->join.onClick();else if(action=="leave")p->leave.onClick();else if(action=="close")booth->roomWindow->closeButtonPressed();else if(action=="snapshot"){FileOutputStream image(out.getSiblingFile(out.getFileNameWithoutExtension()+"-room.png"));PNGImageFormat().writeImageToStream(p->createComponentSnapshot(p->getLocalBounds()),image);}}
+                        else if(t=="enter-room"){const bool ok=booth->enterRoom(m["config"]);if(!ok&&!static_cast<bool>(m["expectRejected"]))checks->errors.add("Room entry rejected");}
+                        else if(t=="leave-room"){const bool ok=booth->leaveShared();if(!ok&&!static_cast<bool>(m["expectRejected"]))checks->errors.add("Leave Room rejected");}
+                        else if(t=="reconnect")booth->shared->reconnect();else if(t=="disconnect")booth->shared->disconnect();else if(t=="handoff")booth->shared->handoff(m["peer"].toString());
+                        else if(t=="monitor"){const auto field=m["field"].toString();if(field=="master")booth->master.setValue(m["value"],sendNotificationSync);else if(field=="phones")booth->phonesLevel.setValue(m["value"],sendNotificationSync);else if(field=="mix")booth->phonesMix.setValue(m["value"],sendNotificationSync);else if(field=="cue"){const int deck=m["deck"];if(deck>=0&&deck<4){booth->channels[static_cast<size_t>(deck)].cue.setToggleState(m["on"],dontSendNotification);booth->applyMonitoring();}}}
+                    }}catch(...){}
+                    if(checks->restarting&&!booth->recording&&!booth->recordOpening&&!booth->recordFinalizing){checks->restarting=false;startProbeAudio();}
+                    if(now-began>=duration&&!checks->finishing){checks->finishing=true;booth->finishRecording();}
+                    if(checks->finishing&&!booth->recording&&!booth->recordOpening&&!booth->recordFinalizing){booth->stopAudio();write("CAPTURED");testTimer->stopTimer();quit();return;}write("RUNNING");
+                };testTimer->startTimer(100);write("RUNNING");
+            }catch(const std::exception& e){syzygy::writeJson(out,syzygy::object({{"status","FAIL"},{"message",String(e.what())}}));setApplicationReturnValue(1);quit();}return;
+    }
+    File temporaryTestProfile;
+    std::unique_ptr<syzygy::DeckStateProbe> deckStateProbe;
+    std::unique_ptr<Window> window;std::unique_ptr<EventLoopProbe> probe;std::unique_ptr<CallbackTimer> testTimer;std::unique_ptr<syzygy::RoomBridge> roomProbe;
+};
+}
+START_JUCE_APPLICATION(App)

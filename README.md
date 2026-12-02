@@ -16,4 +16,4 @@ Windows development builds have automated playback, recording, library, MIDI, an
 
 ## Contributing
 
-Use GitHub Issues to coordinate work and topic branches with draft pull requests to share changes and test evidence. The desktop and room service sources will be added to this repository from the verified development tree.
+Start with [the development workflow](CONTRIBUTING.md) for branch ownership, Windows build requirements, and test expectations. The desktop frontend lives in `native-frontend/`. The room service lives in `services/private/`.

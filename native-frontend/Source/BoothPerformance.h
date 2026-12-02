@@ -1,0 +1,16 @@
+#pragma once
+juce::var Booth::performanceReport(){
+    const auto a=engine.snapshot();const auto h=a.deviceHello;const double sampleRate=a.rate;
+    const auto duration=[sampleRate](const var& frames)->var{return sampleRate>0&&syzygy::eventNumber(frames)&&static_cast<double>(frames)>0?var(static_cast<double>(frames)*1000/sampleRate):var{};};
+    Array<var> deckStates;for(const auto& d:decks)deckStates.add(syzygy::object({{"loaded",d.track!=nullptr},{"ready",d.engineReady},{"playing",d.playing}}));
+    return syzygy::object({{"schema",1},{"application","Syzygy Native"},{"version",JUCEApplicationBase::getInstance()->getApplicationVersion()},{"capturedAt",Time::getCurrentTime().toISO8601(true)},{"os",SystemStats::getOperatingSystemName()},
+        {"network",shared?shared->performanceStatus():syzygy::object({{"phase","offline"}})},
+        {"audio",syzygy::object({{"running",engine.running()},{"ready",a.ready},{"device",a.device},{"sampleRate",sampleRate},{"channels",a.channels},{"bufferFrames",h["buffer_frames"]},{"bufferDurationMs",duration(h["buffer_frames"])},{"periodFrames",h["period_frames"]},{"queueFrames",h["queue_frames"]},{"queueDurationMs",duration(h["queue_frames"])},{"deviceReportedLatencyMs",static_cast<double>(h["latency_ms"])>0?h["latency_ms"]:var{}},{"endToEndLatencyMs",var{}},{"latencyScope","Configured buffers are not measured end-to-end output latency"},{"engineHealth",a.health.report()},{"positionReports",static_cast<int64>(a.positionReports)},{"servoDropped",static_cast<int64>(a.servoDropped)},{"anchorDropped",static_cast<int64>(a.anchorDropped)}})},
+        {"waveforms",wavePaints.report(Time::getMillisecondCounterHiRes())},{"decks",deckStates},{"backgroundJobs",jobs.getNumJobs()},{"recording",recording},{"programmeOutput",engine.programmeOutput.report()}});
+}
+void Booth::showPerformance(){
+    if(!performanceWindow){performanceWindow=std::make_unique<syzygy::PerformanceWindow>();performanceWindow->setLookAndFeel(&skin);auto* panel=performanceWindow->panel;
+        panel->state=[this]{return performanceReport();};panel->activeChanged=[this](bool active){wavePaints.reset(active);for(size_t i=0;i<4;++i){if(active)decks[i].wave.frameObserved=[this,i](double began,double ended){wavePaints.painted(i,began,ended);};else decks[i].wave.frameObserved=nullptr;}};
+        panel->observe=[this](double now){const auto* peer=getPeer();const bool shown=isShowing()&&(!peer||!peer->isMinimised());for(size_t i=0;i<4;++i)wavePaints.mode(i,decks[i].playing||decks[i].jog.active()||(sharedTrackMode()&&sharedJogBusy(i)),shown&&decks[i].wave.isShowing(),now);};
+    }performanceWindow->setVisible(true);performanceWindow->toFront(true);performanceWindow->panel->begin();
+}

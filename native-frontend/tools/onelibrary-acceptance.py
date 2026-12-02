@@ -1,0 +1,167 @@
+"""Verify native OneLibrary loading with SQLite and independently generated SQLCipher files."""
+import argparse
+import array
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import sqlite3
+import struct
+import subprocess
+import sys
+import wave
+
+from collection_fixture import write_fixture
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--exe', type=Path, required=True)
+parser.add_argument('--out', type=Path, required=True)
+parser.add_argument('--cipher-tools', type=Path, required=True,
+                    help='Test-only install of sqlcipher3-wheels')
+args = parser.parse_args()
+exe, out = args.exe.resolve(strict=True), args.out.resolve()
+out.mkdir(parents=True, exist_ok=False)
+sys.path.insert(0, str(args.cipher_tools.resolve(strict=True)))
+import sqlcipher3
+
+key = 'r8gddnr4k847830ar6cqzbkk0el6qytmb3trbbx805jm74vez64i5o8fnrqryqls'
+checks = {}
+profile = {**os.environ, 'SYZYGY_NATIVE_PREVIEW_HOME': str(out / 'profile')}
+adapter = [exe.parent / 'node.exe', exe.parent / 'usb-library.mjs']
+track_id = 9007199254740993
+
+
+def run(command, failure=None):
+    proc = subprocess.run([str(x) for x in command], env=profile, timeout=55,
+                          capture_output=True, text=True, encoding='utf-8',
+                          creationflags=subprocess.CREATE_NO_WINDOW)
+    if failure is None:
+        assert proc.returncode == 0, (proc.returncode, proc.stdout, proc.stderr)
+    else:
+        assert proc.returncode != 0 and failure in proc.stderr, proc.stderr
+
+
+def read(name):
+    return json.loads((out / name).read_text(encoding='utf-8'))
+
+
+def catalogue(root, label):
+    run([*adapter, 'catalog', root, out / (label + '.json')])
+    return read(label + '.json')
+
+
+def stamp(root):
+    return {f.relative_to(root).as_posix(): (hashlib.sha256(f.read_bytes()).hexdigest(),
+                                            f.stat().st_mtime_ns)
+            for f in root.rglob('*') if f.is_file()}
+
+
+def fixture(root, encrypted, journal):
+    library = root / 'PIONEER/rekordbox'
+    library.mkdir(parents=True)
+    audio = root / 'Contents/tone.wav'
+    audio.parent.mkdir()
+    frames = array.array('h')
+    for i in range(40 * 24000):
+        sample = int(10000 * math.sin(2 * math.pi * 220 * i / 24000))
+        frames.extend((sample, sample))
+    with wave.open(str(audio), 'wb') as f:
+        f.setparams((2, 2, 24000, 0, 'NONE', 'not compressed'))
+        f.writeframes(frames.tobytes())
+    reference = write_fixture(out / 'analysis-fixture', audio).parent / 'share/ANLZ/track.DAT'
+    # Add a hot cue at 1.5 s through the exported analysis data path.
+    original = reference.read_bytes()
+    entry = b'PCP2' + struct.pack('>III BBH II', 12, 48, 1, 1, 0, 0, 1500, 0xffffffff)
+    entry += bytes(12) + struct.pack('>I4B', 0, 1, 10, 180, 210)
+    assert len(entry) == 48
+    cue = b'PCO2' + struct.pack('>IIIHH', 20, 20 + len(entry), 1, 1, 0) + entry
+    analysis = root / 'PIONEER/USBANLZ/track.DAT'
+    analysis.parent.mkdir()
+    analysis.write_bytes(original[:8] + struct.pack('>I', len(original) + len(cue)) + original[12:] + cue)
+
+    db = (sqlcipher3 if encrypted else sqlite3).connect(str(library / 'exportLibrary.db'))
+    if encrypted:
+        db.execute("PRAGMA key='%s'" % key)
+        assert db.execute('PRAGMA cipher_version').fetchone()[0].startswith('4.')
+    db.executescript("""
+        CREATE TABLE content(content_id integer primary key, title varchar, bpmx100 integer,
+          path varchar, analysisDataFilePath varchar, artist_id_artist integer, key_id integer);
+        CREATE TABLE artist(artist_id integer primary key, name varchar);
+        CREATE TABLE key(key_id integer primary key, name varchar);
+        CREATE TABLE playlist(playlist_id integer primary key, playlist_id_parent integer,
+          name varchar, attribute integer, sequenceNo integer);
+        CREATE TABLE playlist_content(playlist_id integer, content_id integer, sequenceNo integer);
+        INSERT INTO artist VALUES(7,'Test DJ');
+        INSERT INTO key VALUES(4,'Am');
+        INSERT INTO playlist VALUES(10,0,'Folder',1,1),(11,10,'Ordered tracks',0,1);
+    """)
+    db.execute('INSERT INTO content VALUES(?,?,?,?,?,?,?)', (track_id, 'Prepared USB Track', 12000,
+               '/Contents/tone.wav', '/PIONEER/USBANLZ/track.DAT', 7, 4))
+    db.execute('INSERT INTO playlist_content VALUES(11,?,2)', (track_id,))
+    db.commit()
+    if journal:
+        assert db.execute('PRAGMA journal_mode=WAL').fetchone()[0].lower() == 'wal'
+        db.execute('PRAGMA wal_autocheckpoint=0')
+        (audio.parent / 'wal.wav').write_bytes(audio.read_bytes())
+        db.execute("INSERT INTO content VALUES(22,'WAL track',0,'/Contents/wal.wav','',7,4)")
+        db.execute('INSERT INTO playlist_content VALUES(11,22,1)')
+        db.commit()
+        assert (library / 'exportLibrary.db-wal').stat().st_size > 32
+    if encrypted:
+        assert db.execute('PRAGMA cipher_integrity_check').fetchall() == []
+    return db, audio
+
+
+def verify_case(label, encrypted, journal):
+    root = out / label
+    db, audio = fixture(root, encrypted, journal)
+    try:
+        before = stamp(root)
+        catalog = catalogue(root, label)
+        assert catalog['sourceKind'] == 'onelibrary'
+        assert len(catalog['tracks']) == (2 if journal else 1)
+        track = next(x for x in catalog['tracks'] if x['title'] == 'Prepared USB Track')
+        assert track['contentId'] == 'onelibrary:' + str(track_id)
+        assert (track['artist'], track['key'], track['bpm']) == ('Test DJ', 'Am', 120)
+        assert [p['isFolder'] for p in catalog['playlists']] == [True, False]
+        assert catalog['playlists'][1]['parentId'] == catalog['playlists'][0]['id']
+        assert [row['entryIndex'] for row in catalog['entries']] == ([1, 2] if journal else [2])
+        prepared = out / (label + '-prepared.json')
+        run([*adapter, 'track', root, track['contentId'], prepared])
+        parsed = json.loads(prepared.read_text(encoding='utf-8'))
+        assert parsed['prepared'] and parsed['bpm'] == 120 and len(parsed['beats']) == 80
+        assert parsed['hotCues'][0]['timeSec'] == 1.5 and parsed['threeBand']
+        if journal:
+            run([*adapter, 'track-file', root, audio, out / (label + '-file.json')])
+            assert read(label + '-file.json')['audio'] == str(audio) and read(label + '-file.json')['prepared']
+        assert stamp(root) == before
+        checks[label] = dict(catalogue=True, committedWal=journal, prepared=True, readOnly=True)
+    finally:
+        db.close()
+    return root, track
+
+
+verify_case('plain', False, False)
+verify_case('plain-wal', False, True)
+verify_case('encrypted', True, False)
+root, track = verify_case('encrypted-wal', True, True)
+before = stamp(root)
+run([*adapter, 'track', root, 'onelibrary:999999', out / 'missing.json'],
+    'Track is no longer in this USB export')
+assert stamp(root) == before
+checks['missing-stable-id'] = True
+run([exe, '--usb-render', out / 'one.png', root, track['id']])
+report = read('one.json')
+assert report['status'] == 'PASS' and report['prepared'] and report['nativeFileRender'], report
+assert not report['analysisWorkerInvoked'] and not report['audioDeviceOpened']
+assert report['hotCues'] == 1 and report['tracks'] == 2 and report['playlistOrder']
+pcm = array.array('f')
+pcm.frombytes((out / 'one.f32').read_bytes())
+rms = math.sqrt(sum(x*x for x in pcm) / len(pcm))
+assert len(pcm) == 48000 * 8 * 2 and all(math.isfinite(x) for x in pcm) and rms > 0.01
+assert stamp(root) == before
+checks['native-usb-drag-render'] = dict(frames=len(pcm)//2, rms=rms, readOnly=True)
+result = dict(status='PASS', checks=checks, scope='Synthetic exports generated by SQLite and SQLCipher, real Windows deck drag/load and native offline render. No physical device opened.')
+(out / 'result.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
+print(json.dumps(result, indent=2))

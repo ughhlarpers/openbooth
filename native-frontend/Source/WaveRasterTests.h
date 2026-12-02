@@ -1,0 +1,66 @@
+#pragma once
+inline var waveRasterTests(const File& out){
+    out.createDirectory();Array<var> rows;bool passed=true;
+    const auto render=[](syzygy::Waveform& wave,float scale){Image image(Image::RGB,static_cast<int>(std::ceil(wave.getWidth()*scale)),static_cast<int>(std::ceil(wave.getHeight()*scale)),true,SoftwareImageType());Graphics g(image);g.addTransform(AffineTransform::scale(scale));wave.paint(g);return image;};
+    const auto compare=[&](syzygy::Waveform& wave,float scale,const String& label){wave.rasterEnabled=false;const auto original=render(wave,scale);wave.rasterEnabled=true;const auto raster=render(wave,scale);int maximum=0,changed=0;double total=0;
+        for(int y=0;y<raster.getHeight();++y)for(int x=0;x<raster.getWidth();++x){const auto a=original.getPixelAt(x,y),b=raster.getPixelAt(x,y);const int error=jmax(std::abs(a.getRed()-b.getRed()),std::abs(a.getGreen()-b.getGreen()),std::abs(a.getBlue()-b.getBlue()));maximum=jmax(maximum,error);total+=error;changed+=error!=0;}
+        const bool same=maximum==0;passed&=same;rows.add(syzygy::object({{"case",label},{"scale",scale},{"maximumChannelError",maximum},{"changedPixels",changed},{"meanMaximumChannelError",total/(raster.getWidth()*raster.getHeight())},{"pass",same}}));
+        if(!same||label=="bands-main"){FileOutputStream a(out.getChildFile(label+"-"+String(scale)+"-original.png")),b(out.getChildFile(label+"-"+String(scale)+"-raster.png"));PNGImageFormat().writeImageToStream(original,a);PNGImageFormat().writeImageToStream(raster,b);}return raster;};
+    std::vector<unsigned char> bands(150*20*3),rgb(150*20*2);for(size_t i=0;i<bands.size();++i)bands[i]=static_cast<unsigned char>((i*17+i/11)%115);for(size_t i=0;i<rgb.size();++i)rgb[i]=static_cast<unsigned char>((i*23+i/7)%256);
+    for(bool overview:{false,true})for(bool packed:{false,true})for(const auto scale:{1.f,1.25f,1.5f,2.f}){
+        syzygy::Waveform w;w.setBounds(0,0,421,overview?37:207);w.overview=overview;w.position=8.65;w.bpm=123.47;w.firstBeat=.137;w.loopActive=true;w.loopStart=7;w.loopEnd=9;w.loopInMark=6.5;w.hotCues[0]=7.5;w.hotCues[3]=10.1;
+        w.setWaveData(packed?std::vector<unsigned char>{}:bands,packed?rgb:std::vector<unsigned char>{},20);
+        const auto label=String(packed?"rgb-":"bands-")+(overview?"overview":"main");compare(w,scale,label);const auto builds=w.rasterBuildCount();render(w,scale);const auto after=w.rasterBuildCount();passed&=after==builds;
+        w.position+=.4;w.hotCues[0]=6;w.hotColors[0]=0xff00ff00;w.loopStart=5;w.loopEnd=6;compare(w,scale,label+"-overlay");if(overview)passed&=w.rasterBuildCount()==after;
+        const auto gridBuilds=w.rasterBuildCount();w.bpm=127.26;w.firstBeat+=.113;w.beatTimes={5.8,6.3,6.81,7.29,7.8,8.31,8.79,9.3,9.81,10.29,10.8,11.3,11.81,12.29};compare(w,scale,label+"-live-grid");passed&=w.rasterBuildCount()==gridBuilds;
+        auto replacement=packed?rgb:bands;for(auto& v:replacement)v=static_cast<unsigned char>(v/2);w.setWaveData(packed?std::vector<unsigned char>{}:replacement,packed?replacement:std::vector<unsigned char>{},20);compare(w,scale,label+"-replacement");
+        w.setSize(399,overview?41:199);compare(w,scale,label+"-resize");passed&=w.rasterBytes()>0;w.clearWaveData();passed&=w.rasterBytes()==0;
+    }
+    // Four decks, each with a main and overview view. Use the normal
+    // 150-column packing and retain both encodings as prepared tracks do.
+    constexpr int longSeconds=1800,shortSeconds=180,columnsPerSecond=150;
+    const std::vector<unsigned char> longBands(longSeconds*columnsPerSecond*3,32);
+    const std::vector<unsigned char> longRgb(longSeconds*columnsPerSecond*2,64);
+    const std::vector<unsigned char> shortBands(shortSeconds*columnsPerSecond*3,16);
+    const std::vector<unsigned char> shortRgb(shortSeconds*columnsPerSecond*2,48);
+    std::array<syzygy::Waveform,8> views;
+    const auto allocated=[&]{
+        juce::int64 bytes=0;
+        for(const auto& view:views)
+            bytes+=static_cast<juce::int64>(view.bandCapacityBytes()+view.rgbCapacityBytes());
+        return bytes;
+    };
+    const auto load=[&](const auto& bandData,const auto& rgbData,int seconds){
+        for(auto& view:views){
+            view.setWaveData(bandData,rgbData,seconds);
+            passed&=view.bandBytes()==bandData.size()&&view.rgbBytes()==rgbData.size();
+        }
+    };
+    const auto unload=[&]{
+        for(auto& view:views)view.clearWaveData();
+        return allocated();
+    };
+    Array<var> memory;
+    for(int cycle=0;cycle<3;++cycle){
+        load(longBands,longRgb,longSeconds);
+        const auto longLoaded=allocated();
+        load(shortBands,shortRgb,shortSeconds);
+        const auto shortLoaded=allocated();
+        const auto afterUnload=unload();
+        load(shortBands,shortRgb,shortSeconds);
+        const auto shortReloaded=allocated();
+        const auto afterShortReload=unload();
+        load(longBands,longRgb,longSeconds);
+        const auto longReloaded=allocated();
+        const auto afterLongReload=unload();
+        const bool released=shortLoaded==shortReloaded&&afterUnload==0
+            &&afterShortReload==0&&afterLongReload==0&&longLoaded==longReloaded;
+        passed&=released;
+        memory.add(syzygy::object({{"cycle",cycle+1},{"longLoadedBytes",longLoaded},
+            {"shortLoadedBytes",shortLoaded},{"afterUnloadBytes",afterUnload},
+            {"shortReloadedBytes",shortReloaded},{"afterShortReloadBytes",afterShortReload},
+            {"longReloadedBytes",longReloaded},{"afterLongReloadBytes",afterLongReload},
+            {"pass",released}}));
+    }
+    return syzygy::object({{"waveformCapacityCycles",memory},{"status",passed?"PASS":"FAIL"},{"rows",rows},{"scope","Original path geometry versus rasterized waveform on software image targets at 1x/1.25x/1.5x/2x; band/RGB, overlays, track replacement, resize and unload. No audio device or physical display acceptance."}});
+}

@@ -1,0 +1,83 @@
+"""Actual shared SYNC/master buttons, MIDI and nominal pitch; silent native engines."""
+import argparse,array,base64,json,math,os,pathlib,shutil,struct,subprocess,tempfile,time,wave
+p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);p.add_argument('--service');a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
+source=out/'jog-track.wav';samples=array.array('h')
+for i in range(24000*90):
+ t=i/24000;v=int(16000*(.3*math.sin(2*math.pi*100*t)+.3*math.sin(2*math.pi*1000*t)+.3*math.sin(2*math.pi*6000*t)));samples.extend((v,int(v*.8)))
+with wave.open(str(source),'wb') as f:f.setnchannels(2);f.setsampwidth(2);f.setframerate(24000);f.writeframes(samples.tobytes())
+prepared={'prepared':True,'bpm':120.,'firstBeatSec':0.,'key':'6A','title':'Jog acceptance','variable':False,'beats':[],'threeBand':base64.b64encode(bytes([30,60,90])*100).decode(),'rgb':'','hotCues':[{'hotCue':1,'timeSec':2.,'comment':'Prepared cue','color':{'r':255,'g':40,'b':20}}]}
+service=None if a.service else subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW);clients={};commands={};evidence={}
+def report(n):
+ end=time.monotonic()+2
+ while True:
+  try:return json.loads((out/(n+'.json')).read_text(encoding='utf-8'))
+  except (OSError,json.JSONDecodeError):
+   if time.monotonic()>end:raise
+   time.sleep(.005)
+def d(n):return report(n)['decks'][0]
+def j(n):return report(n)['jogRuntime'][0]
+def state(n):return report(n)['session']
+def wait(test,seconds=None):
+ if seconds is None:seconds=35 if a.service else 10
+ end=time.monotonic()+seconds
+ while time.monotonic()<end:
+  try:
+   v=test()
+   if v:return v
+  except (OSError,json.JSONDecodeError,KeyError,TypeError):pass
+  time.sleep(.025)
+ raise AssertionError('Timed out waiting for shared grid')
+def command(n,c):
+ commands[n].append({'id':len(commands[n])+1,'command':c});p=out/(n+'.commands.json');tmp=p.with_suffix('.tmp');tmp.write_text(json.dumps(commands[n]),encoding='utf-8');end=time.monotonic()+2
+ while True:
+  try:os.replace(tmp,p);return
+  except PermissionError:
+   if time.monotonic()>end:raise
+   time.sleep(.01)
+def launch(n,mode,code=None,duration=None):
+ if duration is None:duration=60000
+ config=out/(n+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':n*4,'name':n,'durationMs':duration,'sharedTracks':True}),encoding='utf-8');commands[n]=[];clients[n]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(n+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(n+'-profile'))},creationflags=subprocess.CREATE_NO_WINDOW);wait(lambda:report(n)['audioReady'] and report(n)['recording'] and state(n)['phase']=='joined')
+def line(d,at):
+ tr=d['transportAtNow'];return tr['pos']+(max(0,at-tr['at'])/1000*tr['rate'] if tr['playing'] else 0.)
+def phase_error(report):
+ ds=report['decks'];now=report['session']['sessionNow'];points=[]
+ for d in ds[:2]:
+  at=now+(d['rawHostNs']-report['nativeNowNs'])/1e6;points.append((d['rawPosition']+(now-at)/1000*d['rate']-d['gridOrigin'])*d['gridBpm']/60)
+ return abs((points[0]-points[1]+.5)%1-.5)
+def capture(label):evidence[label]={n:report(n) for n in clients}
+def master(n,i):return report(n)['decks'][i]['tempoMaster']
+def sync(n,i):return report(n)['decks'][i]['syncOn']
+def midi(n,i,key,upper=False):command(n,dict(t='midi-button',target='d'+str(i)+'@cdj-3000x:'+key,upperBank=upper))
+def sample(label):
+ time.sleep(.45);rows=[]
+ for _ in range(12):rows.append({n:phase_error(report(n)) for n in ('a','b')});time.sleep(.025)
+ evidence[label]=dict(errors=rows,reports={n:report(n) for n in clients});assert max(max(v.values()) for v in rows)<.03,rows
+try:
+ url=a.service or json.loads(service.stdout.readline())['url'];config=out/'a.config.json';config.write_text(json.dumps(dict(offlineSolo=True,sharedTracks=True,durationMs=60000 if a.service else 35000)));commands['a']=[];clients['a']=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/'a.json')],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/'a-profile')},creationflags=subprocess.CREATE_NO_WINDOW);wait(lambda:report('a')['audioReady'] and report('a')['recording'])
+ command('a',dict(t='load',deck=2,source=str(source),preparation=prepared));wait(lambda:report('a')['decks'][2]['ready'] and report('a')['decks'][2]['syncEnabled']);command('a',dict(t='seek',deck=2,position=12.34));command('a',dict(t='sync-master',deck=2));command('a',dict(t='sync-enable',deck=2,on=True));wait(lambda:master('a',2) and sync('a',2));command('a',dict(t='play',deck=2));wait(lambda:report('a')['decks'][2]['nativePlaying'])
+ request=dict(service=url,mode='host',peer='aaaa',name='Alpha')
+ command('a',dict(t='room-ui',action='host',config=request));wait(lambda:'Pause decks' in report('a')['message']);assert state('a')['networkProcessId']==0 and state('a')['phase']=='offline';capture('activeSoloProtected')
+ command('a',dict(t='play',deck=2));wait(lambda:not report('a')['decks'][2]['playing']);command('a',dict(t='seek',deck=2,position=12.34));command('a',dict(t='hot',deck=2,slot=1));command('a',dict(t='cue-button',deck=2,held=True,shift=True));command('a',dict(t='cue-button',deck=2,held=False));command('a',dict(t='auto-loop',deck=2));wait(lambda:report('a')['decks'][2]['loop']['active'] and report('a')['decks'][2]['cueBank'][1] is not None);before=report('a');capture('soloPreparedState')
+ command('a',dict(t='room-ui',action='host',config=request));wait(lambda:state('a')['phase']=='joined' and report('a')['decks'][2]['ready'] and master('a',2) and sync('a',2));capture('hostSeeded')
+ launch('b','join',state('a')['room'],duration=60000 if a.service else 26000);wait(lambda:state('b')['clockSynced'] and report('b')['decks'][2]['ready'] and master('b',2) and sync('b',2));capture('guestRecoveredSeed');command('a',dict(t='room-ui',action='snapshot'));wait(lambda:report('a')['roomPanel']['connection']=='Hosting / '+{'direct':'Direct peer','mixed':'Direct + relay'}.get(state('a').get('transportPath'),'Application relay'));assert report('a')['roomPanel']['name']=='Alpha' and not report('a')['roomPanel']['hostEnabled'] and report('a')['roomPanel']['leaveEnabled'];assert state('b')['names'][state('a')['peer']]=='Alpha';prefs=json.loads((out/'a-profile/SyzygyNativePreview/room.json').read_text());assert prefs['name']=='Alpha' and prefs['peer']==state('a')['peer'] and 'code' not in prefs
+ for n in clients:
+  d=report(n)['decks'][2];assert d['cueBank']==before['decks'][2]['cueBank'];assert d['mainCuePoint']==before['decks'][2]['mainCuePoint'];assert d['loop']==before['decks'][2]['loop'];assert not d['playing']
+ command('a',dict(t='room-ui',action='host',config=request));wait(lambda:'Leave the current room' in report('a')['message']);capture('duplicateEntryProtected')
+ room=state('a')['room'];command('a',dict(t='room-ui',action='leave'));wait(lambda:state('a')['phase']=='offline' and state('b')['authority']=='bbbb');assert sync('a',2) and master('a',2) and report('a')['recording'];capture('hostLeavesToSolo')
+ command('a',dict(t='room-ui',action='join',config={**request,'mode':'join','code':room}));wait(lambda:state('a')['phase']=='joined' and state('a')['clockSynced'] and report('a')['decks'][2]['ready']);capture('soloRejoinsSuccessor')
+ command('a',dict(t='room-ui',action='leave'));wait(lambda:state('a')['phase']=='offline');command('a',dict(t='room-ui',action='host',config={**request,'service':'http://127.0.0.1:1'}));wait(lambda:state('a')['phase']=='failed');capture('unreachableService');command('a',dict(t='room-ui',action='leave'));wait(lambda:state('a')['phase']=='offline' and not state('a')['networkWorkerRunning']);assert sync('a',2) and master('a',2) and report('a')['decks'][2]['ready'] and report('a')['recording'];capture('failureReturnsToSolo')
+ command('a',dict(t='room-ui',action='close'));wait(lambda:not report('a')['roomPanel']['visible'] and not report('a')['roomPanel']['polling']);capture('hiddenPanelIdle')
+ for key in ('master','privateCue','phonesLevel','phonesMix'):assert report('a')[key]==before[key]
+ for proc in clients.values():assert proc.wait(timeout=70 if a.service else 40)==0
+ assert not report('b')['errors'];assert len(report('a')['errors'])==1 and 'fetch failed' in report('a')['errors'][0],report('a')['errors'];assert all(report(n)['mainsPeak']==0 for n in clients)
+ result=dict(status='PASS',checks=list(evidence),service=url,realPublicService=bool(a.service),separateNetworksTested=False,scope=('Two native apps on one Windows PC using real public HTTPS/WSS signaling; actual carrier is in session.transportPath; ' if a.service else 'Two actual native apps and local room service; actual carrier is in session.transportPath; ')+'real real paused Solo/Host/Leave/Join handlers, prepared cue/loop and SYNC/master seed, succession/rejoin, unreachable-service recovery; muted native output. Actual ordinary Room panel buttons, DJ-name propagation and isolated preference persistence; no physical/WAN acceptance.')
+ (out/'result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
+except Exception as e:
+ (out/'result.json').write_text(json.dumps(dict(status='FAIL',error=str(e)),indent=2));raise
+finally:
+ (out/'events.json').write_text(json.dumps(evidence,indent=2))
+ for proc in clients.values():
+  if proc.poll() is None:
+   try:proc.wait(timeout=70 if a.service else 40)
+   except subprocess.TimeoutExpired:proc.kill();proc.wait(timeout=5)
+ if service is not None and service.poll() is None:service.stdin.close();service.wait(timeout=5)

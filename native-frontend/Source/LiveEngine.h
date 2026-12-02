@@ -1,0 +1,226 @@
+#pragma once
+#include "ProgrammeOutput.h"
+#include "EngineFileHost.h"
+#include "EngineHealth.h"
+#include "ProgrammeRecorder.h"
+#include "NativeTiming.h"
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <thread>
+#if JUCE_WINDOWS
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace syzygy {
+// Process/IPC adapter only. All audio rendering remains in the pinned Rust
+// process. Threads here are not audio callbacks; no I/O enters the JUCE UI loop.
+class LiveEngine {
+public:
+    ProgrammeRecorder recorder;
+    ProgrammeOutput programmeOutput;
+    struct Position {double pos=0;bool playing=false;juce::int64 hostNs=0;int trackId=0;};
+    struct State {EngineHealth health;bool ready=false;juce::String error,device;int channels=0;double rate=48000,peak=0,programmePeak=0,mainsPeak=0;juce::int64 programmeFrames=0;uint64_t positionReports=0;std::array<Position,4> decks;std::array<double,4> channelPeaks{};juce::var positionDiagnostic,deviceHello;std::array<NativeServoSample,4> servoLatest;uint64_t servoSamples=0,servoDropped=0,anchorSamples=0,anchorDropped=0;std::array<NativeAnchorSample,4> anchorLatest;};
+    static juce::int64 monoNs(){return static_cast<juce::int64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
+    LiveEngine()=default;
+    ~LiveEngine(){stop();}
+    LiveEngine(const LiveEngine&)=delete;
+    State snapshot(){std::scoped_lock lock(stateMutex);return state;}
+    juce::int64 nowNs(){return monoNs()+offsetNs.load();}
+    bool running()const{return active.load();}
+    bool renderClockReady(){std::scoped_lock lock(stateMutex);return nativeRenderClockReady(frameAnchor);}
+    int expectedTrackId(size_t deck)const{return expectedTracks[deck].load();}
+    std::deque<NativeServoSample> takeServoSamples(){std::scoped_lock lock(stateMutex);std::deque<NativeServoSample> result;result.swap(servoQueue);return result;}
+    std::deque<NativeAnchorSample> takeAnchorSamples(){std::scoped_lock lock(stateMutex);std::deque<NativeAnchorSample> result;result.swap(anchorQueue);return result;}
+    void captureProtocolTrace(bool on){protocolTraceEnabled=on;}
+    juce::Array<juce::var> protocolTrace(){std::scoped_lock lock(stateMutex);juce::Array<juce::var> rows;for(const auto& row:protocolRows)rows.add(row.clone());return rows;}
+    void observeTap(bool on){tapObservation=on;}
+    // Bounded diagnostic tap is mono programme-left. Stereo verification
+    // must use ProgrammeRecorder, which retains both actual output channels.
+    void beginProgrammeCapture(){std::scoped_lock lock(stateMutex);capturedProgramme.clear();captureProgramme=true;}
+    std::vector<float> programmeCapture(){std::scoped_lock lock(stateMutex);captureProgramme=false;return capturedProgramme;}
+    void start(const juce::File& engine, bool simulation=false, juce::StringArray simulationArgs={},juce::String device={}) {
+        stop();state={};servoQueue.clear();anchorQueue.clear();frameAnchor={};for(auto& id:expectedTracks)id=0;offsetNs=0;offsets.clear();for(auto& p:probeSent)p=0;
+        ++protocolEpoch;
+        // A test stub can only be selected explicitly by the bounded CLI tests.
+        if(!simulation){EngineFileHost verified(engine);}
+       #if JUCE_WINDOWS
+        SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES),nullptr,TRUE};HANDLE inputRead=nullptr,outputWrite=nullptr;
+        if(!CreatePipe(&inputRead,&inputWrite,&security,0)||!CreatePipe(&outputRead,&outputWrite,&security,0)){
+            closeHandle(inputRead);closeHandle(inputWrite);closeHandle(outputRead);closeHandle(outputWrite);throw std::runtime_error("Cannot create engine pipes");}
+        SetHandleInformation(inputWrite,HANDLE_FLAG_INHERIT,0);SetHandleInformation(outputRead,HANDLE_FLAG_INHERIT,0);
+        STARTUPINFOW startup{};startup.cb=sizeof(startup);startup.dwFlags=STARTF_USESTDHANDLES;
+        startup.hStdInput=inputRead;startup.hStdOutput=outputWrite;startup.hStdError=outputWrite;
+        PROCESS_INFORMATION info{};juce::String command=engine.getFullPathName().quoted();
+        for(const auto& a:simulationArgs)command+=" "+a.quoted();
+        if(!simulation&&!device.isEmpty())command+=" --device "+device.quoted();
+        auto wide=command.toWideCharPointer();std::vector<wchar_t> line(wide,wide+std::wcslen(wide)+1);
+        const bool created=CreateProcessW(engine.getFullPathName().toWideCharPointer(),line.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW|CREATE_SUSPENDED,nullptr,nullptr,&startup,&info)!=FALSE;
+        closeHandle(inputRead);closeHandle(outputWrite);
+        if(!created){closeHandle(inputWrite);closeHandle(outputRead);throw std::runtime_error("Cannot launch native engine");}
+        process=info.hProcess;job=CreateJobObjectW(nullptr,nullptr);JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if(!job||!SetInformationJobObject(job,JobObjectExtendedLimitInformation,&limits,sizeof(limits))||!AssignProcessToJobObject(job,process)){
+            TerminateProcess(process,1);CloseHandle(info.hThread);closeHandle(process);closeHandle(job);closeHandle(inputWrite);closeHandle(outputRead);throw std::runtime_error("Cannot supervise native engine lifetime");}
+        ResumeThread(info.hThread);CloseHandle(info.hThread);intentionalStop=false;active=true;
+        writer=std::thread([this]{writeLoop();});reader=std::thread([this]{readLoop();});
+        // Existing client mapping: median of ten host-minus-midpoint probes.
+        for(int i=1;i<=10;++i)enqueue([this,i]{probeSent[static_cast<size_t>(i-1)]=monoNs();writeJson(object({{"t","time"},{"id",i}}));});
+       #else
+        juce::ignoreUnused(engine,simulation,simulationArgs);throw std::runtime_error("Live process adapter currently requires Windows");
+       #endif
+    }
+    void send(juce::var message){enqueue([this,message=std::move(message)]{writeJson(message);});}
+    void command(juce::var message,double delaySec=0){
+        // Stamp when the action is issued, not later when a PCM packet yields
+        // the writer. Position and timestamp must describe the same instant.
+        if(auto* o=message.getDynamicObject())if(!o->hasProperty("at_ns"))o->setProperty("at_ns",nowNs()+static_cast<juce::int64>(delaySec*1e9));
+        enqueue([this,message=std::move(message)]{writeJson(message);});}
+    void unload(int deck){expectedTracks[static_cast<size_t>(deck)]=0;++epochs[static_cast<size_t>(deck)];send(object({{"t","unload"},{"deck",deck}}));}
+    void load(int deck,juce::File pcm,juce::int64 frames,double rate,int channels,std::shared_ptr<void> owner,std::function<void(bool)> done){
+        auto upload=std::make_shared<Upload>();upload->deck=deck;upload->epoch=++epochs[static_cast<size_t>(deck)];
+        upload->pcm=pcm;upload->frames=frames;upload->rate=rate;upload->channels=channels;upload->owner=std::move(owner);upload->done=std::move(done);
+        enqueue([this,upload]{uploadChunk(upload);});
+    }
+    void stop(){
+        intentionalStop=true;programmeOutput.stop();
+       #if JUCE_WINDOWS
+        if(active){send(object({{"t","quit"}}));if(process)WaitForSingleObject(process,300);}
+        active=false;wake.notify_all();
+        if(process && WaitForSingleObject(process,0)==WAIT_TIMEOUT)TerminateProcess(process,1);
+        if(reader.joinable())CancelSynchronousIo(reader.native_handle());
+        if(writer.joinable())CancelSynchronousIo(writer.native_handle());
+        if(writer.joinable())writer.join();if(reader.joinable())reader.join();
+        closeHandle(inputWrite);closeHandle(outputRead);closeHandle(process);closeHandle(job);
+       #endif
+        // Release abandoned upload owners/callbacks outside the queue mutex.
+        std::deque<std::function<void()>> abandoned;
+        {std::scoped_lock lock(queueMutex);abandoned.swap(queue);}
+        abandoned.clear();
+    }
+private:
+    struct Upload {
+        int deck=0,channels=0,id=0;uint64_t epoch=0;juce::int64 frames=0,offset=0;double rate=0;
+        juce::File pcm;std::shared_ptr<void> owner;std::function<void(bool)> done;
+        std::unique_ptr<juce::FileInputStream> input;
+        std::array<char,16384*4> block;
+        // Every accepted or rejected load has exactly one terminal callback,
+        // including a task discarded before the writer ever gets to execute it.
+        std::atomic_bool completed=false;
+        void finish(bool ok)noexcept{
+            if(completed.exchange(true))return;
+            auto callback=std::move(done);
+            try{if(callback)callback(ok);}catch(...){/* Client callbacks cannot escape destruction or kill the IPC worker. */}
+        }
+        ~Upload(){finish(false);}
+    };
+    void uploadChunk(const std::shared_ptr<Upload>& u){
+        if(!active||u->epoch!=epochs[static_cast<size_t>(u->deck)]){u->finish(false);return;}
+        try{
+            if(!u->input){u->input=std::make_unique<juce::FileInputStream>(u->pcm);if(!u->input->openedOk())throw std::runtime_error("Cannot read decoded PCM");
+                u->id=++nextTrack;expectedTracks[static_cast<size_t>(u->deck)]=u->id;writeJson(object({{"t","alloc"},{"deck",u->deck},{"id",u->id},{"frames",u->frames},{"rate",u->rate}}));}
+            const auto count=static_cast<int>(std::min<juce::int64>(16384,u->frames-u->offset));
+            writeJson(object({{"t","patch"},{"deck",u->deck},{"tid",u->id},{"off",u->offset},{"frames",count},{"channels",u->channels}}));
+            for(int c=0;c<u->channels;++c){u->input->setPosition((u->frames*c+u->offset)*4);
+                if(u->input->read(u->block.data(),count*4)!=count*4)throw std::runtime_error("Truncated decoded PCM");write(u->block.data(),static_cast<size_t>(count*4));}
+            u->offset+=count;
+            // Controls can run between complete packets. Never insert JSON in
+            // the middle of a planar payload, and never monopolise the writer
+            // with an entire track while another deck is playing.
+            if(u->offset<u->frames)enqueue([this,u]{uploadChunk(u);});else u->finish(true);
+        }catch(const std::exception& e){fail(e.what());u->finish(false);}
+    }
+    std::atomic_bool protocolTraceEnabled=false;
+    uint64_t protocolEpoch=0;
+    std::deque<juce::var> protocolRows;
+    void traceProtocol(const char* direction,const juce::var& message){
+        if(!protocolTraceEnabled)return;
+        auto row=object({{"direction",direction},{"epoch",static_cast<juce::int64>(protocolEpoch)},{"localNs",monoNs()},{"nativeNs",nowNs()},{"message",message.clone()}});
+        std::scoped_lock lock(stateMutex);row.getDynamicObject()->setProperty("frameAnchorHostNs",frameAnchor.hostNs);row.getDynamicObject()->setProperty("frameAnchor",frameAnchor.frame);protocolRows.push_back(row);if(protocolRows.size()>96)protocolRows.pop_front();
+    }
+    std::atomic_bool active=false,intentionalStop=true;
+    std::atomic_bool tapObservation=false;
+    std::atomic_bool captureProgramme=false;
+    std::vector<float> capturedProgramme;
+    std::atomic<juce::int64> offsetNs=0;
+    std::array<std::atomic<juce::int64>,10> probeSent{};
+    std::array<std::atomic_uint64_t,4> epochs{};
+    std::vector<juce::int64> offsets;
+    int nextTrack=0;
+    NativeFrameAnchor frameAnchor;
+    std::array<std::atomic_int,4> expectedTracks{};
+    std::deque<NativeServoSample> servoQueue;
+    std::deque<NativeAnchorSample> anchorQueue;
+    std::mutex stateMutex,queueMutex;
+    State state;
+    std::deque<std::function<void()>> queue;
+    std::condition_variable wake;
+    std::thread writer,reader;
+   #if JUCE_WINDOWS
+    HANDLE process=nullptr,inputWrite=nullptr,outputRead=nullptr,job=nullptr;
+    static void closeHandle(HANDLE& h){if(h){CloseHandle(h);h=nullptr;}}
+   #endif
+    void fail(juce::String error){if(!intentionalStop.load()){recorder.sourceFailed();programmeOutput.sourceFailed();}std::scoped_lock lock(stateMutex);state.error=error;state.ready=false;}
+    void enqueue(std::function<void()> task){if(!active)return;{std::scoped_lock lock(queueMutex);if(queue.size()>=256){fail("Engine control queue is full");return;}queue.push_back(std::move(task));}wake.notify_one();}
+    void write(const void* data,size_t size){
+       #if JUCE_WINDOWS
+        const auto* bytes=static_cast<const char*>(data);
+        while(size){DWORD sent=0;if(!WriteFile(inputWrite,bytes,static_cast<DWORD>(std::min<size_t>(size,65536)),&sent,nullptr)||!sent)throw std::runtime_error("Engine pipe closed");bytes+=sent;size-=sent;}
+       #else
+        juce::ignoreUnused(data,size);
+       #endif
+    }
+    void writeJson(const juce::var& message){if(protocolTraceEnabled&&(message["t"].toString()=="transport"||message["t"].toString()=="loop"||message["t"].toString()=="jog"))traceProtocol("sent",message);const auto line=juce::JSON::toString(message,true)+"\n";write(line.toRawUTF8(),line.getNumBytesAsUTF8());}
+    void writeLoop(){while(active){std::function<void()> task;{
+            std::unique_lock lock(queueMutex);wake.wait(lock,[this]{return !active||!queue.empty();});if(!active)break;task=std::move(queue.front());queue.pop_front();}
+        try{task();}catch(const std::exception& e){fail(e.what());}
+    }}
+    void message(const juce::var& m){const auto kind=m["t"].toString();
+        if(kind=="deck"&&m["r"].toString()!="pos")traceProtocol("received",m);
+        if(kind=="hello"){std::scoped_lock lock(stateMutex);state.deviceHello=m.clone();state.device=m["device"].toString();state.rate=m["rate"];state.channels=m["channels"];}
+        else if(kind=="time") {const int id=static_cast<int>(m["id"]);if(id>=1&&id<=10){
+            const auto sent=probeSent[static_cast<size_t>(id-1)].load();if(sent>0){offsets.push_back(static_cast<juce::int64>(m["host_ns"])-(sent+monoNs())/2);
+                auto sorted=offsets;std::sort(sorted.begin(),sorted.end());offsetNs=sorted[sorted.size()/2];
+                if(offsets.size()>=10){std::scoped_lock lock(stateMutex);state.ready=true;}}}}
+        else if(kind=="pos"){std::scoped_lock lock(stateMutex);++state.positionReports;state.positionDiagnostic=m;frameAnchor={static_cast<juce::int64>(m["host_ns"]),static_cast<double>(m["frame"]),state.rate,state.ready};if(auto* ds=m["decks"].getArray())for(const auto& d:*ds){const int n=d["deck"];if(n>=0&&n<4)state.decks[static_cast<size_t>(n)]={static_cast<double>(d["pos"]),static_cast<bool>(d["playing"]),static_cast<juce::int64>(m["host_ns"]),static_cast<int>(d["id"])};}}
+        else if(kind=="deck"&&m["r"].toString()=="pos"){
+            std::scoped_lock lock(stateMutex);const int deck=m["deck"];if(deck>=0&&deck<4){const auto sample=nativeServoSample(m,frameAnchor,state.decks[static_cast<size_t>(deck)].trackId,state.servoSamples+1,monoNs());if(sample){++state.servoSamples;state.servoLatest[static_cast<size_t>(deck)]=*sample;if(servoQueue.size()>=256){servoQueue.pop_front();++state.servoDropped;}servoQueue.push_back(*sample);}}
+        }
+        else if(kind=="deck"&&m["r"].toString()=="anchored"){
+            std::scoped_lock lock(stateMutex);const int deck=m["deck"];if(deck>=0&&deck<4){const auto sample=nativeAnchorSample(m,frameAnchor,state.decks[static_cast<size_t>(deck)].trackId,state.anchorSamples+1,monoNs());if(sample){++state.anchorSamples;state.anchorLatest[static_cast<size_t>(deck)]=*sample;if(anchorQueue.size()>=32){anchorQueue.pop_front();++state.anchorDropped;}anchorQueue.push_back(*sample);}}
+        }
+        else if(kind=="deck"){std::scoped_lock lock(stateMutex);state.health.observe(m);}
+        else if(kind=="master"){std::scoped_lock lock(stateMutex);state.peak=std::max(static_cast<double>(m["peakL"]),static_cast<double>(m["peakR"]));}
+        else if(kind=="meter"){const int channel=m["channel"];if(channel>=0&&channel<4){std::scoped_lock lock(stateMutex);state.channelPeaks[static_cast<size_t>(channel)]=static_cast<double>(m["peak"]);}}
+    }
+    void readLoop(){
+       #if JUCE_WINDOWS
+        std::vector<char> buffer;size_t binaryRemaining=0,frameBytes=0;char block[32768];std::array<char,16> frame{};bool isTap=false,discardFrame=false;
+        while(active){DWORD count=0;
+            if(!ReadFile(outputRead,block,sizeof(block),&count,nullptr)||!count){if(active&&!intentionalStop.load())fail("Native engine disconnected");break;}
+            buffer.insert(buffer.end(),block,block+count);
+            for(;;){if(binaryRemaining){const auto n=std::min(binaryRemaining,buffer.size());
+                    if(isTap&&(tapObservation||recorder.running()||programmeOutput.consuming())){double programme=0,mains=0;juce::int64 frames=0;std::vector<float> captured;std::array<std::array<float,2048>,2> recording{};int recordFrames=0;
+                        for(size_t i=0;i<n;++i){frame[frameBytes++]=buffer[i];if(frameBytes==16){frameBytes=0;if(discardFrame){discardFrame=false;continue;}std::array<float,4> v;std::memcpy(v.data(),frame.data(),16);
+                            programme=std::max({programme,static_cast<double>(std::abs(v[0])),static_cast<double>(std::abs(v[1]))});mains=std::max({mains,static_cast<double>(std::abs(v[2])),static_cast<double>(std::abs(v[3]))});if(captureProgramme)captured.push_back(v[0]);++frames;
+                            recording[0][static_cast<size_t>(recordFrames)]=v[0];recording[1][static_cast<size_t>(recordFrames++)]=v[1];if(recordFrames==2048){recorder.push(recording[0].data(),recording[1].data(),recordFrames);programmeOutput.push(recording[0].data(),recording[1].data(),recordFrames);recordFrames=0;}}}
+                        if(recordFrames){recorder.push(recording[0].data(),recording[1].data(),recordFrames);programmeOutput.push(recording[0].data(),recording[1].data(),recordFrames);}
+                        if(tapObservation){std::scoped_lock lock(stateMutex);state.programmePeak=std::max(state.programmePeak,programme);state.mainsPeak=std::max(state.mainsPeak,mains);state.programmeFrames+=frames;
+                            if(captureProgramme&&capturedProgramme.size()<96000){const auto captureCount=std::min(captured.size(),96000-capturedProgramme.size());capturedProgramme.insert(capturedProgramme.end(),captured.begin(),captured.begin()+static_cast<ptrdiff_t>(captureCount));}}}
+                    else if(isTap){frameBytes=(frameBytes+n)%16;discardFrame=frameBytes!=0;}
+                    buffer.erase(buffer.begin(),buffer.begin()+static_cast<ptrdiff_t>(n));binaryRemaining-=n;if(binaryRemaining)break;}
+                const auto end=std::find(buffer.begin(),buffer.end(),'\n');if(end==buffer.end()){if(buffer.size()>1048576){fail("Oversized engine response");active=false;}break;}
+                const auto size=static_cast<int>(end-buffer.begin());juce::var m;const auto parsed=juce::JSON::parse(juce::String::fromUTF8(buffer.data(),size),m);buffer.erase(buffer.begin(),end+1);
+                if(parsed.failed())continue;const auto kind=m["t"].toString();if(kind=="tap"||kind=="mic"){
+                    const int frames=m["frames"];if(frames<0||frames>480000){fail("Invalid engine PCM frame count");active=false;break;}isTap=kind=="tap";frameBytes=0;discardFrame=false;binaryRemaining=static_cast<size_t>(frames)*(isTap?16:4);
+                }else message(m);
+            }
+        }
+       #endif
+    }
+};
+}

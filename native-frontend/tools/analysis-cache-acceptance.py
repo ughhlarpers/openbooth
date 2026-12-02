@@ -1,0 +1,155 @@
+"""Actual native loader cache recovery, isolated profiles and no audio devices."""
+import argparse
+import base64
+import copy
+import hashlib
+import json
+import math
+import os
+import pathlib
+import shutil
+import struct
+import subprocess
+import wave
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def fingerprints(folder):
+    return {p.relative_to(folder).as_posix(): digest(p)
+            for p in folder.rglob('*') if p.is_file()}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--exe', required=True, type=pathlib.Path)
+    parser.add_argument('--out', required=True, type=pathlib.Path)
+    args = parser.parse_args()
+    exe = args.exe.resolve(strict=True)
+    root = args.out.resolve()
+    root.mkdir(parents=True, exist_ok=False)
+    runtime = fingerprints(exe.parent)
+    rows = []
+    result = {'status': 'FAIL', 'scope': 'Actual JUCE file loading/capture; generated audio; no audio or MIDI devices',
+              'runtimeFiles': runtime, 'cases': rows}
+
+    def capture(name, source, profile, candidate=exe, loaded=True):
+        folder = root / name
+        folder.mkdir()
+        command = [str(candidate), '--capture', str(folder / 'capture.png'), str(source)]
+        run = subprocess.run(command, env={**os.environ, 'SYZYGY_NATIVE_PREVIEW_HOME': str(profile)},
+                             capture_output=True, timeout=210,
+                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        (folder / 'stdout.txt').write_bytes(run.stdout)
+        (folder / 'stderr.txt').write_bytes(run.stderr)
+        report = json.loads((folder / 'capture.json').read_text(encoding='utf-8'))
+        (folder / 'process.json').write_text(json.dumps({'command': command, 'exitCode': run.returncode,
+            'exeSHA256': digest(candidate)}, indent=2), encoding='utf-8')
+        assert report['audioDeviceOpened'] is False, report
+        assert report['loaded'] is loaded and (run.returncode == 0) is loaded, report
+        return report
+
+    def make_audio(name, silent=False):
+        path = root / name
+        rate = 8000
+        with wave.open(str(path), 'wb') as output:
+            output.setparams((2, 2, rate, rate * 20, 'NONE', 'not compressed'))
+            for second in range(20):
+                samples = bytearray()
+                for i in range(rate):
+                    t = second + i / rate
+                    phase = (t - .125) % .5
+                    amplitude = 0 if silent else .6 * math.exp(-phase * 50)
+                    value = int(amplitude * math.sin(2 * math.pi * 440 * t) * 32767)
+                    samples.extend(struct.pack('<hh', value, value))
+                output.writeframes(samples)
+        return path
+
+    def cache_path(source, profile):
+        return profile / 'SyzygyNativePreview' / 'analysis-v1-r4' / (digest(source) + '.json')
+
+    try:
+        source = make_audio('pulse.wav')
+        source_hash = digest(source)
+        profile = root / 'clean-profile'
+        report = capture('clean', source, profile)
+        assert report['analysisWorkerInvoked'] is True and report['cacheHit'] is False
+        assert abs(report['gridBpm'] - 120) < .01, report
+        cached = cache_path(source, profile)
+        seed = json.loads(cached.read_text(encoding='utf-8'))
+        bands = base64.b64decode(seed['threeBand'], validate=True)
+        assert bands and len(bands) % 3 == 0
+        rows.append({'case': 'clean-native-analysis', 'status': 'PASS', 'gridBpm': report['gridBpm']})
+        original = digest(cached)
+        report = capture('reuse', source, profile)
+        assert report['cacheHit'] is True and report['analysisWorkerInvoked'] is False
+        assert digest(cached) == original
+        rows.append({'case': 'valid-cache-reused-byte-identically', 'status': 'PASS'})
+
+        edits = [('bad-base64', 'threeBand', '%%%'), ('empty-wave', 'threeBand', ''),
+                 ('incomplete-wave', 'threeBand', base64.b64encode(b'ab').decode()),
+                 ('old-revision', 'revision', 3), ('wrong-channels', 'channels', 1),
+                 ('missing-confidence', 'confidence', None), ('string-bpm', 'bpm', '120'),
+                 ('out-of-range-bpm', 'bpm', 900), ('invalid-confidence', 'confidence', 2),
+                 ('missing-key', 'key', None)]
+        for name, field, value in edits:
+            invalid = copy.deepcopy(seed)
+            if value is None:
+                del invalid[field]
+            else:
+                invalid[field] = value
+            profile = root / (name + '-profile')
+            cached = cache_path(source, profile)
+            cached.parent.mkdir(parents=True)
+            cached.write_text(json.dumps(invalid), encoding='utf-8')
+            before = digest(cached)
+            report = capture(name, source, profile)
+            assert report['cacheHit'] is False and report['analysisWorkerInvoked'] is True, report
+            repaired = json.loads(cached.read_text(encoding='utf-8'))
+            assert repaired == seed and digest(cached) != before
+            rows.append({'case': name, 'status': 'PASS', 'workerRegeneratedCache': True})
+
+        silent = make_audio('silence.wav', silent=True)
+        profile = root / 'silent-profile'
+        report = capture('silence-clean', silent, profile)
+        assert report['analysisWorkerInvoked'] is True and report['gridBpm'] == 0
+        cached = cache_path(silent, profile)
+        original = digest(cached)
+        report = capture('silence-reuse', silent, profile)
+        assert report['cacheHit'] is True and report['analysisWorkerInvoked'] is False
+        assert report['gridBpm'] == 0 and digest(cached) == original
+        rows.append({'case': 'legitimate-silence-reused-without-invented-grid', 'status': 'PASS'})
+
+        # Mutate an OWNED COPY only, to prove bad worker output cannot be published.
+        copied_runtime = root / 'bad-worker-runtime'
+        shutil.copytree(exe.parent, copied_runtime)
+        bad_output = copy.deepcopy(seed)
+        bad_output['identity'] = '0' * 64
+        (copied_runtime / 'analyze.cjs').write_text(
+            "require('node:fs').writeFileSync(process.argv[7],JSON.stringify("
+            + json.dumps(bad_output) + "));\n", encoding='utf-8')
+        profile = root / 'bad-worker-profile'
+        cached = cache_path(source, profile)
+        cached.parent.mkdir(parents=True)
+        cached.write_text('{"broken":true}', encoding='utf-8')
+        prior = digest(cached)
+        report = capture('bad-worker', source, profile, copied_runtime / exe.name, loaded=True)
+        assert 'does not match decoded audio' in report['analysisError'], report
+        assert report['analysisWorkerInvoked'] is True, report
+        assert digest(cached) == prior, 'Invalid worker replaced cache'
+        rows.append({'case': 'invalid-worker-output-not-published', 'status': 'PASS'})
+        assert digest(source) == source_hash and fingerprints(exe.parent) == runtime
+        result['status'] = 'PASS'
+        result['sourceUnchanged'] = True
+        print('PASS', len(rows), 'native cache checks', flush=True)
+    except Exception as error:
+        result['error'] = repr(error)
+        raise
+    finally:
+        (root / 'result.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
+
+
+if __name__ == '__main__':
+    main()
