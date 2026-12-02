@@ -522,7 +522,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         auto hotRow=r.removeFromBottom(26);const double hotScale=std::min(1.,hotRow.getWidth()/555.);const auto hotPut=[&](Component& c,int width){c.setBounds(hotRow.removeFromLeft(static_cast<int>(width*hotScale)).reduced(1));};for(auto& b:hot)hotPut(b,24);
         hotPut(loopIn,32);hotPut(loopOut,32);hotPut(loop,58);hotPut(loopSize,72);hotPut(loopHalf,25);hotPut(loopTwice,25);hotPut(quantize,44);quantizeDivision.setBounds(hotRow.reduced(1));
         if(gridOpen)grid.setBounds(r.removeFromBottom(53));
-        const int overviewHeight=compact?(gridOpen&&getHeight()<220?12:22):30;
+        const int overviewHeight=compact?(gridOpen&&getHeight()<220?12:getHeight()<178?14:22):30;
         overview.setBounds(r.removeFromBottom(overviewHeight).reduced(0,2));wave.setBounds(r.reduced(0,3));retryTransfer.setBounds(wave.getX()+8,wave.getBottom()-32,jmin(150,wave.getWidth()-16),24);retryTransfer.toFront(false);
     }
 };
@@ -1277,7 +1277,8 @@ public:
         library.setVisible(libraryOpen&&!collapseLibrary);updateLibraryWatch();
         if(libraryOpen&&!collapseLibrary){
             const bool compactLibrary=compactBooth||(!singleDeck&&(gridEditing||fxOpen)&&getHeight()<850);
-            library.setBounds(area.removeFromBottom(jmin(compactLibrary?120:210,area.getHeight()/3)));
+            const int libraryHeight=compactBooth&&fxOpen?100:compactLibrary?120:210;
+            library.setBounds(area.removeFromBottom(jmin(libraryHeight,area.getHeight()/3)));
         }
         const auto place=[this](size_t i,juce::Rectangle<int> bounds){auto footer=bounds.removeFromBottom(27);mt[i].setBounds(footer.removeFromLeft(juce::jlimit(120,135,bounds.getWidth()/4)).reduced(2));
             tempoRange[i].setBounds(footer.removeFromRight(54).reduced(2));
@@ -2332,8 +2333,9 @@ public:
                     for(auto* component:std::initializer_list<Component*>{&d.title,&d.metadata,&d.hot[0],&d.hot[7],&d.play,&d.loopSize,&d.edit,&d.overview,&d.minus,&d.plus,&d.vinyl,&d.loopIn,&d.loopOut,&d.jumpBack,&d.jumpForward,&d.jumpSize})valid&=d.getLocalBounds().contains(component->getBounds());}
                 valid&=booth->getLocalBounds().contains(booth->library.getBounds())&&booth->getLocalBounds().contains(booth->outputDevice.getBounds());
                 if(effects){valid&=booth->fx.getLocalBounds().contains(booth->fx.color.getBounds());for(auto& b:booth->fx.color.select)valid&=booth->fx.color.getLocalBounds().contains(b.getBounds());valid&=booth->fx.color.getLocalBounds().contains(booth->fx.color.parameter.getBounds());for(auto& b:booth->fx.color.select)for(auto* knob:{&booth->fx.time,&booth->fx.depth})valid&=!booth->fx.getLocalArea(&booth->fx.color,b.getBounds()).intersects(knob->getBounds());}if(effects)for(auto* c:std::initializer_list<Component*>{&booth->fx.effect,&booth->fx.on,&booth->fx.depth,&booth->fx.time,&booth->fx.beats,&booth->fx.assign[4],&booth->fx.frequency[2]})valid&=booth->fx.getLocalBounds().contains(c->getBounds());
-                if(size.x==1024&&!single&&effects&&grid){
-                    FileOutputStream png(out.withFileExtension("png"));PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
+                if(size.x==1024&&!single&&effects){
+                    const auto snapshot=grid?out.withFileExtension("png"):out.getSiblingFile(out.getFileNameWithoutExtension()+"-library-fx.png");
+                    FileOutputStream png(snapshot);PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
                 }
                 pass&=valid;rows.add(syzygy::object({{"fx",effects},{"width",size.x},{"height",size.y},{"single",single},{"grid",grid},{"pass",valid},{"waveHeight",booth->decks[0].wave.getHeight()},{"faderHeight",minFaderHeight}}));
             }
