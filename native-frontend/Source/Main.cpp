@@ -2489,7 +2489,12 @@ private:
                     }}catch(...){}
                     if(checks->restarting&&!booth->recording&&!booth->recordOpening&&!booth->recordFinalizing){checks->restarting=false;startProbeAudio();}
                     if(now-began>=duration&&!checks->finishing){checks->finishing=true;booth->finishRecording();}
-                    if(checks->finishing&&!booth->recording&&!booth->recordOpening&&!booth->recordFinalizing){booth->stopAudio();write("CAPTURED");const bool stateFinalized=stateWriter->stop();testTimer->stopTimer();if(!stateFinalized)setApplicationReturnValue(1);quit();return;}write("RUNNING");
+                    if(checks->finishing&&!booth->recording&&!booth->recordOpening&&!booth->recordFinalizing){booth->stopAudio();
+                        // Test-only fault injection: make the terminal replacement fail while the last
+                        // successful report stays readable, so the acceptance driver must see a nonzero exit.
+                        if(SystemStats::getEnvironmentVariable("SYZYGY_PROBE_FAIL_TERMINAL_WRITE","")=="1")
+                            for(int i=0;i<20;++i){if(out.setReadOnly(true))break;Thread::sleep(5);}
+                        write("CAPTURED");const bool stateFinalized=stateWriter->stop();testTimer->stopTimer();if(!stateFinalized)setApplicationReturnValue(1);quit();return;}write("RUNNING");
                 };testTimer->startTimer(100);write("RUNNING");
             }catch(const std::exception& e){syzygy::writeJson(out,syzygy::object({{"status","FAIL"},{"message",String(e.what())}}));setApplicationReturnValue(1);quit();}return;
     }
