@@ -1581,9 +1581,10 @@ public:
                     checks->interruptedRecording=booth->lastRecordingReport;
                     const auto& report=checks->interruptedRecording;
                     if(report["status"].toString()!="FAIL"||!static_cast<bool>(report["sourceInterrupted"])
+                       ||!static_cast<bool>(report["takeIncomplete"])||static_cast<bool>(report["lossCountKnown"])
                        ||static_cast<int64>(report["writtenFrames"])<4800||!booth->decks[0].track
                        ||booth->decks[0].playing||!booth->routing.isEnabled()){
-                        finish(false,"Output interruption did not finalize an incomplete take and leave the deck ready to retry");return;
+                        finish(false,"Output interruption did not finalize an incomplete take with unknown loss and leave the deck ready to retry");return;
                     }
                     booth->decks[0].play.onClick();
                     checks->step=21;
@@ -1600,7 +1601,10 @@ public:
                     const auto report=booth->lastRecordingReport;
                     checks->recoveredRecording=reader&&reader->numChannels==2&&reader->sampleRate==48000
                         &&reader->lengthInSamples>=4800&&reader->lengthInSamples==static_cast<int64>(report["writtenFrames"])
-                        &&report["status"].toString()=="PASS"&&static_cast<int64>(report["droppedFrames"])==0;
+                        &&report["status"].toString()=="PASS"&&!static_cast<bool>(report["sourceInterrupted"])
+                        &&!static_cast<bool>(report["takeIncomplete"])&&static_cast<bool>(report["lossCountKnown"])
+                        &&static_cast<int64>(report["acceptedFrames"])==static_cast<int64>(report["writtenFrames"])
+                        &&static_cast<int64>(report["droppedFrames"])==0&&static_cast<int64>(report["rejectedFrames"])==0;
                     if(checks->recoveredRecording){
                         AudioBuffer<float> audio(2,static_cast<int>(reader->lengthInSamples));
                         checks->recoveredRecording=reader->read(&audio,0,audio.getNumSamples(),0,true,true);
