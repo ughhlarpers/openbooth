@@ -38,8 +38,15 @@
 
 using namespace juce;
 namespace {
-File resources() { return File::getSpecialLocation(File::currentExecutableFile).getParentDirectory(); }
-File nodeFile(){return resources().getChildFile(
+File executableDirectory() { return File::getSpecialLocation(File::currentExecutableFile).getParentDirectory(); }
+File resources() {
+   #if JUCE_MAC
+    return executableDirectory().getSiblingFile("Resources");
+   #else
+    return executableDirectory();
+   #endif
+}
+File nodeFile(){return executableDirectory().getChildFile(
    #if JUCE_WINDOWS
     "node.exe"
    #else
@@ -187,13 +194,7 @@ bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,con
         const auto temporary = tempRoot.getNonexistentChildFile("analysis", ".json");
         result->analysisWorkerInvoked=true;
         ChildProcess process;
-        const auto node = resources().getChildFile(
-           #if JUCE_WINDOWS
-            "node.exe"
-           #else
-            "node"
-           #endif
-        );
+        const auto node = nodeFile();
         if (!process.start(StringArray{node.getFullPathName(), resources().getChildFile("analyze.cjs").getFullPathName(),
                 result->pcm.getFullPathName(), String(result->sampleRate), String(result->frames),
                 String(result->channels), result->identity, temporary.getFullPathName(),result->prepared?"wave-only":"full"}, 0))
@@ -1153,6 +1154,7 @@ public:
         else if(key=="fx.freqHi")applySwitch(fx.frequency[0]);
         else if(key=="fx.freqMid")applySwitch(fx.frequency[1]);
         else if(key=="fx.freqLow")applySwitch(fx.frequency[2]);
+        else if(key=="fx.onoff")applySwitch(fx.on);
         else if(down&&key.startsWith("fx.effect.")){
             fx.effect.setSelectedId(1+key.fromLastOccurrenceOf(".",false,false).getIntValue(),sendNotificationSync);
         }else if(down&&key.startsWith("fx.route.")){
@@ -1162,7 +1164,7 @@ public:
                 fx.assign[static_cast<size_t>(channel)].onClick();
             }
         }
-        else if(down){if(key=="fx.onoff")toggle(fx.on);else if(key=="fx.beatl")fx.earlier.onClick();else if(key=="fx.beatr")fx.later.onClick();else if(key=="fx.tap")fx.tap.onClick();else if(key=="fx.autotap")toggle(fx.automatic);else if(key.startsWith("fx.ch")){const int i=key.substring(5).getIntValue();if(i>=0&&i<4)toggle(fx.assign[static_cast<size_t>(i)]);}else if(key=="fx.mst")toggle(fx.assign[4]);}
+        else if(down){if(key=="fx.beatl")fx.earlier.onClick();else if(key=="fx.beatr")fx.later.onClick();else if(key=="fx.tap")fx.tap.onClick();else if(key=="fx.autotap")toggle(fx.automatic);else if(key.startsWith("fx.ch")){const int i=key.substring(5).getIntValue();if(i>=0&&i<4)toggle(fx.assign[static_cast<size_t>(i)]);}else if(key=="fx.mst")toggle(fx.assign[4]);}
     }
     void scanOutputs(){if(scanningOutputs)return;scanningOutputs=true;refreshDevice.setEnabled(false);refreshDevice.setButtonText("Refreshing...");jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this)]{
       #if defined(SYZYGY_SOURCE_ONLY)
@@ -2407,7 +2409,9 @@ private:
                     if(!service.startsWith("http://127.0.0.1:")||!port.containsOnly("0123456789")||
                        port.getIntValue()<=0||port.getIntValue()>65535)
                         throw std::runtime_error("Source room acceptance requires a loopback test service");
-                    config.getDynamicObject()->setProperty("direct",false);
+                    // Only the explicit loopback acceptance variant opts
+                    // into direct, host-candidate connections.
+                    config.getDynamicObject()->setProperty("direct",config["sourceDirect"]==var(true));
                     config.getDynamicObject()->setProperty("iceServers",Array<var>{});
                     booth->master.setValue(0,dontSendNotification);
                    #else

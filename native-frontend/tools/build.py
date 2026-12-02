@@ -1,5 +1,6 @@
 """Build the native migration candidate; never replace the Electron baseline."""
 import argparse, hashlib, json, pathlib, shutil, subprocess, sys
+from network_runtime import stage_network
 
 NATIVE=pathlib.Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser()
@@ -12,29 +13,63 @@ p.add_argument('--node',required=True,type=pathlib.Path)
 p.add_argument('--redist',type=pathlib.Path,help='Optional Microsoft VC143 x64 CRT directory for app-local runtime DLLs')
 p.add_argument('--build',required=True,type=pathlib.Path)
 p.add_argument('--policy-tests',action='store_true',help='Also build the separate non-shipping policy test executable')
-p.add_argument('--source-policy',type=pathlib.Path,default=NATIVE.parent/'provenance/product-identity-policy.json',help='Non-shipping source identity policy; checked before compilation')
+p.add_argument('--source-policy',type=pathlib.Path,help='Identity policy for release archives and legacy-engine builds. Used by default when available.')
 a=p.parse_args(); build=a.build.resolve()
-output=build/'SyzygyNative_artefacts'/'Release'
-if a.source_only and (output/'syzygy-engine-x64.exe').exists():
+mac=sys.platform=='darwin'
+if not mac and sys.platform!='win32':
+ raise SystemExit('The native desktop builder supports Windows and macOS')
+if mac and (not a.source_only or a.redist):
+ p.error('macOS requires --source-only and supports no Windows redistributables')
+product_dir=build/'SyzygyNative_artefacts'/'Release'
+package=product_dir/'Syzygy Native Preview.app' if mac else product_dir
+runtime_dir=package/'Contents'/'MacOS' if mac else package
+output=package/'Contents'/'Resources' if mac else package
+if not mac and a.source_only and (output/'syzygy-engine-x64.exe').exists():
  raise SystemExit('Choose a clean build path without a legacy engine for --source-only')
 
-identity_report=build/'source-identity.json'
-subprocess.run([sys.executable,str(NATIVE/'tools/check-source-identity.py'),
- '--root',str(NATIVE),'--policy',str(a.source_policy),'--out',str(identity_report)],check=True)
-source_identity=json.loads(identity_report.read_text(encoding='utf-8'))
+default_policy=NATIVE.parent/'provenance/product-identity-policy.json'
+policy=a.source_policy
+if policy is None and (default_policy.exists() or a.engine):
+ policy=default_policy
+if policy is not None and not policy.is_file():
+ p.error('The source identity policy is missing. Supply a valid --source-policy path.')
+
 def source_files():
  return {f.relative_to(NATIVE).as_posix():hashlib.sha256(f.read_bytes()).hexdigest() for f in NATIVE.rglob('*') if f.is_file() and '__pycache__' not in f.parts}
-subprocess.run([sys.executable,str(NATIVE/'tools/check-rtc-dependency.py')],check=True)
 sources=source_files()
+identity_report=build/'source-identity.json'
+if policy is not None:
+ subprocess.run([sys.executable,str(NATIVE/'tools/check-source-identity.py'),
+  '--root',str(NATIVE),'--policy',str(policy),'--out',str(identity_report)],check=True)
+ source_identity=json.loads(identity_report.read_text(encoding='utf-8'))
+else:
+ source_identity={'status':'NOT_RUN','reason':'No source identity policy supplied for this development build'}
+ identity_report.parent.mkdir(parents=True,exist_ok=True)
+ identity_report.write_text(json.dumps(source_identity,indent=2),encoding='utf-8')
+
+if not mac:
+ subprocess.run([sys.executable,str(NATIVE/'tools/check-rtc-dependency.py')],check=True)
+else:
+ subprocess.run([str(a.node.resolve()),'--input-type=module','-e',
+  "import {DatabaseSync} from 'node:sqlite'; if (+process.versions.node.split('.')[0] !== 24) process.exit(1); new DatabaseSync(':memory:').close();"],check=True)
 engine_hash=hashlib.sha256(a.engine.read_bytes()).hexdigest() if a.engine else None
 if a.engine and engine_hash!='b51973375012e3370bdcbfa638c4898dae86e36ec43b34300fbaad1d1e2f368f':
  raise SystemExit('Refusing to bundle a changed native engine')
+generator=['-G','Xcode','-DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO'] if mac else ['-G','Visual Studio 17 2022','-A','x64']
 subprocess.run([a.cmake,'-S',str(NATIVE),'-B',str(build),
- '-G','Visual Studio 17 2022','-A','x64',f'-DJUCE_SOURCE_DIR={a.juce.resolve()}',f'-DSYZYGY_SOURCE_ONLY={"ON" if a.source_only else "OFF"}'],check=True)
+ *generator,f'-DJUCE_SOURCE_DIR={a.juce.resolve()}',f'-DSYZYGY_SOURCE_ONLY={"ON" if a.source_only else "OFF"}'],check=True)
 subprocess.run([a.cmake,'--build',str(build),'--config','Release','--parallel','4','--target','SyzygyNative',*(['SyzygyPolicyTests'] if a.policy_tests else [])],check=True)
+if mac:
+ executable=runtime_dir/'Syzygy Native Preview'
+ def architectures(path):
+  return set(subprocess.check_output(['/usr/bin/lipo','-archs',str(path)],text=True).split())
+ if not architectures(executable)<=architectures(a.node):
+  raise SystemExit('Use a Node runtime that matches the app architecture')
+ output.mkdir(exist_ok=True)
 if a.engine:
  shutil.copy2(a.engine,output/'syzygy-engine-x64.exe')
-shutil.copy2(a.node,output/'node.exe')
+node=runtime_dir/('node' if mac else 'node.exe')
+shutil.copy2(a.node,node)
 if a.redist:
  for name in ('vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll'):
   shutil.copy2(a.redist/name,output/name)
@@ -44,17 +79,14 @@ shutil.copy2(NATIVE/'tools/collection-library.mjs',output/'collection-library.mj
 shutil.copy2(NATIVE/'tools/live-stub.cjs',output/'live-stub.cjs')
 for name in ('analysis-worker.cjs','rekordbox-pdb.mjs','rekordbox-analysis.mjs','collection-reader.mjs','collection-db.mjs','collection-sqlite.mjs','collection-cipher.mjs','collection-colors.mjs','onelibrary.mjs'):
  shutil.copy2(NATIVE/'Library'/name,output/name)
-network=output/'Network';network.mkdir(exist_ok=True)
-for name in ('room-client.mjs','track-transfers.mjs','native-peer.mjs','reliable-lane.mjs'):
- shutil.copy2(NATIVE/'Network'/name,network/name)
-shutil.copytree(NATIVE/'Network/vendor',network/'vendor',dirs_exist_ok=True)
+stage_network(NATIVE/'Network',output/'Network',native_peer=not mac)
 if source_files()!=sources:raise SystemExit('Native source changed during the build; rebuild before packaging')
-if hashlib.sha256(a.source_policy.read_bytes()).hexdigest()!=source_identity['policySHA256']:raise SystemExit('Source identity policy changed during the build; rebuild before packaging')
+if policy is not None and hashlib.sha256(policy.read_bytes()).hexdigest()!=source_identity['policySHA256']:raise SystemExit('Source identity policy changed during the build; rebuild before packaging')
 worker=(NATIVE/'Library/analysis-worker.cjs').read_text(encoding='utf-8')
 (output/'build-evidence.json').write_text(json.dumps({'nativeJUCE':True,'chromium':False,
  'juceCommit':subprocess.check_output(['git','-C',str(a.juce),'rev-parse','HEAD'],text=True).strip(),
  'engineMode':'source-only' if a.source_only else 'pinned-live','engineSHA256':engine_hash,'analysisWorkerSHA256':hashlib.sha256(worker.encode()).hexdigest(),
  'sourceFiles':sources,'sourceIdentity':source_identity,
  'stage':'native desktop with the source-built audio engine and JUCE device output; physical audio acceptance pending' if a.source_only else 'native audio diagnostics checkpoint 0.10.1: fixed-size engine starvation/lost-time/stretch counters and explicit stereo quality evidence; native syncui-18/service 21, runtime DSP/clock/servo unchanged. Known held-scratch DC and stereo nudge quality remain open',
- 'files':{f.relative_to(output).as_posix():hashlib.sha256(f.read_bytes()).hexdigest() for f in output.rglob('*') if f.is_file() and f.name!='build-evidence.json'}},indent=2),encoding='utf-8')
-print(output)
+ 'files':{f.relative_to(package).as_posix():hashlib.sha256(f.read_bytes()).hexdigest() for f in package.rglob('*') if f.is_file() and f.name!='build-evidence.json'}},indent=2),encoding='utf-8')
+print(package)

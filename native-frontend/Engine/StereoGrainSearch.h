@@ -24,11 +24,19 @@ public:
     struct Profile {std::uint64_t calls=0,candidates=0;double milliseconds=0;};
     static Profile& profile()noexcept{static thread_local Profile value;return value;}
 #endif
+    struct Workspace {
+#if defined(_M_X64) || defined(__SSE2__)
+        // At most two 12.5 ms search sides and one 15 ms window
+        // at the maximum 192 kHz track rate, plus rounding room.
+        std::array<std::array<double,2>,2*2400+2880+4> samples;
+#endif
+    };
     struct Query {
         std::span<const float> left, right;
         double trackRate = 48000, outputRate = 48000;
         double previousStartSeconds = 0, desiredStartSeconds = 0;
         int overlapFrames = 360;
+        Workspace* workspace = nullptr; // Owned by the single render consumer.
     };
     enum class Status { invalidInput, boundaryFallback, quietFallback, noMatch, matched };
     struct Result {
@@ -101,6 +109,22 @@ public:
             result.status = Status::quietFallback;
             return result;
         }
+#if defined(_M_X64) || defined(__SSE2__)
+        // All candidates revisit this same span. Convert and verify it once.
+        // A non-finite sample leaves the scalar per-candidate checks in use.
+        auto* packed=q.workspace?&q.workspace->samples:nullptr;
+        const auto packStart=static_cast<std::size_t>(desired-reach);
+        const auto packEnd=static_cast<std::size_t>(desired+reach+(window-1)*stride);
+        bool usePacked=packed&&dcInvariant&&packedStereo&&active[0]&&active[1]&&
+                       packEnd-packStart<packed->size();
+        if(usePacked)for(auto i=packStart;i<=packEnd;++i){
+            const double l=channels[0][i],r=channels[1][i];
+            if(!std::isfinite(l)||!std::isfinite(r)){usePacked=false;break;}
+            (*packed)[i-packStart]={l,r};
+        }
+#else
+        (void)packedStereo;
+#endif
         const double lag = reference - desired;
         const double lower = std::abs(lag) > .7 * reach && lag < 0 ? -.35 * reach : -reach;
         const double upper = std::abs(lag) > .7 * reach && lag > 0 ? .35 * reach : reach;
@@ -111,30 +135,48 @@ public:
             double score = 0;
             if(dcInvariant){
                 std::array<double,2> dot{},energy{},sum{},baseline{};
-                for(int channel=0;channel<2;++channel)if(active[channel])baseline[channel]=channels[channel][static_cast<std::size_t>(desired+shift)];
 #if defined(_M_X64) || defined(__SSE2__)
                 if(packedStereo&&active[0]&&active[1]){
-                    // Two independent channels, not a horizontal reduction:
-                    // each lane retains the exact scalar sample/operation order.
-                    const auto origin=_mm_set_pd(baseline[1],baseline[0]);
+                    // Both lanes retain the scalar sample and accumulation order.
+                    const double start=desired+shift;
+                    const auto first=static_cast<std::size_t>(start);
+                    const auto origin=usePacked?_mm_loadu_pd((*packed)[first-packStart].data()):
+                        _mm_set_pd(channels[1][first],channels[0][first]);
                     auto sums=_mm_setzero_pd(),energies=_mm_setzero_pd(),dots=_mm_setzero_pd();
-                    const auto finiteLimit=_mm_set1_pd(std::numeric_limits<double>::max());
-                    const auto sign=_mm_set1_pd(-0.0);
-                    for(int i=0;i<window;++i){
-                        const auto b=static_cast<std::size_t>(desired+shift+i*stride);
-                        const auto sample=_mm_set_pd(channels[1][b],channels[0][b]);
-                        if(_mm_movemask_pd(_mm_cmple_pd(_mm_andnot_pd(sign,sample),finiteLimit))!=3)return;
+                    const auto accumulate=[&](int i,__m128d sample){
                         const auto value=_mm_sub_pd(sample,origin);
                         const auto previous=_mm_set_pd(referenceSamples[1][static_cast<std::size_t>(i)],referenceSamples[0][static_cast<std::size_t>(i)]);
                         sums=_mm_add_pd(sums,value);energies=_mm_add_pd(energies,_mm_mul_pd(value,value));dots=_mm_add_pd(dots,_mm_mul_pd(previous,value));
+                    };
+                    // With unit stride and room below the next integer, the
+                    // rounded floating-point index cannot cross that boundary.
+                    const double fraction=start-static_cast<double>(first);
+                    const auto roundingBound=std::numeric_limits<double>::epsilon()*(start+window);
+                    if(usePacked){
+                        const auto* region=packed->data();
+                        if(stride==1 && fraction<1-roundingBound){
+                            const auto* firstPacked=region+(first-packStart);
+                            for(int i=0;i<window;++i)accumulate(i,_mm_loadu_pd(firstPacked[i].data()));
+                        }else for(int i=0;i<window;++i){
+                            const auto b=static_cast<std::size_t>(start+i*stride);
+                            accumulate(i,_mm_loadu_pd(region[b-packStart].data()));
+                        }
+                    }else {
+                        const auto finiteLimit=_mm_set1_pd(std::numeric_limits<double>::max());
+                        const auto sign=_mm_set1_pd(-0.0);
+                        for(int i=0;i<window;++i){
+                            const auto b=static_cast<std::size_t>(start+i*stride);
+                            const auto sample=_mm_set_pd(channels[1][b],channels[0][b]);
+                            if(_mm_movemask_pd(_mm_cmple_pd(_mm_andnot_pd(sign,sample),finiteLimit))!=3)return;
+                            accumulate(i,sample);
+                        }
                     }
                     _mm_storeu_pd(sum.data(),sums);_mm_storeu_pd(energy.data(),energies);_mm_storeu_pd(dot.data(),dots);
                 }else
-#else
-                (void)packedStereo;
 #endif
                 // Scalar/one-active-channel fallback has the same arithmetic.
                 for(int channel=0;channel<2;++channel)if(active[channel]){
+                    baseline[channel]=channels[channel][static_cast<std::size_t>(desired+shift)];
                     for (int i = 0; i < window; ++i) {
                         const auto b = static_cast<std::size_t>(desired + shift + i * stride);
                         const double sample=channels[channel][b];if(!std::isfinite(sample))return;

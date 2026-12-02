@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import {existsSync} from 'node:fs';
 import {startPrivateService} from '../../services/private/server.mjs';
 import WebSocket from './vendor/ws/wrapper.mjs';
 import {RoomClient,serviceOrigin} from './room-client.mjs';
@@ -23,10 +24,18 @@ test('outgoing backpressure rejects excess packets without growing a queue',()=>
   assert.throws(()=>client.sendSocket(socket,{t:'probe'}),/queue is full/);assert.equal(client.sentBytes,0);
 });
 test('real isolated service: membership, authenticated payload/bulk, reconnect and succession',async()=>{
-  const service=await startPrivateService({graceMs:1000});const events=[[],[],[]];const clients=events.map(list=>new RoomClient(e=>list.push(e),{direct:false}));const [a,b,c]=clients;
+  // A staged relay-only build leaves direct enabled so this test covers the
+  // missing native add-on fallback. A source checkout may contain the add-on.
+  const fallback=!existsSync(new URL('./vendor/rtc',import.meta.url));
+  const service=await startPrivateService({graceMs:1000});const events=[[],[],[]];const clients=events.map(list=>new RoomClient(e=>list.push(e),{direct:fallback}));const [a,b,c]=clients;
   try{
     await a.start({service:service.url,mode:'host',name:'Alice',peer:'aaaa'});await wait(()=>a.phase==='joined');const code=a.room;
     await b.start({service:service.url,mode:'join',code,name:'Bob',peer:'bbbb'});await wait(()=>b.phase==='joined'&&a.peers.has('bbbb'));
+    if(fallback){
+      await wait(()=>b.rtcPromise);
+      await assert.rejects(b.rtcPromise,{code:'ERR_MODULE_NOT_FOUND'});
+      assert.equal(b.directPath(),'relay');
+    }
     assert.equal(b.peers.get('aaaa').name,'Alice');assert.equal(a.peers.get('bbbb').name,'Bob');assert.equal(b.host,'aaaa');
     const forwarded={t:'hand',peer:'original-author',seq:42,at:12345,value:.7};b.relay('aaaa',forwarded);await wait(()=>events[0].some(e=>e.t==='relay'));
     assert.deepEqual(events[0].find(e=>e.t==='relay'),{t:'relay',from:'bbbb',data:forwarded});
