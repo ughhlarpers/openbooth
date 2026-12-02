@@ -1418,7 +1418,7 @@ public:
             booth->phonesMix.setValue(0,dontSendNotification);
             booth->audioStarter=[booth]{return booth->startSourceSoftware();};
             booth->decks[0].play.onClick();
-            struct Checks {int step=0;bool recorded=false,privateCue=false,seek=false;int64 frames=0;};
+            struct Checks {int step=0;bool recorded=false,privateCue=false,seek=false,loop=false,tempo=false;int64 frames=0;};
             auto checks=std::make_shared<Checks>();
             const auto began=Time::getMillisecondCounterHiRes();
             auto finish=[this,booth,out,checks](bool ok,const String& message){
@@ -1428,7 +1428,7 @@ public:
                 syzygy::writeJson(out,syzygy::object({{"status",ok?"PASS":"FAIL"},{"message",message},
                     {"step",checks->step},{"audioDeviceOpened",false},{"legacyEngineLaunched",false},
                     {"privateCueSeparated",checks->privateCue},{"seekApplied",checks->seek},
-                    {"recordedProgrammeOnly",checks->recorded},{"wavFrames",checks->frames},{"recording",recording}}));
+                    {"recordedProgrammeOnly",checks->recorded},{"liveLoopEdit",checks->loop},{"liveMasterTempo",checks->tempo},{"wavFrames",checks->frames},{"recording",recording}}));
                 if(!ok)setApplicationReturnValue(1);quit();
             };
             testTimer=std::make_unique<CallbackTimer>();
@@ -1465,12 +1465,33 @@ public:
                         checks->recorded=clean&&booth->lastRecordingReport["status"].toString()=="PASS";
                     }
                     if(!checks->recorded){finish(false,"Recorded samples differed from programme");return;}
-                    booth->decks[0].play.onClick();
+                    auto& deck=booth->decks[0];
+                    deck.wave.loopStart=.50;
+                    deck.wave.loopEnd=.575;
+                    deck.wave.loopActive=true;
+                    deck.sendLoop();
                     checks->step=4;
-                }else if(checks->step==4&&!state.decks[0].playing&&state.programmePeak==0&&phones>.3){
-                    booth->decks[1].unload.onClick();
+                }else if(checks->step==4&&state.decks[0].playing&&state.decks[0].pos>=.50&&state.decks[0].pos<.575){
+                    booth->decks[0].reloop();
                     checks->step=5;
-                }else if(checks->step==5&&!booth->decks[1].track&&phones==0){
+                }else if(checks->step==5&&state.decks[0].playing&&state.decks[0].pos>=.625&&state.decks[0].pos<.75){
+                    checks->loop=true;
+                    booth->rate[0].setValue(1.06,sendNotificationSync);
+                    booth->mt[0].setToggleState(true,dontSendNotification);
+                    booth->mt[0].onClick();
+                    checks->step=6;
+                }else if(checks->step==6&&state.decks[0].playing&&booth->engine.sourceClassicActive(0)){
+                    booth->mt[0].setToggleState(false,dontSendNotification);
+                    booth->mt[0].onClick();
+                    checks->step=7;
+                }else if(checks->step==7&&state.decks[0].playing&&!booth->engine.sourceClassicActive(0)){
+                    checks->tempo=true;
+                    booth->decks[0].play.onClick();
+                    checks->step=8;
+                }else if(checks->step==8&&!state.decks[0].playing&&state.programmePeak==0&&phones>.3){
+                    booth->decks[1].unload.onClick();
+                    checks->step=9;
+                }else if(checks->step==9&&!booth->decks[1].track&&phones==0){
                     finish(true,"Desktop source playback and stereo WAV verified");
                 }
             };

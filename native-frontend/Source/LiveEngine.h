@@ -131,6 +131,11 @@ public:
         return type->getDeviceNames(false);
     }
 
+    bool sourceClassicActive(std::size_t deck) {
+        std::scoped_lock lock(stateMutex);
+        return sourceClassic[deck];
+    }
+
     double sourcePhonesPeak() {
         std::scoped_lock lock(stateMutex);
         return phonesPeak;
@@ -146,6 +151,7 @@ private:
             state.channels = channels;
             state.rate = rate;
             phonesPeak = 0;
+            sourceClassic = {};
             frameAnchor = {};
             servoQueue.clear();
             anchorQueue.clear();
@@ -256,19 +262,15 @@ private:
     }
    #if defined(SYZYGY_SOURCE_ONLY)
     static constexpr std::size_t sourcePcmBudget = 512ull * 1024 * 1024;
-    struct SourceTrack {
-        std::uint64_t epoch = 0;
-        bool masterTempo = false;
-        experimental::LoopSampleWindow loop;
-    };
     std::unique_ptr<juce::AudioIODeviceType> sourceType;
     std::unique_ptr<juce::AudioIODevice> sourceDevice;
     std::unique_ptr<SourceDeviceCallback> sourceCallback;
     std::unique_ptr<experimental::SourcePlayback> source;
-    std::array<SourceTrack,4> sourceTracks;
+    std::array<std::uint64_t,4> sourceTracks;
     std::array<experimental::SourcePlayback::Strip,4> sourceStrips;
     experimental::SourcePlayback::Monitor sourceMonitor;
     double phonesPeak = 0; // stateMutex
+    std::array<bool,4> sourceClassic{}; // stateMutex
 
     void loadSource(const std::shared_ptr<Upload>& upload) {
         const auto deck = static_cast<std::size_t>(upload->deck);
@@ -294,7 +296,7 @@ private:
         const auto id = static_cast<int>(pcm->identity);
         const auto epoch = source->load(deck,std::move(pcm));
         if(!epoch){upload->finish(false);return;}
-        sourceTracks[deck] = {epoch};
+        sourceTracks[deck] = epoch;
         expectedTracks[deck] = id;
         upload->finish(true);
     }
@@ -304,21 +306,22 @@ private:
         const int deck = m.hasProperty("deck") ? static_cast<int>(m["deck"]) : -1;
         if(deck>=0 && deck<4){
             const auto i = static_cast<std::size_t>(deck);
-            auto& track = sourceTracks[i];
+            auto& epoch = sourceTracks[i];
             if(kind=="unload"){
                 if(!source->unload(i))throw std::runtime_error("Source unload queue is full");
-                track = {};
-            }else if(kind=="mt")track.masterTempo = static_cast<bool>(m["on"]);
-            else if(kind=="loop")
-                track.loop = {static_cast<bool>(m["active"]),m["startSec"],m["endSec"],1};
-            else if(kind=="transport" && track.epoch){
+                epoch = 0;
+            }else if(kind=="mt" && epoch){
+                if(!source->setMasterTempo(i,epoch,static_cast<bool>(m["on"])))
+                    throw std::runtime_error("Source Master Tempo command was rejected");
+            }else if(kind=="loop" && epoch){
+                if(!source->setLoop(i,epoch,static_cast<bool>(m["active"]),m["startSec"],m["endSec"]))
+                    throw std::runtime_error("Source loop command was rejected");
+            }else if(kind=="transport" && epoch){
                 experimental::SourcePlayback::Transport plan;
                 plan.position = m["pos"];
                 plan.rate = m["rate"];
                 plan.playing = m["playing"];
-                plan.masterTempo = track.masterTempo;
-                plan.loop = track.loop;
-                if(!source->transport(i,track.epoch,plan))
+                if(!source->transport(i,epoch,plan))
                     throw std::runtime_error("Source transport was rejected");
             }
             return;
@@ -371,6 +374,7 @@ private:
                 for(std::size_t i=0;i<report.positions.size();++i){
                     const auto& p=report.positions[i];
                     state.decks[i]={p.seconds,p.playing,report.stamp,static_cast<int>(p.identity)};
+                    sourceClassic[i]=p.classic;
                 }
             }
             deadline=std::max(deadline+std::chrono::milliseconds(software?10:4),std::chrono::steady_clock::now());

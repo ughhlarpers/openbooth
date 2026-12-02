@@ -99,6 +99,83 @@ void outputRouting() {
     }
 }
 
+void liveLoopControl() {
+    SourcePlayback engine(sampleRate,trackFrames*4*sizeof(float));
+    auto pcm=track(1,0,0);
+    for(std::size_t i=0;i<trackFrames;++i){
+        pcm->left[i]=static_cast<float>(i)/16384.f;
+        pcm->right[i]=-pcm->left[i];
+    }
+    const auto epoch=engine.load(0,std::move(pcm));
+    SourcePlayback::Strip open;
+    open.fader=1;
+    require(engine.channel(0,open)&&engine.transport(0,epoch,{640/sampleRate,1,true}),"start loop fixture");
+    Sink sink(engine);
+    sink.request(129);
+    require(!engine.setLoop(0,epoch,true,0,(trackFrames+1)/sampleRate),"out-of-track loop rejected");
+    require(engine.setLoop(0,epoch,true,256/sampleRate,512/sampleRate),"engage live loop");
+    sink.request(255);
+    const auto ramp=[&](std::size_t first,std::size_t count,std::size_t frame,std::size_t cycle){
+        for(std::size_t i=0;i<count;++i){
+            const auto sample=static_cast<float>(frame+i%cycle)/16384.f;
+            require(sink.lanes[0][first+i]==sample&&sink.lanes[1][first+i]==-sample,"loop sample address");
+        }
+    };
+    ramp(0,127,769,127); // Previously rendered carry.
+    ramp(127,128,384,128);
+    require(engine.setLoop(0,epoch,true,256/sampleRate,320/sampleRate),"resize live loop");
+    sink.request(128);
+    ramp(0,128,256,64);
+    require(engine.setLoop(0,epoch,false,0,0),"exit live loop");
+    sink.request(128);
+    ramp(0,128,256,128);
+    require(engine.generatedPositions()[0].seconds==384/sampleRate,"exit keeps wrapped phase");
+    require(engine.unload(0)&&!engine.setLoop(0,epoch,false,0,0)&&!engine.setMasterTempo(0,epoch,true),
+            "unload rejects old loop and tempo");
+    sink.request(128);
+    sink.expect(0,128,{});
+}
+
+void liveMasterTempo() {
+    constexpr double normal=440., spedUp=528., pi=3.14159265358979323846;
+    SourcePlayback engine(sampleRate,4*sampleRate*sizeof(float));
+    auto pcm=std::make_unique<PreparedDeckPcm>();
+    pcm->identity=1;pcm->sampleRate=sampleRate;
+    pcm->left.resize(static_cast<std::size_t>(2*sampleRate));
+    for(std::size_t i=0;i<pcm->left.size();++i)pcm->left[i]=.2f*static_cast<float>(std::sin(2*pi*normal*i/sampleRate));
+    const auto epoch=engine.load(0,std::move(pcm));
+    SourcePlayback::Strip open;
+    open.fader=1;
+    require(engine.channel(0,open)&&engine.transport(0,epoch,{.1,1.2,true}),"start tempo fixture");
+    Sink sink(engine);
+    const auto spectrum=[&](double a,double b){
+        double xa=0,ya=0,xb=0,yb=0;
+        for(int q=0;q<64;++q){
+            sink.request(128);
+            require(sink.result==ProgrammeCallbackAdapter::Result::ok,"tempo render");
+            if(q<8)continue; // Skip switch splice and initial stretch settling.
+            for(int i=0;i<128;++i){
+                const auto sample=sink.lanes[0][i];
+                const auto t=(q*128+i)/sampleRate;
+                xa+=sample*std::cos(2*pi*a*t);ya+=sample*std::sin(2*pi*a*t);
+                xb+=sample*std::cos(2*pi*b*t);yb+=sample*std::sin(2*pi*b*t);
+            }
+        }
+        return std::pair{xa*xa+ya*ya,xb*xb+yb*yb};
+    };
+    const auto direct=spectrum(spedUp,normal);
+    require(direct.first>direct.second*10,"normal speed shifts pitch");
+    const auto before=engine.generatedPositions()[0].seconds;
+    require(engine.setMasterTempo(0,epoch,true),"enable Master Tempo while playing");
+    const auto stretch=spectrum(normal,spedUp);
+    const auto position=engine.generatedPositions()[0];
+    require(position.playing&&position.classic&&std::abs(position.seconds-before-.3)<1e-10,"tempo preserves live transport");
+    require(stretch.first>stretch.second*10,"live Master Tempo preserves pitch");
+    require(engine.setMasterTempo(0,epoch,false),"disable Master Tempo while playing");
+    const auto restored=spectrum(spedUp,normal);
+    require(!engine.generatedPositions()[0].classic&&restored.first>restored.second*10,"live toggle restores direct pitch");
+}
+
 void exercise() {
     constexpr std::size_t trackBytes = trackFrames * 2 * sizeof(float);
     SourcePlayback engine(sampleRate, trackBytes * 6);
@@ -187,7 +264,9 @@ int main() {
     try {
         exercise();
         outputRouting();
-        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz");
+        liveLoopControl();
+        liveMasterTempo();
+        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo");
         return 0;
     } catch(const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

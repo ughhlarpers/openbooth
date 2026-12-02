@@ -11,9 +11,8 @@ public:
     using Monitor = ProgrammeRenderStage::PrivateMonitor;
     using Buses = ProgrammeRenderStage::Buses;
     struct Transport {
-        double position = 0, rate = 1, keyRatio = 1;
-        bool playing = false, masterTempo = false;
-        LoopSampleWindow loop;
+        double position = 0, rate = 1;
+        bool playing = false;
     };
 
     SourcePlayback(double rate, std::size_t pcmBudget)
@@ -44,20 +43,34 @@ public:
     std::size_t residentBytes() const noexcept { return host.residentBytes(); }
 
     bool transport(std::size_t deck, std::uint64_t epoch, Transport value) noexcept {
-        if(!epoch || host.wantedEpoch(deck) != epoch ||
+        if(!current(deck,epoch) ||
            !std::isfinite(value.position) || value.position < 0 || value.position > sourceDuration[deck] ||
-           !std::isfinite(value.rate) || value.rate == 0 || std::abs(value.rate) > 2 ||
-           !std::isfinite(value.keyRatio) || value.keyRatio < .25 || value.keyRatio > 4 ||
-           (!value.masterTempo && value.keyRatio != 1)) return false;
-        if(value.loop.enabled &&
-           (!std::isfinite(value.loop.start) || !std::isfinite(value.loop.end) ||
-            value.loop.start < 0 || value.loop.end <= value.loop.start || value.loop.end > sourceDuration[deck])) return false;
-        value.loop.nominalRate = value.rate;
+           !std::isfinite(value.rate) || value.rate == 0 || std::abs(value.rate) > 2) return false;
         Control command;
         command.kind = Kind::transport;
         command.deck = deck;
         command.epoch = epoch;
         command.motion = value;
+        return submit(command);
+    }
+    bool setLoop(std::size_t deck, std::uint64_t epoch, bool enabled, double start, double end) noexcept {
+        if(!current(deck,epoch)) return false;
+        if(enabled && (!std::isfinite(start) || !std::isfinite(end) || start < 0 || end <= start ||
+                       end > sourceDuration[deck])) return false;
+        Control command;
+        command.kind = Kind::loop;
+        command.deck = deck;
+        command.epoch = epoch;
+        if(enabled)command.loop = {true,start,end,1};
+        return submit(command);
+    }
+    bool setMasterTempo(std::size_t deck, std::uint64_t epoch, bool enabled) noexcept {
+        if(!current(deck,epoch)) return false;
+        Control command;
+        command.kind = Kind::masterTempo;
+        command.deck = deck;
+        command.epoch = epoch;
+        command.masterTempo = enabled;
         return submit(command);
     }
     bool channel(std::size_t deck, Strip value) noexcept {
@@ -88,7 +101,7 @@ public:
     struct Position {
         double seconds = 0;
         std::uint64_t identity = 0;
-        bool playing = false;
+        bool playing = false, classic = false;
     };
     // Read by the consumer after process() returns. The value corresponds to
     // the end of the generated quantum, which can be ahead of delivery.
@@ -106,19 +119,22 @@ public:
     }
 
 private:
-    enum class Kind { transport, channel, monitor };
+    enum class Kind { transport, loop, masterTempo, channel, monitor };
     struct Control {
         Kind kind{};
         std::size_t deck = 0;
         std::uint64_t epoch = 0;
         Transport motion;
+        LoopSampleWindow loop;
+        bool masterTempo = false;
         Strip strip;
         Monitor local;
     };
     struct Motion {
         Transport transport;
+        LoopSampleWindow loop;
         std::uint64_t epoch = 0, frame = 0;
-        bool stretching = false;
+        bool masterTempo = false, stretching = false;
     };
     static constexpr std::size_t quantum = ProgrammeRenderStage::quantum;
     static constexpr std::size_t capacity = 128;
@@ -136,21 +152,51 @@ private:
     std::atomic<bool> stopping{false};
 
     static bool normalized(double value) noexcept { return std::isfinite(value) && value >= 0 && value <= 1; }
+    bool current(std::size_t deck, std::uint64_t epoch) const noexcept {
+        return epoch && host.wantedEpoch(deck) == epoch;
+    }
     bool submit(const Control& command) noexcept { return !stopping.load() && controls.push(command); }
     void applyControls(std::uint64_t frame) noexcept {
         Control command;
         for(std::size_t i = 0; i < capacity && controls.pop(command); ++i) {
             switch(command.kind) {
-                case Kind::transport: {
-                    if(command.epoch != host.wantedEpoch(command.deck)) break;
-                    auto& destination = motion[command.deck];
-                    const bool stretching = destination.epoch == command.epoch && destination.stretching;
-                    destination = {command.motion, command.epoch, frame, stretching};
+                case Kind::transport:
+                case Kind::loop:
+                case Kind::masterTempo:
+                    applyDeckControl(command,frame);
                     break;
-                }
                 case Kind::channel: mix.channels[command.deck] = command.strip; break;
                 case Kind::monitor: local = command.local; break;
             }
+        }
+    }
+
+    void applyDeckControl(const Control& command, std::uint64_t frame) noexcept {
+        if(!current(command.deck,command.epoch)) return;
+        auto& state = motion[command.deck];
+        if(state.epoch != command.epoch) {
+            state = {};
+            state.epoch = command.epoch;
+            state.frame = frame;
+        }
+        if(command.kind == Kind::transport) {
+            state.transport = command.motion;
+            state.loop.nominalRate = command.motion.rate;
+            state.frame = frame;
+        }else if(command.kind == Kind::masterTempo) {
+            state.masterTempo = command.masterTempo;
+        }else if(state.loop.enabled != command.loop.enabled || state.loop.start != command.loop.start ||
+                 state.loop.end != command.loop.end) {
+            // Rebase from the actual loop position, so exiting a loop does
+            // not jump forward by the elapsed duration of its repetitions.
+            auto& transportState = state.transport;
+            if(transportState.playing) {
+                const auto elapsed = static_cast<double>(frame - state.frame) / outputRate;
+                transportState.position = state.loop.wrap(transportState.position + elapsed * transportState.rate);
+            }
+            state.frame = frame;
+            state.loop = command.loop;
+            state.loop.nominalRate = transportState.rate;
         }
     }
 
@@ -169,31 +215,30 @@ private:
             latest.seconds = command.position;
             if(!command.playing) continue;
             const double duration = static_cast<double>(info.frames) / info.rate;
-            if(command.position > duration || (command.loop.enabled && command.loop.end > duration)) continue;
+            if(command.position > duration || (state.loop.enabled && state.loop.end > duration)) continue;
 
             const auto at = static_cast<double>(frame - state.frame) / outputRate;
             const auto start = command.position + at * command.rate;
-            if(!command.loop.enabled && (start >= duration || start < 0)) {
+            if(!state.loop.enabled && (start >= duration || start < 0)) {
                 state.transport.playing = false;
                 state.transport.position = latest.seconds = std::clamp(start, 0., duration);
                 continue;
             }
             const auto difference = std::abs(command.rate - 1);
-            state.stretching = command.masterTempo &&
-                (command.keyRatio != 1 || difference > (state.stretching ? .0025 : .005));
+            state.stretching = state.masterTempo && difference > (state.stretching ? .0025 : .005);
             for(std::size_t i = 0; i < quantum; ++i) {
                 auto& input = inputs[deck][i];
                 input = {};
                 input.beforeStep = input.position = command.position +
                     (at + static_cast<double>(i) / outputRate) * command.rate;
                 input.velocity = input.effectiveRate = command.rate;
-                input.keyRatio = command.keyRatio;
                 input.steady = state.stretching;
-                input.loop = command.loop;
+                input.loop = state.loop;
             }
             const auto next = command.position +
                 (at + static_cast<double>(quantum) / outputRate) * command.rate;
-            latest.seconds = std::clamp(command.loop.wrap(next), 0., duration);
+            latest.seconds = std::clamp(state.loop.wrap(next), 0., duration);
+            latest.classic = state.stretching;
             latest.playing = true;
             plans[deck] = {info.epoch, inputs[deck], true};
         }
