@@ -14,11 +14,12 @@ export function serviceOrigin(input){
   return u.origin;
 }
 const object=v=>v&&typeof v==='object'&&!Array.isArray(v);
+const bulkTotals=()=>({directBytes:0,relayBytes:0});
 
 // Room transport only: authenticated sender identity and original payloads are
 // preserved. Musical clocks, ordering, snapshots and the servo belong above it.
 export class RoomClient {
-  constructor(emit,{direct=true,rtcLoader=loadNativePeer}={}){this.directEnabled=direct;this.rtcLoader=rtcLoader;this.directPeers=new Map();this.emit=emit;this.epoch=0;this.closed=true;this.peers=new Map();this.receivedBytes=0;this.sentBytes=0;}
+  constructor(emit,{direct=true,rtcLoader=loadNativePeer}={}){this.directEnabled=direct;this.rtcLoader=rtcLoader;this.directPeers=new Map();this.emit=emit;this.epoch=0;this.closed=true;this.peers=new Map();this.receivedBytes=0;this.sentBytes=0;this.retiredBulk=bulkTotals();}
   state(phase){this.phase=phase;this.emit({t:'state',phase,room:this.room??'',peer:this.peer??'',host:this.host??'',role:this.host===this.peer?'host':'guest',peers:[...this.peers.keys()],names:Object.fromEntries([...this.peers].map(([id,p])=>[id,p.name])),boots:Object.fromEntries([...this.peers].map(([id,p])=>[id,p.boot])),path:this.directPath(),links:Object.fromEntries([...this.directPeers].map(([id,r])=>[id,{...r.pc?.report(),directBytes:r.lanes?.reduce((n,l)=>n+l.directBytes,0)??0,relayBytes:r.lanes?.reduce((n,l)=>n+l.relayBytes,0)??0,replays:r.lanes?.reduce((n,l)=>n+l.replays,0)??0}])),receivedBytes:this.receivedBytes,sentBytes:this.sentBytes});}
   async request(path,body,epoch){
     const response=await fetch(this.origin+path,{method:body?'POST':'GET',redirect:'error',headers:body?{'content-type':'application/json'}:{},body:body?JSON.stringify(body):undefined,signal:this.abort.signal});
@@ -28,7 +29,7 @@ export class RoomClient {
     if(!response.ok)throw Error(typeof data.error==='string'?data.error.slice(0,160):'Room service request failed');return data;
   }
   async start({service,mode,code,name='DJ',peer,direct=true,iceServers=['stun:stun.l.google.com:19302']}){
-    this.stop(false);const epoch=++this.epoch;this.closed=false;this.peer='';this.host='';this.room='';this.delay=500;this.receivedBytes=this.sentBytes=0;
+    this.stop(false);const epoch=++this.epoch;this.closed=false;this.peer='';this.host='';this.room='';this.delay=500;this.receivedBytes=this.sentBytes=0;this.retiredBulk=bulkTotals();
     this.abort=new AbortController();this.requestTimer=setTimeout(()=>this.abort.abort(),10000);
     try{
       if(!Array.isArray(iceServers)||iceServers.length>8||iceServers.some(url=>typeof url!=='string'||url.length>256||!/^stun:[a-z0-9.:-]+$/i.test(url)))throw Error('Invalid STUN configuration');this.iceServers=iceServers;this.roomDirect=this.directEnabled&&direct!==false;
@@ -82,11 +83,23 @@ export class RoomClient {
     if(ws.bufferedAmount+bytes>8*1024*1024)throw Error('Room send queue is full');this.sentBytes+=bytes;ws.send(data,{binary});
   }
   relay(to,data){if(!this.peers.has(to)||!object(data))throw Error('Unknown room peer or invalid payload');const lane=this.directPeers.get(to)?.lanes?.[0];if(lane)lane.send(1,Buffer.from(JSON.stringify(data)));else this.sendSocket(this.ws,{t:'relay',to,data});}
-  sendBinary(to,bytes){if(!this.peers.has(to))throw Error('Unknown room peer');const lane=this.directPeers.get(to)?.lanes?.[1];if(lane){lane.send(2,bytes);return;}this.rawBinary(to,bytes);}
+  sendBinary(to,bytes){if(!this.peers.has(to))throw Error('Unknown room peer');const lane=this.directPeers.get(to)?.lanes?.[1];if(lane){lane.send(2,bytes);return;}this.rawBinary(to,bytes);this.retiredBulk.relayBytes+=bytes.length;}
   rawBinary(to,bytes,control=false){const id=Buffer.from(to);this.sendSocket(!control&&this.bulk?.readyState===WebSocket.OPEN?this.bulk:this.ws,Buffer.concat([Buffer.from([id.length]),id,bytes]),true);}
   binary(raw){const n=raw[0];if(n<4||n>16||raw.length<=n+1)return;const from=raw.subarray(1,n+1).toString();if(this.peers.has(from)){const bytes=raw.subarray(n+1);if(ReliableLane.recognizes(bytes)){for(const lane of this.directPeers.get(from)?.lanes??[])lane.receive(bytes);return;}if(!this.onBinary?.(from,bytes))this.emit({t:'binary',from,data:bytes.toString('base64')});}}
   directPath(){const count=[...this.directPeers.values()].filter(r=>r.pc?.isOpen()).length;return count===0?'relay':count===this.peers.size?'direct':'mixed';}
-  removeDirect(peer){const r=this.directPeers.get(peer);if(!r)return;this.directPeers.delete(peer);r.lanes?.forEach(l=>l.close());r.pc?.close();}
+  // Outbound bulk bytes, including lane framing, ACKs and retransmission.
+  // Raw relay sends count the payload before the server's destination prefix.
+  transportEvidence(){
+    const bulk={...this.retiredBulk};
+    const links=[];
+    for(const {pc,lanes} of this.directPeers.values()){
+      const lane=lanes?.[1];
+      if(lane){bulk.directBytes+=lane.directBytes;bulk.relayBytes+=lane.relayBytes;}
+      if(pc)links.push(pc.report());
+    }
+    return {path:this.directPath(),bulk,links};
+  }
+  removeDirect(peer){const r=this.directPeers.get(peer);if(!r)return;this.directPeers.delete(peer);const bulk=r.lanes?.[1];if(bulk){this.retiredBulk.directBytes+=bulk.directBytes;this.retiredBulk.relayBytes+=bulk.relayBytes;}r.lanes?.forEach(l=>l.close());r.pc?.close();}
   clearDirect(){for(const peer of [...this.directPeers.keys()])this.removeDirect(peer);}
   async configureDirect(epoch){
     if(!this.roomDirect||this.closed||epoch!==this.epoch||this.phase!=='joined'||!this.peers.size)return;
@@ -143,6 +156,7 @@ export function stdioBridge(){
     else if(m.t==='track-release')await (await getTransfers()).release(m);
     else if(m.t==='relay'){if(client.phase==='joined'&&client.peers.has(m.to))client.relay(m.to,m.data);else emit({t:'unavailable',to:m.to});}
     else if(m.t==='binary'){if(typeof m.data!=='string'||m.data.length>LIMIT*4/3||!/^[A-Za-z0-9+/]*={0,2}$/.test(m.data)||m.data.length%4)throw Error('Invalid binary payload');if(client.phase==='joined'&&client.peers.has(m.to))client.sendBinary(m.to,Buffer.from(m.data,'base64'));else emit({t:'unavailable',to:m.to});}
+    else if(m.t==='transport-evidence')emit({t:'transport-evidence',...client.transportEvidence()});
     else if(m.t==='handoff')client.handoff(m.peer);
     else if(m.t==='reconnect')client.reconnect();
     else if(m.t==='stop'){++lifecycle;client.stop();await closeTransfers();}

@@ -96,13 +96,14 @@ def app_probe(args):
     out = args.out
     out.mkdir(parents=True, exist_ok=False)
     host = args.role == "host"
+    direct = args.path == "direct"
     source = out / "synthetic-track.wav"
     track = fixture(source) if host else read(args.rendezvous)["track"]
     config = {
         "service": args.service, "mode": "host" if host else "join",
         "peer": secrets.token_hex(4), "name": f"Syzygy CI {args.role}",
         "durationMs": 60000, "sharedTracks": True, "sourceSoftware": True,
-        "sourcePublicRelay": args.service == PUBLIC_SERVICE,
+        "sourcePublicRoom": args.service == PUBLIC_SERVICE, "sourceDirect": direct,
     }
     if not host:
         config["code"] = read(args.rendezvous)["room"]
@@ -136,6 +137,7 @@ def app_probe(args):
             write(args.rendezvous, {"room": joined["session"]["room"], "track": track})
         observe("peer clock", lambda s: s["session"]["clockSynced"] and
                 s["session"]["compatiblePeers"] == 1, 30)
+        observe("required carrier", lambda s: s["session"]["transportPath"] == args.path, 15)
         load_started = time.monotonic()
         if host:
             issue(t="load", deck=0, source=str(source))
@@ -155,13 +157,29 @@ def app_probe(args):
         for _ in range(24):
             row = observe("steady playback", lambda s: s["decks"][0]["position"] > 0.25)
             position, session = row["decks"][0], row["session"]
-            assert session["transportPath"] == "relay" and position["nativePlaying"]
+            assert session["transportPath"] == args.path and position["nativePlaying"]
             raw_session = session["sessionNow"] + (position["rawHostNs"] - row["nativeNowNs"]) / 1e6
             samples.append({
                 "sessionMs": raw_session, "nativePosition": position["rawPosition"],
                 "rate": position["rate"], "rttMs": session["rttMs"], "jitterMs": session["jitterMs"],
             })
             time.sleep(0.1)
+        issue(t="transport-evidence")
+        route = observe("bulk carrier counters", lambda s: isinstance(s.get("transportEvidence"), dict))
+        transport = route["transportEvidence"]
+        assert transport["path"] == args.path
+        actual = transport["bulk"]
+        if direct:
+            assert actual["relayBytes"] == 0, actual
+            assert len(transport["links"]) == 1 and transport["links"][0]["path"] == "direct"
+            assert transport["links"][0].get("localType") != "relay"
+            assert transport["links"][0].get("remoteType") != "relay"
+            if host:
+                assert actual["directBytes"] >= track["bytes"], actual
+        else:
+            assert actual["directBytes"] == 0, actual
+            if host:
+                assert actual["relayBytes"] >= track["bytes"], actual
         stage = "final programme"
         assert process.wait(timeout=65) == 0
         final = read(state_path)
@@ -171,7 +189,7 @@ def app_probe(args):
         result = {
             "status": "PASS", "role": args.role, "os": platform.system(),
             "architecture": platform.machine(), "exeSha256": hashlib.sha256(args.exe.read_bytes()).hexdigest(),
-            "path": "relay", "track": track, "loadToReadyMs": load_to_ready_ms,
+            "path": args.path, "transport": transport, "track": track, "loadToReadyMs": load_to_ready_ms,
             "analysisHash": deck["analysisHash"], "gridBpm": deck["gridBpm"],
             "gridOrigin": deck["gridOrigin"], "privateCue": not host,
             "servoSnaps": sum(servo["snaps"] for servo in final["servo"]),
@@ -181,7 +199,12 @@ def app_probe(args):
         write(out / "result.json", result)
     except Exception as error:
         # Keep reusable evidence free of room codes and internal profiles.
-        write(out / "result.json", {"status": "FAIL", "stage": stage, "errorType": type(error).__name__})
+        try:
+            observed = read(state_path)["session"]["transportPath"]
+        except (OSError, KeyError, json.JSONDecodeError):
+            observed = "unavailable"
+        write(out / "result.json", {"status": "FAIL", "stage": stage, "errorType": type(error).__name__,
+                                    "expectedPath": args.path, "observedPath": observed})
         raise
     finally:
         if process is not None and process.poll() is None:
@@ -218,6 +241,7 @@ def main():
         for arg in ("exe", "out", "rendezvous"):
             mode.add_argument(f"--{arg}", type=lambda value: Path(value).resolve(), required=True)
         mode.add_argument("--service", dest="service", default=PUBLIC_SERVICE)
+        mode.add_argument("--path", choices=("direct", "relay"), default="relay")
     summary = modes.add_parser("compare")
     for arg in ("host", "guest", "out"):
         summary.add_argument(f"--{arg}", type=Path, required=True)

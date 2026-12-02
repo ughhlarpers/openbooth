@@ -5,6 +5,17 @@ on:
     paths:
       - '.github/workflows/mixed-os-room.yml'
   workflow_dispatch:
+    inputs:
+      carrier:
+        description: Required track-transfer carrier
+        type: choice
+        options:
+          - direct
+          - relay
+        default: direct
+
+env:
+  SYZYGY_WAN_CARRIER: ${{ inputs.carrier || 'direct' }}
 
 permissions:
   actions: read
@@ -89,7 +100,7 @@ jobs:
           name: room-rendezvous
       - name: Receive the track and start shared playback
         run: |
-          python native-frontend/tools/mixed-room-acceptance.py guest --exe 'runtime/Release/Syzygy Native Preview.exe' --out guest --rendezvous room.json
+          python native-frontend/tools/mixed-room-acceptance.py guest --exe 'runtime/Release/Syzygy Native Preview.exe' --out guest --rendezvous room.json --path "$env:SYZYGY_WAN_CARRIER"
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
@@ -117,7 +128,7 @@ jobs:
           bash native-frontend/tools/wait-room-artifact.sh guest-ready
           unset GH_TOKEN
           exe="runtime/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
-          nohup python3 native-frontend/tools/mixed-room-acceptance.py host --exe "$exe" --out host --rendezvous room.json >host.log 2>&1 </dev/null &
+          nohup python3 native-frontend/tools/mixed-room-acceptance.py host --exe "$exe" --out host --rendezvous room.json --path "$SYZYGY_WAN_CARRIER" >host.log 2>&1 </dev/null &
           for ((i=0; i<75; ++i)); do
             if [[ -s room.json ]]; then exit 0; fi
             if ! kill -0 "$!" 2>/dev/null; then cat host.log; exit 1; fi

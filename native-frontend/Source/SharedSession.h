@@ -17,6 +17,7 @@ class SharedSession final : private juce::Timer {
     RoomBridge bridge;
     juce::String self,authority,room,phase="offline",transportPath="relay";
     juce::var memberNames;
+    juce::var transportEvidence;
     std::map<juce::String,juce::String> boots;
     std::set<juce::String> peers,compatible,jogModePeers;
     bool enabled=false,connected=false,seeded=false;
@@ -86,6 +87,8 @@ public:
     void stop();
     void disconnect();
     void reconnect();
+    void requestTransportEvidence();
+    juce::var readTransportEvidence()const{return transportEvidence;}
     void handoff(const juce::String& peer);
     void control(const juce::String& path,double value,std::optional<double> at={});
     bool loadTrack(int deck,const juce::String& identity,double duration,const juce::String& analysisHash={},std::optional<double> at={},std::optional<double> initialCuePoint={},juce::var initialLoop={});
