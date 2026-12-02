@@ -48,6 +48,10 @@ jobs:
         run: |
           exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
           python3 native-frontend/tools/room-transport-acceptance.py --exe "$exe" --out ci-evidence/room
+      - name: Check the source DSP independently of desktop timing
+        run: |
+          c++ -std=c++20 -O2 -pthread native-frontend/Engine/SourcePlaybackTests.cpp -o "$RUNNER_TEMP/source-playback-tests"
+          "$RUNNER_TEMP/source-playback-tests"
       - name: Check software-only playback and recording
         run: |
           exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
@@ -57,12 +61,13 @@ jobs:
           import subprocess
           import sys
 
-          path = pathlib.Path("ci-evidence/source-playback.json").resolve()
-          proc = subprocess.run([str(pathlib.Path(sys.argv[1]).resolve()), "--source-playback-test", str(path)],
-                                timeout=60)
-          if not path.is_file():
-              raise SystemExit(f"Source playback produced no report (exit {proc.returncode})")
-          report = json.loads(path.read_text())
-          print(json.dumps(report, indent=2))
-          assert proc.returncode == 0 and report["status"] == "PASS" and not report["audioDeviceOpened"]
+          executable = pathlib.Path(sys.argv[1]).resolve()
+          failed = False
+          for index in range(1, 6):
+              path = pathlib.Path(f"ci-evidence/source-playback-{index}.json").resolve()
+              proc = subprocess.run([str(executable), "--source-playback-test", str(path)], timeout=60)
+              report = json.loads(path.read_text()) if path.is_file() else {}
+              print(json.dumps({"trial": index, "exitCode": proc.returncode, "report": report}, indent=2))
+              failed |= proc.returncode != 0 or report.get("status") != "PASS" or report.get("audioDeviceOpened") is not False
+          raise SystemExit(int(failed))
           PY
