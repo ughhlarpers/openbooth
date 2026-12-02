@@ -18,26 +18,31 @@ class ProgrammeRecorder {
     std::atomic<unsigned> producers{0};
     std::atomic<uint64_t> epoch{0};
     std::atomic<juce::int64> accepted{0},written{0},dropped{0},rejected{0};
-    std::atomic<bool> inputClosed{false},lossKnown{false};
     std::atomic<int> fault{0};
-    void fail(int reason,juce::int64 count=0,bool signalConsumer=true){int expected=0;if(!fault.compare_exchange_strong(expected,reason))return;
-        if(reason==1||reason==3)rejected+=count;
-        lossKnown=inputClosed.load();
-        dropped+=count;active=false;stopping=true;if(signalConsumer)wake.signal();}
+    // A false write/flush is not acknowledged; a partial extent may remain.
+    void fail(int reason,juce::int64 count=0,bool signalConsumer=true){int expected=0;const bool first=fault.compare_exchange_strong(expected,reason);
+        if(reason==1||reason==3){rejected+=count;dropped+=count;}
+        else if(first)dropped+=count;
+        if(!first)return;
+        active=false;stopping=true;if(signalConsumer)wake.signal();}
 public:
     ~ProgrammeRecorder(){stop();}
     bool running()const{return active.load();}
     bool failed()const{return fault.load()!=0;}
     juce::int64 framesAccepted()const{return accepted.load();}
+    // Deterministic race tests only; production leaves both false.
+    std::atomic<bool> admissionGateForTest{false},admissionGateReachedForTest{false};
     juce::var report()const{const int code=fault.load();const char* why=code==1?"Recording queue overflow":code==2?"Recording write or flush failed":code==3?"Invalid programme samples":code==4?"Programme source interrupted; recording incomplete":"";
         // droppedFrames is kept for existing readers: admission rejections plus
         // accepted-but-unwritten frames, whichever is larger. It is not total
         // take loss; frames offered after admission closes are not observed.
         // New readers use rejectedFrames, takeIncomplete and lossCountKnown.
+        // writtenFrames counts only writer-acknowledged frames; a false write or
+        // flush may leave a partial WAV extent and is not counted.
         return object({{"status",code?"FAIL":"PASS"},{"acceptedFrames",accepted.load()},{"writtenFrames",written.load()},
             {"rejectedFrames",rejected.load()},{"droppedFrames",std::max(dropped.load(),accepted.load()-written.load())},
             {"error",why},{"sourceInterrupted",code==4},{"takeIncomplete",code!=0},
-            {"lossCountKnown",code==0?true:lossKnown.load()}});}
+            {"lossCountKnown",code==0}});}
     // A broken child/tap source can truncate a valid WAV without losing any
     // already accepted frames. Preserve them, but never report a complete take.
     void sourceFailed(){if(active.load())fail(4);}
@@ -47,7 +52,7 @@ public:
         juce::WavAudioFormat format;auto writer=format.createWriterFor(stream,juce::AudioFormatWriterOptions{}.withSampleRate(rate).withNumChannels(2).withBitsPerSample(32));
         if(!writer)throw std::runtime_error("Cannot create stereo Float32 WAV writer");startWriter(std::move(writer));}
     void startWriter(std::unique_ptr<juce::AudioFormatWriter> writer){stop();if(!writer||writer->getNumChannels()!=2)throw std::runtime_error("Recording requires a stereo writer");
-        samples.setSize(2,capacity);fifo.reset();accepted=0;written=0;dropped=0;rejected=0;inputClosed=false;lossKnown=false;fault=0;stopping=false;++epoch;active=true;
+        samples.setSize(2,capacity);fifo.reset();accepted=0;written=0;dropped=0;rejected=0;fault=0;stopping=false;++epoch;active=true;
         try{disk=std::thread([this,writer=std::move(writer)]()mutable{juce::int64 flushed=0;try{
             while(!stopping||producers.load()!=0||fifo.getNumReady()>0){int a=0,n=0,b=0,m=0;fifo.prepareToRead(8192,a,n,b,m);
                 if(!n&&!m){wake.wait(20);continue;}
@@ -63,6 +68,7 @@ public:
     void push(const float* left,const float* right,int count,bool signalConsumer=true){if(count<=0)return;const auto generation=epoch.load();if(!active)return;++producers;
         struct Release {std::atomic<unsigned>& value;~Release(){--value;}} release{producers};
         if(!active||epoch.load()!=generation)return;
+        if(admissionGateForTest.load()){admissionGateReachedForTest=true;while(admissionGateForTest.load())juce::Thread::sleep(1);}
         if(count>capacity-1||fifo.getFreeSpace()<count){fail(1,count,signalConsumer);return;}
         for(int i=0;i<count;++i)if(!std::isfinite(left[i])||!std::isfinite(right[i])){fail(3,count,signalConsumer);return;}
         int a=0,n=0,b=0,m=0;fifo.prepareToWrite(count,a,n,b,m);
@@ -71,7 +77,7 @@ public:
         fifo.finishedWrite(count);accepted+=count;if(signalConsumer)wake.signal();}
     // Close sample admission now; draining/joining remains a disk-worker job.
     // A producer already admitted before this boundary may finish its block.
-    void endInput(){inputClosed=true;active=false;++epoch;stopping=true;wake.signal();}
+    void endInput(){active=false;++epoch;stopping=true;wake.signal();}
     void stop(){endInput();while(producers.load()!=0)std::this_thread::yield();if(disk.joinable())disk.join();samples.setSize(0,0);}
 };
 }

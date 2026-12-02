@@ -1,5 +1,6 @@
 #pragma once
 #include "ProgrammeRecorder.h"
+#include <vector>
 namespace syzygy {
 inline juce::var recorderTests(const juce::File& root){root.createDirectory();juce::Array<juce::var> rows;
     const auto require=[](bool value,const char* why){if(!value)throw std::runtime_error(why);};
@@ -19,6 +20,14 @@ inline juce::var recorderTests(const juce::File& root){root.createDirectory();ju
         FlushFailWriter(std::shared_ptr<Stats> s):AudioFormatWriter(nullptr,"Syzygy flush",48000,2,32),stats(std::move(s)){usesFloatingPointData=true;}
         bool write(const int**,int n)override{stats->frames+=n;return true;}
         bool flush()override{return false;}};
+    struct GateFailWriter:juce::AudioFormatWriter {std::shared_ptr<Stats> stats;std::shared_ptr<std::atomic<bool>> release,entered;
+        GateFailWriter(std::shared_ptr<Stats> s,std::shared_ptr<std::atomic<bool>> r,std::shared_ptr<std::atomic<bool>> e):AudioFormatWriter(nullptr,"Syzygy gate-fail",48000,2,32),stats(std::move(s)),release(std::move(r)),entered(std::move(e)){usesFloatingPointData=true;}
+        bool write(const int**,int)override{*entered=true;while(!release->load())juce::Thread::sleep(1);return false;}
+        bool flush()override{return true;}};
+    struct PartialWriter:juce::AudioFormatWriter {std::shared_ptr<Stats> stats;
+        PartialWriter(std::shared_ptr<Stats> s):AudioFormatWriter(nullptr,"Syzygy partial",48000,2,32),stats(std::move(s)){usesFloatingPointData=true;}
+        bool write(const int**,int n)override{stats->frames+=n/2;return false;}
+        bool flush()override{return true;}};
     check("Float32 WAV contains exact stereo samples",[&]{ProgrammeRecorder recorder;const auto file=root.getChildFile("samples.wav");recorder.start(file,48000);std::array<float,1000> l,r;for(size_t i=0;i<l.size();++i){l[i]=i==0?1.25f:static_cast<float>(i)/1000;r[i]=-.5f*l[i];}recorder.push(l.data(),r.data(),1000);recorder.stop();
         juce::WavAudioFormat format;std::unique_ptr<juce::AudioFormatReader> reader(format.createReaderFor(new juce::FileInputStream(file),true));require(reader&&reader->lengthInSamples==1000&&reader->numChannels==2&&reader->usesFloatingPointData,"WAV shape/format");juce::AudioBuffer<float> read(2,1000);require(reader->read(&read,0,1000,0,true,true),"Cannot decode recorded WAV");for(int i=0;i<1000;++i)require(read.getSample(0,i)==l[static_cast<size_t>(i)]&&read.getSample(1,i)==r[static_cast<size_t>(i)],"Recorded samples changed/clipped");require(recorder.report()["status"].toString()=="PASS"&&static_cast<juce::int64>(recorder.report()["writtenFrames"])==1000,"Recorder counters");});
     check("Existing file is preserved",[&]{const auto file=root.getChildFile("existing.wav");file.replaceWithText("keep this file");ProgrammeRecorder recorder;bool rejected=false;try{recorder.start(file,48000);}catch(...){rejected=true;}require(rejected&&file.loadFileAsString()=="keep this file","Existing destination overwritten");});
@@ -53,9 +62,9 @@ inline juce::var recorderTests(const juce::File& root){root.createDirectory();ju
         require(static_cast<juce::int64>(report["acceptedFrames"])==64&&static_cast<juce::int64>(report["writtenFrames"])==0&&static_cast<juce::int64>(report["rejectedFrames"])==0,"Write failure frame counts");
         require(report["takeIncomplete"]==juce::var(true)&&report["lossCountKnown"]==juce::var(false),"Write failure take claim");
         recorder.stop();require(static_cast<juce::int64>(recorder.report()["droppedFrames"])==64,"Legacy droppedFrames lost the unwritten block");});
-    check("Flush failure after stop keeps accepted-frame loss known",[&]{ProgrammeRecorder recorder;auto stats=std::make_shared<Stats>();
+    check("Failed flush after stop leaves the readable extent uncertain",[&]{ProgrammeRecorder recorder;auto stats=std::make_shared<Stats>();
         recorder.startWriter(std::make_unique<FlushFailWriter>(stats));std::array<float,64> data{};recorder.push(data.data(),data.data(),64);recorder.endInput();recorder.stop();const auto report=recorder.report();detail=report;
-        require(report["status"].toString()=="FAIL"&&report["takeIncomplete"]==juce::var(true)&&report["lossCountKnown"]==juce::var(true),"Flush take claim");
+        require(report["status"].toString()=="FAIL"&&report["takeIncomplete"]==juce::var(true)&&report["lossCountKnown"]==juce::var(false),"Flush take claim");
         require(static_cast<juce::int64>(report["acceptedFrames"])==64&&static_cast<juce::int64>(report["writtenFrames"])==64&&static_cast<juce::int64>(report["rejectedFrames"])==0,"Flush frame counts");
         require(static_cast<juce::int64>(report["droppedFrames"])==0,"Flush reported unobserved loss");});
     check("Source interruption reports incomplete take with unknown total loss",[&]{ProgrammeRecorder recorder;auto stats=std::make_shared<Stats>();std::array<float,64> data{};
@@ -66,6 +75,32 @@ inline juce::var recorderTests(const juce::File& root){root.createDirectory();ju
         recorder.startWriter(std::make_unique<MemoryWriter>(stats));recorder.push(data.data(),data.data(),64);recorder.stop();const auto report=recorder.report();
         detail=report;require(report["status"].toString()=="PASS"&&report["takeIncomplete"]==juce::var(false)&&report["lossCountKnown"]==juce::var(true),"Normal take claim");
         require(static_cast<juce::int64>(report["acceptedFrames"])==64&&static_cast<juce::int64>(report["writtenFrames"])==64&&static_cast<juce::int64>(report["rejectedFrames"])==0&&static_cast<juce::int64>(report["droppedFrames"])==0,"Normal frame counts");});
+    check("Close racing a write failure leaves total loss unknown",[&]{ProgrammeRecorder recorder;auto stats=std::make_shared<Stats>();auto release=std::make_shared<std::atomic<bool>>(false);auto entered=std::make_shared<std::atomic<bool>>(false);
+        recorder.startWriter(std::make_unique<GateFailWriter>(stats,release,entered));std::array<float,64> data{};recorder.push(data.data(),data.data(),64);
+        const auto deadline=juce::Time::getMillisecondCounterHiRes()+2000.;while(!entered->load()&&juce::Time::getMillisecondCounterHiRes()<deadline)juce::Thread::sleep(1);
+        require(entered->load(),"Writer did not enter write");recorder.endInput();*release=true;recorder.stop();const auto report=recorder.report();detail=report;
+        require(report["status"].toString()=="FAIL"&&static_cast<juce::int64>(report["acceptedFrames"])==64&&static_cast<juce::int64>(report["writtenFrames"])==0&&static_cast<juce::int64>(report["rejectedFrames"])==0,"Close-race frame counts");
+        require(report["takeIncomplete"]==juce::var(true)&&report["lossCountKnown"]==juce::var(false)&&static_cast<juce::int64>(report["droppedFrames"])==64,"Close-race claimed exact loss");});
+    check("Partial write is not acknowledged as written",[&]{ProgrammeRecorder recorder;auto stats=std::make_shared<Stats>();
+        recorder.startWriter(std::make_unique<PartialWriter>(stats));std::array<float,64> data{};recorder.push(data.data(),data.data(),64);recorder.stop();const auto report=recorder.report();detail=report;
+        require(static_cast<juce::int64>(report["acceptedFrames"])==64&&static_cast<juce::int64>(report["writtenFrames"])==0&&static_cast<juce::int64>(report["rejectedFrames"])==0,"Partial write was acknowledged");
+        require(report["takeIncomplete"]==juce::var(true)&&report["lossCountKnown"]==juce::var(false)&&static_cast<juce::int64>(report["droppedFrames"])==64,"Partial write claimed exact loss");
+        require(stats->frames==32,"Partial writer did not write its prefix");});
+    check("Overlapping disk failure still counts an observed rejection",[&]{ProgrammeRecorder recorder;auto stats=std::make_shared<Stats>();auto release=std::make_shared<std::atomic<bool>>(false);auto entered=std::make_shared<std::atomic<bool>>(false);
+        recorder.startWriter(std::make_unique<GateFailWriter>(stats,release,entered));std::array<float,64> data{};recorder.push(data.data(),data.data(),64);
+        const auto enteredDeadline=juce::Time::getMillisecondCounterHiRes()+2000.;while(!entered->load()&&juce::Time::getMillisecondCounterHiRes()<enteredDeadline)juce::Thread::sleep(1);
+        require(entered->load(),"Writer did not enter write");recorder.admissionGateReachedForTest=false;recorder.admissionGateForTest=true;
+        std::vector<float> big(262144);std::thread producer([&]{recorder.push(big.data(),big.data(),262144);});
+        const auto gateDeadline=juce::Time::getMillisecondCounterHiRes()+2000.;while(!recorder.admissionGateReachedForTest.load()&&juce::Time::getMillisecondCounterHiRes()<gateDeadline)juce::Thread::sleep(1);
+        require(recorder.admissionGateReachedForTest.load(),"Producer did not reach admission");*release=true;
+        const auto failDeadline=juce::Time::getMillisecondCounterHiRes()+2000.;while(!recorder.failed()&&juce::Time::getMillisecondCounterHiRes()<failDeadline)juce::Thread::sleep(1);
+        require(recorder.failed(),"Disk failure not observed");recorder.admissionGateForTest=false;producer.join();recorder.stop();const auto report=recorder.report();detail=report;
+        require(static_cast<juce::int64>(report["acceptedFrames"])==64&&static_cast<juce::int64>(report["writtenFrames"])==0&&report["takeIncomplete"]==juce::var(true)&&report["lossCountKnown"]==juce::var(false),"Overlap frame counts");
+        require(static_cast<juce::int64>(report["rejectedFrames"])==262144&&static_cast<juce::int64>(report["droppedFrames"])==262144,"Overlap rejection was lost");});
+    check("Invalid samples are counted as an observed rejection",[&]{ProgrammeRecorder recorder;auto stats=std::make_shared<Stats>();
+        recorder.startWriter(std::make_unique<MemoryWriter>(stats));std::array<float,8> data{};data[3]=std::numeric_limits<float>::quiet_NaN();recorder.push(data.data(),data.data(),8);recorder.stop();const auto report=recorder.report();detail=report;
+        require(report["status"].toString()=="FAIL"&&static_cast<juce::int64>(report["acceptedFrames"])==0&&static_cast<juce::int64>(report["writtenFrames"])==0&&static_cast<juce::int64>(report["rejectedFrames"])==8,"Invalid samples not counted");
+        require(report["takeIncomplete"]==juce::var(true)&&report["lossCountKnown"]==juce::var(false)&&static_cast<juce::int64>(report["droppedFrames"])==8,"Invalid sample claim");});
     bool pass=true;for(const auto& row:rows)pass&=row["status"].toString()=="PASS";return object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows}});
 }
 }
