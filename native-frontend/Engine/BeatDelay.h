@@ -1,4 +1,5 @@
 #pragma once
+#include "PlateReverb.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -11,7 +12,7 @@ namespace syzygy::experimental {
 // smoothing and feedback follow the retained beat effect reference.
 class BeatDelay {
 public:
-    enum class Mode { bypass, delay, echo, pingPong, spiral, helix, flanger, phaser, filter, trans, roll, vinylBrake, tripletFilter, tripletRoll };
+    enum class Mode { bypass, delay, echo, pingPong, spiral, helix, reverb, flanger, phaser, filter, trans, roll, vinylBrake, tripletFilter, tripletRoll };
     struct Settings {
         Mode mode = Mode::bypass;
         bool on = false;
@@ -26,7 +27,7 @@ public:
         : rate(sampleRate), ringSize(static_cast<std::size_t>(std::ceil(4*rate))+2),
           delayLines{std::vector<float>(ringSize),std::vector<float>(ringSize)},
           onStep(1-std::exp(-1/(.005*rate))), routeStep(1-std::exp(-1/(.008*rate))),
-          spiralStep(1-std::exp(-1/(.15*rate))), transStep(1-std::exp(-1/(.002*rate))) {
+          spiralStep(1-std::exp(-1/(.15*rate))), transStep(1-std::exp(-1/(.002*rate))), plate(rate) {
         for(auto& channel:split){
             channel[0].set(250,rate);
             channel[1].set(3500,rate);
@@ -39,6 +40,7 @@ public:
         const bool routeChanged=next.assignments!=settings.assignments||next.bands!=settings.bands;
         if(modeChanged){
             history=0;
+            plate.reset();
             lowFeedback={};
             distance=0;
             crossfade=1;
@@ -54,6 +56,11 @@ public:
         const bool braking=settings.mode==Mode::vinylBrake;
         if(braking&&(modeChanged||routeChanged))brakeGate=0;
         if(braking&&(!settings.on||settings.assignments==0||settings.bands==0))return false;
+        if(settings.mode==Mode::reverb){
+            if(!settings.on&&!plate.hasTail()&&gate<1e-6)return false;
+            plate.beginBlock(firstFrame,settings.time);
+            return true;
+        }
         const bool repeating=repeatEffect();
         if(repeating&&(engaged||modeChanged)){
             cursor=history=repeatCaptured=0;
@@ -112,6 +119,12 @@ public:
             return;
         }
         gate+=((settings.on?1.:0.)-gate)*onStep;
+        if(settings.mode==Mode::reverb){
+            const auto wet=plate.process(.5*(selected[0]+selected[1])*gate);
+            left+=static_cast<float>(settings.depth*(wet[0]-.55*gate*selected[0]));
+            right+=static_cast<float>(settings.depth*(wet[1]-.55*gate*selected[1]));
+            return;
+        }
         if(phaseEffect()){
             const auto correction=modulate(selected);
             left+=static_cast<float>(correction[0]);
@@ -170,6 +183,7 @@ private:
     const std::size_t ringSize;
     std::array<std::vector<float>,2> delayLines;
     const double onStep,routeStep,spiralStep,transStep;
+    PlateReverb plate;
     Settings settings;
     std::size_t cursor=0,history=0;
     double gate=0,distance=0,target=0,prior=0,crossfade=1;

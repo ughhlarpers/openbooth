@@ -336,6 +336,41 @@ void modulationBeatEffects() {
     }
 }
 
+void plateReverb() {
+    using Mode=BeatDelay::Mode;
+    struct Reference { double rate; unsigned leftFrame,rightFrame; float leftPeak,rightPeak; };
+    constexpr std::array cases{
+        Reference{44100,393,522,-.01005079f,-.01104361f},
+        Reference{48000,428,568,-.011753736f,-.00794976f},
+        Reference{96000,857,1137,-.011540214f,-.00393225f}
+    };
+    constexpr unsigned impulse=8192;
+    for(const auto& reference:cases){
+        BeatDelay reverb(reference.rate);
+        BeatDelay::Settings settings;
+        settings.mode=Mode::reverb;
+        settings.assignments=0;
+        settings.depth=1;
+        settings.on=true;
+        double releasedEnergy=0;
+        for(unsigned frame=0;frame<impulse+24000;++frame){
+            if(frame==impulse+1024)settings.on=false;
+            if(frame%128==0)require(reverb.prepare(settings,frame),"Keep the Reverb tail after release");
+            const float cue=frame==impulse?.5f:0;
+            float left=cue,right=0;
+            reverb.addReturn(left,right,cue,0);
+            require(std::isfinite(left)&&std::isfinite(right),"Reverb output is finite");
+            if(frame==impulse)require(std::abs(left-.225f)<1e-7f&&right==0,"Reverb dry blend");
+            if(frame==impulse+reference.leftFrame)
+                require(std::abs(left-reference.leftPeak)<1e-7f,"Reverb left reflection");
+            if(frame==impulse+reference.rightFrame)
+                require(std::abs(right-reference.rightPeak)<1e-7f,"Reverb stereo return");
+            if(frame>impulse+4096)releasedEnergy+=left*left+right*right;
+        }
+        require(releasedEnergy>1e-4,"Reverb tail continues with no input");
+    }
+}
+
 void vinylBrake() {
     using Mode=BeatDelay::Mode;
     BeatDelay effect(48000);
@@ -743,8 +778,9 @@ int main() {
         repeatBeatEffects();
         modulationBeatEffects();
         vinylBrake();
+        plateReverb();
         sourceDeadlines();
-        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; all six Sound Color modes and their programme/CUE routing; grid-locked Trans and Filters; Roll, Triplet Roll and Helix capture/release; Flanger and Phaser impulse responses; Vinyl Brake slowdown and routing; timed transport, loop, cancellation and replacement");
+        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; all six Sound Color modes and their programme/CUE routing; grid-locked Trans and Filters; Roll, Triplet Roll and Helix capture/release; Flanger and Phaser impulse responses; Vinyl Brake slowdown and routing; Reverb stereo reflection and release; timed transport, loop, cancellation and replacement");
         return 0;
     } catch(const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());
