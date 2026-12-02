@@ -52,3 +52,37 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/room-transport-acceptance.py --exe "$exe" --out ci-evidence/room
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise simulated controllers, waveforms and programme recording
+        run: |
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          @'
+          import json
+          import pathlib
+          import subprocess
+          import sys
+
+          exe = pathlib.Path(sys.argv[1]).resolve()
+          root = pathlib.Path("ci-evidence").resolve()
+          for mode in ("club-midi-test", "midi-router-test", "midi-inputs-test",
+                       "midi-controls-test", "fx-controls-test", "source-playback-test",
+                       "wave-raster-tests"):
+              destination = root / (mode if mode == "wave-raster-tests" else mode + ".json")
+              proc = subprocess.run([str(exe), "--" + mode, str(destination)],
+                                    timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
+              report = destination / "result.json" if mode == "wave-raster-tests" else destination
+              raw = report.read_text(encoding="utf-8") if report.is_file() else "{}"
+              data = json.loads(raw)
+              print(f"{mode}: {raw}", flush=True)
+              if proc.returncode or data.get("status") != "PASS":
+                  raise SystemExit(f"{mode} failed with exit code {proc.returncode}")
+              if data.get("audioDeviceOpened") or data.get("midiDeviceOpened"):
+                  raise SystemExit(f"{mode} opened a physical device")
+          '@ | python - "$exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise shared playback over direct and relayed connections
+        run: |
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          python native-frontend/tools/shared-track-playback-acceptance.py --exe "$exe" --out ci-evidence/direct --source-software --direct
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python native-frontend/tools/shared-track-playback-acceptance.py --exe "$exe" --out ci-evidence/relay --source-software
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
