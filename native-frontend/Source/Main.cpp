@@ -2407,7 +2407,9 @@ private:
                     if(!service.startsWith("http://127.0.0.1:")||!port.containsOnly("0123456789")||
                        port.getIntValue()<=0||port.getIntValue()>65535)
                         throw std::runtime_error("Source room acceptance requires a loopback test service");
-                    config.getDynamicObject()->setProperty("direct",false);
+                    // Only the explicit loopback acceptance variant opts
+                    // into direct, host-candidate connections.
+                    config.getDynamicObject()->setProperty("direct",config["sourceDirect"]==var(true));
                     config.getDynamicObject()->setProperty("iceServers",Array<var>{});
                     booth->master.setValue(0,dontSendNotification);
                    #else
