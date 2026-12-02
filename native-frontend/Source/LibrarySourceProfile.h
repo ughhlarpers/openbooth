@@ -20,7 +20,7 @@ class LibrarySourceProfile final : private Timer {
     EventLoopProbe loopProbe;
     juce::Array<juce::var> results;
     std::shared_ptr<std::atomic_bool> alive=std::make_shared<std::atomic_bool>(true);
-    double began=Time::getMillisecondCounterHiRes(),readyAt=0,phaseAt=0,sourceBegan=0,refreshBegan=0,smallBegan=0;
+    double began=Time::getMillisecondCounterHiRes(),readyAt=0,phaseAt=0,sourceBegan=0,refreshBegan=0,smallBegan=0,warmupBegan=0;
     int phase=0;
     bool started=false,profilePass=true;
     double firstBlock=0,firstDisplay=0;
@@ -171,7 +171,11 @@ class LibrarySourceProfile final : private Timer {
             booth.libraryOpen=true;library.setVisible(true);booth.resized();
             library.roots={largeSource};library.drives.clear(juce::dontSendNotification);
             library.drives.addItem("LARGE",1);library.drives.setSelectedId(1,juce::dontSendNotification);
-            sourceBegan=now();booth.openUsb(largeSource);started=true;phase=1;return;
+            started=true;warmupBegan=now();phase=5;return;
+        }
+        if(phase==5){
+            if(current-warmupBegan<1200)return;
+            sourceBegan=now();booth.openUsb(largeSource);phase=1;return;
         }
         if(phase==1){
             if(current-sourceBegan>30000){fail("Large collection did not publish");return;}
