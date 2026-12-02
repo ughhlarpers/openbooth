@@ -127,7 +127,7 @@ public:
     }
     bool effect(Fx value) noexcept {
         if(!normalized(value.depth)||!normalized(value.time)||value.assignments>31||value.bands>7||
-           !std::isfinite(value.beatSeconds)||value.beatSeconds<.15||value.beatSeconds>3||
+           !std::isfinite(value.phase)||std::abs(value.phase)>1e12||!std::isfinite(value.beatSeconds)||value.beatSeconds<.15||value.beatSeconds>3||
            !std::isfinite(value.beats)||value.beats<.0625||value.beats>16)return false;
         Control command;
         command.kind=Kind::effect;
@@ -146,7 +146,7 @@ public:
         return callback.process(frames, output, [this](std::uint64_t frame, Buses block) noexcept {
             applyControls(frame);
             return stage.render(host, mix, local, block,
-                [this, frame](const auto& decks, auto& plans) noexcept { resolve(frame, decks, plans); });
+                [this, frame](const auto& decks, auto& plans) noexcept { resolve(frame, decks, plans); },ProgrammeRenderStage::quantum,frame);
         });
     }
     struct Position {

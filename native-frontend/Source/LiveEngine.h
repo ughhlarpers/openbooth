@@ -322,6 +322,12 @@ private:
             const double bps=m["bps"];
             if(std::isfinite(bps)&&bps>0){
                 sourceFx.beatSeconds=std::clamp(1/bps,.15,3.);
+                const auto deadline=sourceDeadline(m);
+                const double phase=m["phase"];
+                if(deadline.frame&&std::isfinite(phase)){
+                    sourceFx.gridFrame=deadline.frame;
+                    sourceFx.phase=phase+deadline.preStartSeconds/sourceFx.beatSeconds;
+                }
                 submitSourceFx();
             }
             return;
@@ -364,7 +370,9 @@ private:
         if(node=="fx"){
             using Mode=experimental::BeatDelay::Mode;
             if(name=="fx"){
-                constexpr std::array available{Mode::delay,Mode::echo,Mode::pingPong,Mode::spiral};
+                constexpr std::array available{Mode::delay,Mode::echo,Mode::pingPong,Mode::spiral,
+                    Mode::bypass,Mode::bypass,Mode::bypass,Mode::bypass,Mode::bypass,Mode::filter,
+                    Mode::trans,Mode::bypass,Mode::bypass,Mode::bypass,Mode::tripletFilter};
                 sourceFx.mode=value>=0&&value<available.size()&&std::floor(value)==value
                     ?available[static_cast<std::size_t>(value)]:Mode::bypass;
             }

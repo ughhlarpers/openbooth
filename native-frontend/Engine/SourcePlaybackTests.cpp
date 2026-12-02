@@ -204,6 +204,65 @@ void spaceAndDubEcho() {
             "Space parameter changes late decay energy");
 }
 
+void phaseBeatEffects() {
+    using Mode=BeatDelay::Mode;
+    for(unsigned assignment:{1u,16u,2u}){
+        SourcePlayback engine(sampleRate,trackFrames*4*sizeof(float));
+        const auto epoch=engine.load(0,track(1,.125f,-.0625f));
+        SourcePlayback::Strip strip;
+        strip.fader=1;
+        SourcePlayback::Monitor monitor;
+        monitor.master=0;
+        monitor.cue[0]=true;
+        SourcePlayback::Transport active;
+        active.playing=true;
+        SourcePlayback::Fx fx;
+        fx.mode=Mode::trans;
+        fx.on=true;
+        fx.depth=1;
+        fx.beats=.0625;
+        fx.assignments=assignment;
+        fx.gridFrame=256;
+        fx.phase=256/(sampleRate*.5);
+        require(epoch&&engine.channel(0,strip)&&engine.monitor(monitor)&&engine.effect(fx)
+                &&engine.transport(0,epoch,active),"Trans setup");
+        Sink sink(engine);
+        std::size_t frame=0;
+        while(frame<5120){
+            sink.request(128);
+            require(sink.result==ProgrammeCallbackAdapter::Result::ok,"Trans render");
+            if(frame==3968||frame==4480){
+                const float expected=assignment==2||frame==4480?.125f:0.f;
+                require(std::abs(sink.lanes[0][127]-expected)<.001f,"Trans follows grid through open/closed phases");
+                require(sink.lanes[4][127]==.125f&&sink.lanes[5][127]==-.0625f&&sink.lanes[2][127]==0,
+                        "Trans leaves private CUE and muted mains");
+            }
+            frame+=128;
+        }
+        fx.bands=0;
+        require(engine.effect(fx),"Trans deselect all bands");
+        sink.request(128);
+        sink.expect(0,128,{.125f,-.0625f,0,0,.125f,-.0625f});
+    }
+    for(auto mode:{Mode::filter,Mode::tripletFilter}){
+        BeatDelay fx(48000);
+        BeatDelay::Settings p;
+        p.mode=mode;p.on=true;p.depth=1;p.beats=.5;
+        const std::uint64_t period=mode==Mode::filter?12000:8000;
+        for(int phase:{0,1,2}){
+            const auto frame=2*period+phase*period/4;
+            require(fx.prepare(p),"Warm Filter");
+            for(int i=0;i<6000;++i){float l=0,r=0;fx.addReturn(l,r,0,0);}
+            require(fx.prepare(p,frame),"Filter placed on phase");
+            float l=.5f,r=0;
+            fx.addReturn(l,r,0,0);
+            constexpr std::array expected{.0000307524f,.0019860384f,.1058650985f};
+            require(std::abs(l-expected[static_cast<std::size_t>(phase)])<1e-6f&&r==0,
+                    "Filter and Triplet Filter match reference impulse heads");
+        }
+    }
+}
+
 void outputRouting() {
     for(double rate : {44100.,48000.,96000.}) for(int channels : {2,4}) {
         SourcePlayback engine(rate, trackFrames * 4 * sizeof(float));
@@ -570,8 +629,9 @@ int main() {
         colorEffects();
         crushAndNoise();
         spaceAndDubEcho();
+        phaseBeatEffects();
         sourceDeadlines();
-        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; all six Sound Color modes and their programme/CUE routing; timed transport, loop, cancellation and replacement");
+        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; all six Sound Color modes and their programme/CUE routing; grid-locked Trans and Filters; timed transport, loop, cancellation and replacement");
         return 0;
     } catch(const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

@@ -1428,7 +1428,7 @@ public:
                 double pausedPosition=0;
                 int64 pauseDeadline=0;
                 var interruptedRecording;
-                bool recoveredRecording=false,colorFilter=false,colorSweep=false,colorNeutral=false,colorCrush=false,colorNoise=false,colorSpace=false,colorDub=false;
+                bool recoveredRecording=false,colorFilter=false,colorSweep=false,colorNeutral=false,colorCrush=false,colorNoise=false,colorSpace=false,colorDub=false,beatTrans=false;
                 var recoveredReport;
             };
             auto checks=std::make_shared<Checks>();
@@ -1442,7 +1442,7 @@ public:
                     {"recordedProgrammeOnly",checks->recorded},{"liveLoopEdit",checks->loop},{"liveMasterTempo",checks->tempo},{"liveNudge",checks->nudge},
                     {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"sourcePingPong",checks->pingPong},{"sourceSpiral",checks->spiral},{"timedWait",checks->waited},{"timedPause",checks->timed},{"wavFrames",checks->frames},{"recording",checks->recoveredReport},
                     {"interruptedRecording",checks->interruptedRecording},{"recoveredRecording",checks->recoveredRecording},
-                    {"sourceColorFilter",checks->colorFilter},{"sourceColorSweep",checks->colorSweep},{"sourceColorNeutral",checks->colorNeutral},{"sourceColorCrush",checks->colorCrush},{"sourceColorNoise",checks->colorNoise},{"sourceColorSpace",checks->colorSpace},{"sourceColorDubEcho",checks->colorDub}}));
+                    {"sourceColorFilter",checks->colorFilter},{"sourceColorSweep",checks->colorSweep},{"sourceColorNeutral",checks->colorNeutral},{"sourceColorCrush",checks->colorCrush},{"sourceColorNoise",checks->colorNoise},{"sourceColorSpace",checks->colorSpace},{"sourceColorDubEcho",checks->colorDub},{"sourceBeatTrans",checks->beatTrans}}));
                 if(!ok)setApplicationReturnValue(1);quit();
             };
             testTimer=std::make_unique<CallbackTimer>();
@@ -1656,7 +1656,19 @@ public:
                     AudioBuffer<float> audio(2,static_cast<int>(reader->lengthInSamples));
                     checks->colorDub&=reader->read(&audio,0,audio.getNumSamples(),0,true,true)
                         &&audio.getMagnitude(0,0,audio.getNumSamples())>.18f;
-                    finish(checks->colorDub,"Desktop source playback, recovery and all Sound Color FX verified");
+                    if(!checks->colorDub){finish(false,"Dub programme differs from dry CUE");return;}
+                    booth->channels[0].filter.setValue(.5,sendNotificationSync);
+                    booth->fx.effect.setSelectedId(11,sendNotificationSync);
+                    booth->fx.beats.setSelectedId(3,sendNotificationSync);
+                    booth->fx.depth.setValue(1,sendNotificationSync);
+                    booth->fx.on.setToggleState(true,dontSendNotification);
+                    booth->fx.on.onClick();
+                    checks->step=35;
+                }else if(checks->step==35&&state.programmePeak<.01&&std::abs(phones-.125)<1e-6){
+                    checks->step=36;
+                }else if(checks->step==36&&std::abs(state.programmePeak-.125)<1e-4&&std::abs(phones-.125)<1e-6&&state.mainsPeak==0){
+                    checks->beatTrans=true;
+                    finish(true,"Desktop source playback, recovery, Sound Color FX and Beat Trans verified");
                 }
             };
             testTimer->startTimer(10);return;

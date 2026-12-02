@@ -47,7 +47,7 @@ public:
     ProgrammeRenderStage(const ProgrammeRenderStage&)=delete;
     template<class BuildPlan>
     bool render(DeckRenderHost& host,const SharedMix& shared,const PrivateMonitor& local,
-                Buses out,BuildPlan&& build,std::size_t count=quantum)noexcept{
+                Buses out,BuildPlan&& build,std::size_t count=quantum,std::uint64_t firstFrame=0)noexcept{
         const std::array<std::span<float>,6> outputs{out.programme.left,out.programme.right,out.mains.left,out.mains.right,out.phones.left,out.phones.right};
         const auto quiet=[&]{for(auto stream:outputs)std::fill_n(stream.begin(),std::min(quantum,stream.size()),0.f);};
         if(rendering.test_and_set(std::memory_order_acquire)){quiet();return false;}
@@ -74,7 +74,7 @@ public:
         });
         if(!rendered){quiet();return false;}
         sumL.fill(0);sumR.fill(0);cueL.fill(0);cueR.fill(0);
-        const bool effects=delay&&delay->prepare(shared.fx);
+        const bool effects=delay&&delay->prepare(shared.fx,firstFrame);
         if(effects){sendL.fill(0);sendR.fill(0);}
         for(std::size_t d=0;d<4;++d){
             if(!scoped[d])continue;
