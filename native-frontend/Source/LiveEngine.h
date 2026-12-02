@@ -136,6 +136,11 @@ public:
         return sourceClassic[deck];
     }
 
+    bool sourceJogging(std::size_t deck) {
+        std::scoped_lock lock(stateMutex);
+        return sourceJog[deck];
+    }
+
     double sourcePhonesPeak() {
         std::scoped_lock lock(stateMutex);
         return phonesPeak;
@@ -152,6 +157,7 @@ private:
             state.rate = rate;
             phonesPeak = 0;
             sourceClassic = {};
+            sourceJog = {};
             frameAnchor = {};
             servoQueue.clear();
             anchorQueue.clear();
@@ -270,7 +276,7 @@ private:
     std::array<experimental::SourcePlayback::Strip,4> sourceStrips;
     experimental::SourcePlayback::Monitor sourceMonitor;
     double phonesPeak = 0; // stateMutex
-    std::array<bool,4> sourceClassic{}; // stateMutex
+    std::array<bool,4> sourceClassic{},sourceJog{}; // stateMutex
 
     void loadSource(const std::shared_ptr<Upload>& upload) {
         const auto deck = static_cast<std::size_t>(upload->deck);
@@ -316,6 +322,12 @@ private:
             }else if(kind=="loop" && epoch){
                 if(!source->setLoop(i,epoch,static_cast<bool>(m["active"]),m["startSec"],m["endSec"]))
                     throw std::runtime_error("Source loop command was rejected");
+            }else if(kind=="jog" && epoch){
+                if(!source->jog(i,epoch,m["active"],m["scratch"],m["hand"],m["deadStop"]))
+                    throw std::runtime_error("Source jog command was rejected");
+            }else if(kind=="jogmode" && epoch){
+                if(!source->setCdjMode(i,epoch,m["cdj"]))
+                    throw std::runtime_error("Source jog mode command was rejected");
             }else if(kind=="transport" && epoch){
                 experimental::SourcePlayback::Transport plan;
                 plan.position = m["pos"];
@@ -375,6 +387,7 @@ private:
                     const auto& p=report.positions[i];
                     state.decks[i]={p.seconds,p.playing,report.stamp,static_cast<int>(p.identity)};
                     sourceClassic[i]=p.classic;
+                    sourceJog[i]=p.jogging;
                 }
             }
             deadline=std::max(deadline+std::chrono::milliseconds(software?10:4),std::chrono::steady_clock::now());

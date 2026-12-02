@@ -176,6 +176,58 @@ void liveMasterTempo() {
     require(!engine.generatedPositions()[0].classic&&restored.first>restored.second*10,"live toggle restores direct pitch");
 }
 
+void liveJogControl() {
+    constexpr auto frames=static_cast<std::size_t>(sampleRate*3);
+    SourcePlayback engine(sampleRate,frames*3*sizeof(float));
+    auto pcm=std::make_unique<PreparedDeckPcm>();
+    pcm->identity=1;pcm->sampleRate=sampleRate;pcm->left.resize(frames);pcm->right.resize(frames);
+    for(std::size_t i=0;i<frames;++i){
+        pcm->left[i]=static_cast<float>(i)/static_cast<float>(frames);
+        pcm->right[i]=-pcm->left[i]/2;
+    }
+    const auto epoch=engine.load(0,std::move(pcm));
+    SourcePlayback::Strip open;
+    open.fader=1;
+    require(engine.channel(0,open)&&engine.transport(0,epoch,{.7,1,true}),"start jog fixture");
+    Sink sink(engine);
+    sink.request(128);
+    for(auto direction:{1,-1}){
+        const auto before=engine.generatedPositions()[0].seconds;
+        require(engine.jog(0,epoch,true,false,3.*direction,false),"start nudge");
+        for(int i=0;i<12;++i)sink.request(128);
+        const auto bend=engine.generatedPositions()[0];
+        require(bend.jogging&&bend.playing&&direction*(bend.seconds-before-12*128/sampleRate)>.003,
+                "nudge moves playhead in expected direction");
+        require(engine.jog(0,epoch,false,false,0,false),"release nudge");
+        for(int i=0;i<128&&engine.generatedPositions()[0].jogging;++i)sink.request(128);
+        require(!engine.generatedPositions()[0].jogging,"nudge settles");
+    }
+
+    require(engine.transport(0,epoch,{1,1,false}),"pause vinyl");
+    sink.request(128);
+    sink.expect(0,128,{});
+    require(engine.jog(0,epoch,true,true,-2,false),"reverse paused scratch");
+    for(int i=0;i<8;++i)sink.request(128);
+    const auto scratch=engine.generatedPositions()[0];
+    require(!scratch.playing&&scratch.jogging&&scratch.seconds<.955,"reverse scratch moves held playhead");
+    require(sink.lanes[0][0]>sink.lanes[0][127]&&sink.lanes[0][127]>.2f
+            &&std::abs(sink.lanes[1][127]+sink.lanes[0][127]/2)<1e-6,"reverse scratch generates stereo PCM");
+    require(engine.jog(0,epoch,false,false,0,true),"stop vinyl scratch");
+    sink.request(128);
+    require(!engine.generatedPositions()[0].jogging,"vinyl release settles immediately");
+    sink.expect(0,128,{});
+
+    require(engine.setCdjMode(0,epoch,true)&&engine.transport(0,epoch,{1.25,1,false}),"paused CDJ mode");
+    sink.request(128);
+    require(sink.lanes[0][0]>.3f,"CDJ pause repeats cue samples");
+    require(engine.transport(0,epoch,{.75,1,false}),"edit paused CDJ cue");
+    sink.request(128);
+    require(sink.lanes[0][0]>.15f&&sink.lanes[0][0]<.25f,"CDJ cue edit restarts repeat window");
+    require(engine.unload(0)&&!engine.jog(0,epoch,true,true,1,false),"ejected jog rejected");
+    sink.request(128);
+    sink.expect(0,128,{});
+}
+
 void exercise() {
     constexpr std::size_t trackBytes = trackFrames * 2 * sizeof(float);
     SourcePlayback engine(sampleRate, trackBytes * 6);
@@ -266,7 +318,8 @@ int main() {
         outputRouting();
         liveLoopControl();
         liveMasterTempo();
-        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo");
+        liveJogControl();
+        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue");
         return 0;
     } catch(const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

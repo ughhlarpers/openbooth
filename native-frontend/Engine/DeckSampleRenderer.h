@@ -44,7 +44,7 @@ public:
             // A paused CDJ deck auditions a fixed window ending at its anchor.
             // Restart reads fresh sampler history and never splices this window.
             if(path!=0 && !reset(query,correct))return {};
-            if(repeatCursor<0 || repeatCursor>=repeatLength){
+            if(input.discontinuous || repeatCursor<0 || repeatCursor>=repeatLength){
                 repeatStart=input.loop.wrap(input.position)-input.effectiveRate*repeatLength/query.outputRate;
                 repeatCursor=0;
             }

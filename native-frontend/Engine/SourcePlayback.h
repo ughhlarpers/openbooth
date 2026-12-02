@@ -1,5 +1,6 @@
 #pragma once
 #include "ProgrammeCallbackAdapter.h"
+#include "ResolvedDeckMotion.h"
 
 namespace syzygy::experimental {
 // Continuous source engine. One control producer owns PCM preparation and
@@ -73,6 +74,28 @@ public:
         command.masterTempo = enabled;
         return submit(command);
     }
+    bool jog(std::size_t deck, std::uint64_t epoch, bool active, bool scratch, double hand, bool deadStop) noexcept {
+        if(!current(deck,epoch)||!std::isfinite(hand))return false;
+        Control command;
+        command.kind = Kind::jog;
+        command.deck = deck;
+        command.epoch = epoch;
+        command.duration = sourceDuration[deck];
+        command.hand = std::clamp(hand,-7.5,7.5);
+        command.active = active;
+        command.scratch = scratch;
+        command.deadStop = deadStop;
+        return submit(command);
+    }
+    bool setCdjMode(std::size_t deck, std::uint64_t epoch, bool cdj) noexcept {
+        if(!current(deck,epoch))return false;
+        Control command;
+        command.kind = Kind::jogMode;
+        command.deck = deck;
+        command.epoch = epoch;
+        command.cdj = cdj;
+        return submit(command);
+    }
     bool channel(std::size_t deck, Strip value) noexcept {
         if(deck >= DeckRenderHost::deckCount) return false;
         for(auto v : {value.trim, value.low, value.mid, value.high, value.fader, value.curve})
@@ -101,7 +124,7 @@ public:
     struct Position {
         double seconds = 0;
         std::uint64_t identity = 0;
-        bool playing = false, classic = false;
+        bool playing = false, classic = false, jogging = false;
     };
     // Read by the consumer after process() returns. The value corresponds to
     // the end of the generated quantum, which can be ahead of delivery.
@@ -119,14 +142,15 @@ public:
     }
 
 private:
-    enum class Kind { transport, loop, masterTempo, channel, monitor };
+    enum class Kind { transport, loop, masterTempo, jog, jogMode, channel, monitor };
     struct Control {
         Kind kind{};
         std::size_t deck = 0;
         std::uint64_t epoch = 0;
         Transport motion;
         LoopSampleWindow loop;
-        bool masterTempo = false;
+        double duration = 0, hand = 0;
+        bool masterTempo = false, active = false, scratch = false, deadStop = false, cdj = false;
         Strip strip;
         Monitor local;
     };
@@ -134,7 +158,8 @@ private:
         Transport transport;
         LoopSampleWindow loop;
         std::uint64_t epoch = 0, frame = 0;
-        bool masterTempo = false, stretching = false;
+        ResolvedDeckMotion gesture;
+        bool masterTempo = false, stretching = false, gestureBound = false, cdj = false, restartCue = false;
     };
     static constexpr std::size_t quantum = ProgrammeRenderStage::quantum;
     static constexpr std::size_t capacity = 128;
@@ -163,6 +188,8 @@ private:
                 case Kind::transport:
                 case Kind::loop:
                 case Kind::masterTempo:
+                case Kind::jog:
+                case Kind::jogMode:
                     applyDeckControl(command,frame);
                     break;
                 case Kind::channel: mix.channels[command.deck] = command.strip; break;
@@ -183,6 +210,16 @@ private:
             state.transport = command.motion;
             state.loop.nominalRate = command.motion.rate;
             state.frame = frame;
+            state.gestureBound = false;
+            state.restartCue = true;
+        }else if(command.kind == Kind::jogMode) {
+            if(state.cdj!=command.cdj)state.restartCue=true;
+            state.cdj=command.cdj;
+            if(state.gestureBound)state.gesture.setPauseSound(pauseSound(state));
+        }else if(command.kind == Kind::jog) {
+            if(command.active&&!state.gestureBound)bindGesture(state,frame,command.duration);
+            if(state.gestureBound)
+                state.gesture.jog(static_cast<double>(frame)/outputRate,command.active,command.scratch,command.hand,command.deadStop);
         }else if(command.kind == Kind::masterTempo) {
             state.masterTempo = command.masterTempo;
         }else if(state.loop.enabled != command.loop.enabled || state.loop.start != command.loop.start ||
@@ -197,7 +234,58 @@ private:
             state.frame = frame;
             state.loop = command.loop;
             state.loop.nominalRate = transportState.rate;
+            if(state.gestureBound)state.gesture.updateGestureLoop(state.loop);
+            state.restartCue = true;
         }
+    }
+
+    static ResolvedDeckMotion::PauseSound pauseSound(const Motion& state) noexcept {
+        return state.cdj?ResolvedDeckMotion::PauseSound::repeatFrame:ResolvedDeckMotion::PauseSound::silence;
+    }
+    void bindGesture(Motion& state,std::uint64_t frame,double duration) noexcept {
+        const auto& t=state.transport;
+        const auto elapsed=static_cast<double>(frame-state.frame)/outputRate;
+        const auto at=static_cast<double>(frame)/outputRate;
+        const auto pos=t.position+(t.playing?elapsed*t.rate:0);
+        ResolvedDeckMotion::State motionState;
+        motionState.position=motionState.anchorPosition=pos;
+        motionState.anchorTime=at;
+        motionState.omega=t.playing?t.rate:0;
+        motionState.playing=t.playing;
+        state.gestureBound=state.gesture.reset(outputRate,duration,t.rate,motionState,state.loop,pauseSound(state));
+    }
+    bool resolveGesture(Motion& state,Position& latest,std::array<DeckSampleRenderer::Input,quantum>& samples,
+                        std::uint64_t frame,double duration,DeckRenderHost::Plan& plan) noexcept {
+        if(state.cdj&&!state.transport.playing&&!state.gestureBound)bindGesture(state,frame,duration);
+        if(!state.gestureBound)return false;
+        ResolvedDeckMotion::Anchor landed;
+        if(!state.gesture.beginQuantum(static_cast<double>(frame)/outputRate,quantum,landed)){
+            state.gestureBound=false;
+            return false;
+        }
+        if(landed.available){
+            state.transport.position=state.loop.wrap(landed.position);
+            state.frame=frame;
+            latest.seconds=state.transport.position;
+        }
+        const auto current=state.gesture.snapshot();
+        latest.jogging=current.active||current.settling;
+        if(!latest.jogging&&(!state.cdj||current.playing)){
+            state.gestureBound=false;
+            return false;
+        }
+        for(auto& sample:samples){
+            if(!state.gesture.nextFrame(sample))return true;
+            sample.bend=sample.bend&&state.masterTempo;
+        }
+        if(state.restartCue&&samples[0].repeatPausedFrame){
+            samples[0].discontinuous=true;
+            state.restartCue=false;
+        }
+        latest.seconds=std::clamp(state.loop.wrap(samples.back().position),0.,duration);
+        latest.playing=current.playing;
+        plan={state.epoch,samples,state.gesture.renderSamples()};
+        return true;
     }
 
     void resolve(std::uint64_t frame, const std::array<DeckRenderHost::DeckInfo, DeckRenderHost::deckCount>& decks,
@@ -213,8 +301,9 @@ private:
             latest.identity = info.identity;
             if(state.epoch != info.epoch) continue;
             latest.seconds = command.position;
-            if(!command.playing) continue;
             const double duration = static_cast<double>(info.frames) / info.rate;
+            if(resolveGesture(state,latest,inputs[deck],frame,duration,plans[deck]))continue;
+            if(!command.playing) continue;
             if(command.position > duration || (state.loop.enabled && state.loop.end > duration)) continue;
 
             const auto at = static_cast<double>(frame - state.frame) / outputRate;
