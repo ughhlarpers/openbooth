@@ -12,7 +12,7 @@ inline bool isUsbTrackDrag(const juce::var& value){
         && ((value["sourceKind"].toString()!="collection"&&value["sourceKind"].toString()!="onelibrary") || (value["contentId"].toString().isNotEmpty()&&value["contentId"].toString().length()<=128))
         && std::isfinite(id) && id>0 && id<=2147483647 && id==std::floor(id);
 }
-class UsbBrowser final : public juce::Component, public juce::TableListBoxModel {
+class UsbBrowser final : public juce::Component, public juce::TableListBoxModel, private juce::Timer {
 public:
     juce::ComboBox drives,playlists,target;
     juce::TextEditor search;
@@ -27,6 +27,8 @@ public:
     std::vector<juce::String> searchIndex;
     std::unordered_map<int,int> trackIndexById;
     bool searchIndexValid=false,trackIndexValid=false;
+    size_t indexCursor=0;
+    static constexpr int indexChunk=8000;
     std::function<void()> refreshRequested,chooseRequested;
     std::function<void(juce::File)> openRequested;
     std::function<void(juce::File,int,int,juce::String)> loadRequested;
@@ -45,11 +47,18 @@ public:
         for(size_t i=0;i<roots.size();++i)if(roots[i]==previous){drives.setSelectedId(static_cast<int>(i+1));return;}
         if(roots.size()==1)drives.setSelectedId(1);else{int onlyUsb=-1;for(size_t i=0;i<roots.size();++i)if(!roots[i].hasFileExtension("db")){if(onlyUsb>=0){onlyUsb=-2;break;}onlyUsb=static_cast<int>(i);}if(onlyUsb>=0)drives.setSelectedId(onlyUsb+1);}
     }
-    void buildSearchIndex(){searchIndex.clear();auto* tracks=catalog["tracks"].getArray();if(!tracks){searchIndexValid=true;return;}
-        searchIndex.reserve(static_cast<size_t>(tracks->size()));
-        for(int i=0;i<tracks->size();++i){const auto& track=(*tracks)[i];
+    void timerCallback()override{
+        if(searchIndexValid){stopTimer();return;}
+        auto* tracks=catalog["tracks"].getArray();
+        if(!tracks){searchIndexValid=true;stopTimer();return;}
+        const auto total=tracks->size();
+        if(indexCursor==0)searchIndex.reserve(static_cast<size_t>(total));
+        const auto end=std::min(total,static_cast<int>(indexCursor)+indexChunk);
+        for(int i=static_cast<int>(indexCursor);i<end;++i){const auto& track=(*tracks)[i];
             searchIndex.push_back((track["title"].toString()+" "+track["artist"].toString()).toLowerCase());}
-        searchIndexValid=true;}
+        indexCursor=static_cast<size_t>(end);
+        if(static_cast<int>(indexCursor)>=total){searchIndexValid=true;stopTimer();}
+    }
     void buildTrackIndex(){trackIndexById.clear();auto* tracks=catalog["tracks"].getArray();if(!tracks){trackIndexValid=true;return;}
         trackIndexById.reserve(static_cast<size_t>(tracks->size()));
         for(int i=0;i<tracks->size();++i)trackIndexById[static_cast<int>((*tracks)[i]["id"])]=i;
@@ -72,6 +81,12 @@ public:
             std::vector<juce::String>().swap(searchIndex);
             std::unordered_map<int,int>().swap(trackIndexById);
             searchIndexValid=false;trackIndexValid=false;
+            indexCursor=0;
+            startTimer(1);
+        }else if(searchIndexValid){
+            stopTimer();
+        }else if(!isTimerRunning()){
+            startTimer(1);
         }
         playlists.clear(juce::dontSendNotification);playlists.addItem("ALL TRACKS",1);
         if(auto* rows=catalog["playlists"].getArray())for(int i=0;i<rows->size();++i)if(!static_cast<bool>((*rows)[i]["isFolder"])){
@@ -82,7 +97,6 @@ public:
     void filter(){visible.clear();auto* tracks=catalog["tracks"].getArray();if(!tracks){table.updateContent();return;}
         const auto query=search.getText().trim().toLowerCase();std::vector<int> candidates;
         const int selected=playlists.getSelectedId()-2;
-        if(!query.isEmpty()&&!searchIndexValid)buildSearchIndex();
         if(selected>=0&&!trackIndexValid)buildTrackIndex();
         if(selected>=0)if(auto* list=catalog["playlists"].getArray())if(selected<list->size()){
             const auto id=static_cast<int>((*list)[selected]["id"]);std::vector<std::pair<int,int>> ordered;
@@ -90,8 +104,17 @@ public:
             std::sort(ordered.begin(),ordered.end());
             for(const auto& [order,track]:ordered){juce::ignoreUnused(order);const auto found=trackIndexById.find(track);if(found!=trackIndexById.end())candidates.push_back(found->second);}}
         if(selected<0)for(int i=0;i<tracks->size();++i)candidates.push_back(i);
+        const auto indexedCount=searchIndex.size();
         for(int i:candidates){
-            if(!query.isEmpty()&&!searchIndex[static_cast<size_t>(i)].contains(query))continue;
+            if(!query.isEmpty()){
+                if(static_cast<size_t>(i)<indexedCount){
+                    if(!searchIndex[static_cast<size_t>(i)].contains(query))continue;
+                }else{
+                    const auto& track=(*tracks)[i];
+                    if(!track["title"].toString().containsIgnoreCase(query)
+                        &&!track["artist"].toString().containsIgnoreCase(query))continue;
+                }
+            }
             visible.push_back(i);}
         table.updateContent();table.repaint();status.setText(juce::String(static_cast<int>(visible.size()))+" tracks | read-only "+juce::String(catalog["sourceKind"].toString()=="collection"?"rekordbox collection":catalog["sourceKind"].toString()=="onelibrary"?"OneLibrary export":"rekordbox export"),juce::dontSendNotification);}
     int getNumRows()override{return static_cast<int>(visible.size());}

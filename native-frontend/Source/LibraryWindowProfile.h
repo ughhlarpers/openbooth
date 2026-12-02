@@ -154,7 +154,7 @@ class LibraryWindowProfile final : private Timer {
         juce::Timer::callAfterDelay(40,[this,flag,blockMs,displayMs,visible]{
             if(!flag->load())return;
             const auto gaps=loopProbe.report();
-            auto row=syzygy::object({{"operation","first-search"},
+            auto row=syzygy::object({{"operation","first-search-cold"},
                 {"wallMs",blockMs},{"mainThreadBlockMs",blockMs},
                 {"firstKeyToRowsMs",blockMs},{"firstKeyToDisplayMs",blockMs+displayMs},
                 {"displayMs",displayMs},{"visibleRows",static_cast<int>(visible)},
@@ -162,8 +162,64 @@ class LibraryWindowProfile final : private Timer {
                 {"callbackGaps",gaps},{"resources",resourceSummary()}});
             profilePass&=visible==1;
             results.add(row);
-            runProfile();
+            waitForIndex();
         });
+    }
+    void waitForIndex(int remaining=100){
+        if(booth.library.searchIndexValid||remaining<=0){runWarmFirstSearch();return;}
+        const auto flag=alive;
+        juce::Timer::callAfterDelay(10,[this,flag,remaining]{
+            if(flag->load())waitForIndex(remaining-1);
+        });
+    }
+    void runWarmFirstSearch(){
+        auto& library=booth.library;
+        const auto expected=expectedSearchCount("Artist 42");
+        loopProbe.gaps.clear();
+        const auto blockBegan=now();
+        library.search.setText("Artist 42",false);
+        library.filter();
+        const auto blockMs=now()-blockBegan;
+        const auto visible=library.visible.size();
+        const auto displayStarted=now();
+        booth.createComponentSnapshot(booth.getLocalBounds(),true,1.f);
+        const auto displayMs=now()-displayStarted;
+        const auto flag=alive;
+        juce::Timer::callAfterDelay(40,[this,flag,blockMs,displayMs,visible,expected]{
+            if(!flag->load())return;
+            const auto gaps=loopProbe.report();
+            auto row=syzygy::object({{"operation","first-search-warm"},
+                {"wallMs",blockMs},{"mainThreadBlockMs",blockMs},
+                {"firstKeyToRowsMs",blockMs},{"firstKeyToDisplayMs",blockMs+displayMs},
+                {"displayMs",displayMs},{"visibleRows",static_cast<int>(visible)},
+                {"expectedVisible",expected},{"countOk",static_cast<int>(visible)==expected},
+                {"callbackGaps",gaps},{"resources",resourceSummary()}});
+            profilePass&=static_cast<int>(visible)==expected;
+            results.add(row);
+            runRapidTyping();
+        });
+    }
+    void runRapidTyping(){
+        auto& library=booth.library;
+        const juce::String query="Artist 42";
+        const auto expected=expectedSearchCount(query);
+        std::vector<double> perKey;
+        library.search.setText({},false);
+        for(int n=1;n<=query.length();++n){
+            const auto began=now();
+            library.search.setText(query.substring(0,n),false);
+            library.filter();
+            perKey.push_back(now()-began);
+        }
+        const auto total=std::accumulate(perKey.begin(),perKey.end(),0.);
+        std::sort(perKey.begin(),perKey.end());
+        const auto median=perKey.empty()?0.:perKey[(perKey.size()-1)/2];
+        const bool pass=library.visible.size()==expected;
+        results.add(syzygy::object({{"operation","rapid-typing"},{"keys",query.length()},
+            {"totalMs",total},{"medianMs",median},{"finalVisible",static_cast<int>(library.visible.size())},
+            {"expected",expected},{"pass",pass}}));
+        profilePass&=pass;
+        runProfile();
     }
     void runProfile(){
         auto& library=booth.library;
@@ -306,6 +362,29 @@ class LibraryWindowProfile final : private Timer {
             {"smallSearch",smallSearch},{"smallPlaylistOrder",smallOrder},
             {"duplicateIdUsesLast",duplicateLast},{"frozenDragIdentity",duplicateDragStable},
             {"pass",smallChecks}}));
+
+        // Active-filter refresh, source switch and panel close must not let old
+        // rows survive into the current view.
+        library.playlists.setSelectedId(1,juce::dontSendNotification);
+        library.search.setText("Dup First",false);library.filter();
+        const auto activeBefore=library.visible.size();
+        library.setCatalog(duplicateCatalog,true);
+        const bool refreshActive=library.visible.size()==activeBefore&&activeBefore==1;
+        juce::Array<juce::var> emptyTracks,emptyPlaylists,emptyEntries;
+        auto emptyCatalog=syzygy::object({{"sourceKind","usb"},{"tracks",emptyTracks},
+            {"playlists",emptyPlaylists},{"entries",emptyEntries}});
+        library.setCatalog(emptyCatalog);
+        const bool emptySwitch=library.visible.empty()&&library.getNumRows()==0;
+        library.setCatalog(duplicateCatalog);library.search.setText("Dup First",false);library.filter();
+        const bool restored=library.visible.size()==1;
+        booth.libraryOpen=false;library.setVisible(false);booth.resized();
+        library.setVisible(true);booth.libraryOpen=true;booth.resized();
+        const bool panelReopen=library.getNumRows()==1&&library.visible.size()==1;
+        const bool edge=refreshActive&&emptySwitch&&restored&&panelReopen;
+        profilePass&=edge;
+        results.add(syzygy::object({{"operation","refresh-source-switch-panel-close"},
+            {"refreshActive",refreshActive},{"emptySwitch",emptySwitch},
+            {"restored",restored},{"panelReopen",panelReopen},{"pass",edge}}));
 
         const auto state=booth.engine.snapshot();
         syzygy::writeJson(output,syzygy::object({{"status",profilePass?"PASS":"FAIL"},
