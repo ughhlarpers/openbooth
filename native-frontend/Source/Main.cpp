@@ -1436,7 +1436,7 @@ public:
                 bool recorded=false,privateCue=false,seek=false,loop=false,tempo=false,nudge=false,scratch=false,echo=false,pingPong=false,spiral=false,waited=false,timed=false;
                 int64 frames=0;
                 double pausedPosition=0;
-                int64 pauseDeadline=0;
+                int64 pauseIssued=0,pauseDeadline=0;
                 var interruptedRecording;
                 bool recoveredRecording=false,colorFilter=false,colorSweep=false,colorNeutral=false,colorCrush=false,colorNoise=false,colorSpace=false,colorDub=false,beatTrans=false;
                 unsigned beatRepeats=0,beatModulations=0;
@@ -1465,11 +1465,15 @@ public:
                 if(!ok)setApplicationReturnValue(1);quit();
             };
             testTimer=std::make_unique<CallbackTimer>();
-            testTimer->action=[this,booth,wav,interrupted,recovered,dub,began,checks,finish]{
+            testTimer->action=[this,booth,wav,interrupted,recovered,dub,began,checks,finish,
+                               observedStep=-1,stepBegan=began]() mutable {
+                const auto now=Time::getMillisecondCounterHiRes();
+                if(observedStep!=checks->step){observedStep=checks->step;stepBegan=now;}
                 const auto state=booth->engine.snapshot();
                 const auto phones=booth->engine.sourcePhonesPeak();
-                if((!state.error.isEmpty()&&checks->step<20)||Time::getMillisecondCounterHiRes()-began>12000){
-                    finish(false,state.error.isEmpty()?booth->status.getText():state.error);return;
+                if(!state.error.isEmpty()&&checks->step<20){finish(false,state.error);return;}
+                if(now-began>35000||now-stepBegan>5000){
+                    finish(false,"Playback check timed out at step "+String(checks->step)+" | "+booth->status.getText());return;
                 }
                 if(checks->step==0&&state.decks[0].playing&&booth->decks[1].engineReady){
                     booth->channels[1].cue.setToggleState(true,dontSendNotification);
@@ -1559,24 +1563,31 @@ public:
                     checks->step=16;
                 }else if(checks->step==16&&state.programmePeak>.19&&state.mainsPeak==0&&phones==0){
                     checks->spiral=true;
-                    checks->pauseDeadline=booth->engine.nowNs()+200000000;
+                    checks->pauseIssued=booth->engine.nowNs();
+                    checks->pauseDeadline=checks->pauseIssued+400000000;
                     booth->engine.command(syzygy::object({{"t","transport"},{"deck",0},{"pos",state.decks[0].pos},
                         {"rate",1.06},{"playing",false},{"at_ns",checks->pauseDeadline}}));
                     checks->step=17;
                 }else if(checks->step==17){
-                    const auto remaining=checks->pauseDeadline-booth->engine.nowNs();
-                    if(remaining>50000000&&remaining<130000000){
+                    // Compare deck state with the render report's time. The
+                    // message timer can skip ticks on a busy host.
+                    const auto reportedAt=state.decks[0].hostNs;
+                    if(reportedAt>=checks->pauseIssued+10000000&&reportedAt<checks->pauseDeadline-10000000){
                         if(!state.decks[0].playing){finish(false,"Timed pause fired early");return;}
                         checks->waited=true;
                     }
-                    if(checks->waited&&remaining<0&&!state.decks[0].playing){
+                    if(checks->waited&&reportedAt>=checks->pauseDeadline+10000000&&!state.decks[0].playing){
                         checks->timed=true;
                         booth->fx.on.setToggleState(false,dontSendNotification);
                         booth->fx.on.onClick();
                         booth->decks[0].transport(.6,true,false);
                         checks->step=18;
                     }
-                }else if(checks->step==18&&state.decks[0].playing&&std::abs(state.programmePeak-.125)<1e-6){
+                // The preceding effect can still contribute a small tail. This
+                // gate only arms the interruption test. The recovered WAV is
+                // checked sample-for-sample against the dry signal in step 23.
+                }else if(checks->step==18&&state.decks[0].playing&&std::abs(state.programmePeak-.125)<1e-5
+                         &&state.mainsPeak==0&&phones==0){
                     booth->startRecording(interrupted);
                     checks->step=19;
                 }else if(checks->step==19&&booth->recording&&booth->engine.recorder.framesAccepted()>=4800){
@@ -2414,7 +2425,9 @@ private:
                     if(!service.startsWith("http://127.0.0.1:")||!port.containsOnly("0123456789")||
                        port.getIntValue()<=0||port.getIntValue()>65535)
                         throw std::runtime_error("Source room acceptance requires a loopback test service");
-                    config.getDynamicObject()->setProperty("direct",false);
+                    // Only the explicit loopback acceptance variant opts
+                    // into direct, host-candidate connections.
+                    config.getDynamicObject()->setProperty("direct",config["sourceDirect"]==var(true));
                     config.getDynamicObject()->setProperty("iceServers",Array<var>{});
                     booth->master.setValue(0,dontSendNotification);
                    #else
