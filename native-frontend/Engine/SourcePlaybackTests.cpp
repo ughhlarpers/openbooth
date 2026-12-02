@@ -405,6 +405,45 @@ void shimmerBeatEffect() {
     }
 }
 
+void pitchBeatEffect() {
+    BeatDelay effect(48000);
+    BeatDelay::Settings settings;
+    settings.mode=BeatDelay::Mode::pitch;
+    settings.assignments=0;
+    settings.depth=1;
+    settings.on=true;
+    settings.time=1;
+    constexpr std::array<unsigned,4> taps{8704,9472,10240,11008};
+    constexpr std::array<float,4> peaks{.083170573f,.208170573f,.166829427f,.041829427f};
+    std::size_t tap=0;
+    for(unsigned frame=0;frame<=taps.back();++frame){
+        if(frame%128==0)require(effect.prepare(settings,frame),"Prepare Pitch");
+        float left=frame==8192?.25f:0,right=-.5f*left;
+        effect.addReturn(left,right,left,right);
+        const auto expected=tap<taps.size()&&frame==taps[tap]?peaks[tap++]:0.f;
+        require(std::abs(left-expected)<1e-7f&&std::abs(right+.5f*expected)<1e-7f,
+                "Pitch octave-up tap timing, equal stereo blend and no dry leak");
+    }
+
+    // Select Pitch with the effect off, then engage with a full history.
+    // Compare against samples from the prepared reference's transition.
+    BeatDelay loaded(48000);
+    settings.on=false;
+    settings.time=.5;
+    for(unsigned frame=0;frame<17501;++frame){
+        if(frame==8192)settings.on=true;
+        if(frame==16384)settings.time=1./3.;
+        if(frame%128==0)require(loaded.prepare(settings,frame),"Maintain Pitch history");
+        constexpr double tau=6.283185307179586;
+        const auto dry=static_cast<float>(.2*std::sin(tau*440*frame/48000)+.03*std::sin(tau*121*frame/48000));
+        float left=dry,right=0;
+        loaded.addReturn(left,right,left,right);
+        require(right==0,"Pitch does not crossfeed stereo");
+        if(frame<8192||frame>=16384)require(left==dry,"Pitch is dry when off or set to zero semitones");
+        if(frame==8400)require(std::abs(left-.1359142065f)<1e-7f,"Pitch uses warm history on engagement");
+    }
+}
+
 void vinylBrake() {
     using Mode=BeatDelay::Mode;
     BeatDelay effect(48000);
@@ -814,8 +853,9 @@ int main() {
         vinylBrake();
         plateReverb();
         shimmerBeatEffect();
+        pitchBeatEffect();
         sourceDeadlines();
-        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; all six Sound Color modes and their programme/CUE routing; grid-locked Trans and Filters; Roll, Triplet Roll and Helix capture/release; Flanger and Phaser impulse responses; Vinyl Brake slowdown and routing; Reverb stereo reflection and release; Shimmer octave feedback and bounded tail; timed transport, loop, cancellation and replacement");
+        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; all six Sound Color modes and their programme/CUE routing; grid-locked Trans and Filters; Roll, Triplet Roll and Helix capture/release; Flanger and Phaser impulse responses; Vinyl Brake slowdown and routing; Reverb stereo reflection and release; Shimmer octave feedback and bounded tail; Pitch taps and switching; timed transport, loop, cancellation and replacement");
         return 0;
     } catch(const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());
