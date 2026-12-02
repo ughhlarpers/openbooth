@@ -2422,12 +2422,13 @@ private:
                    #if defined(SYZYGY_SOURCE_ONLY)
                     const auto service=config["service"].toString();
                     const auto port=service.fromFirstOccurrenceOf("http://127.0.0.1:",false,false);
-                    if(!service.startsWith("http://127.0.0.1:")||!port.containsOnly("0123456789")||
-                       port.getIntValue()<=0||port.getIntValue()>65535)
-                        throw std::runtime_error("Source room acceptance requires a loopback test service");
-                    // Only the explicit loopback acceptance variant opts
-                    // into direct, host-candidate connections.
-                    config.getDynamicObject()->setProperty("direct",config["sourceDirect"]==var(true));
+                    const bool loopback=service.startsWith("http://127.0.0.1:")&&port.containsOnly("0123456789")
+                        &&port.getIntValue()>0&&port.getIntValue()<=65535;
+                    const bool publicRelay=config["sourcePublicRelay"]==var(true)&&service=="https://rooms.alexspi.nz";
+                    if(!loopback&&!publicRelay)
+                        throw std::runtime_error("Source room acceptance requires loopback or the explicit Syzygy public relay");
+                    // Direct host-candidate tests remain loopback-only.
+                    config.getDynamicObject()->setProperty("direct",loopback&&config["sourceDirect"]==var(true));
                     config.getDynamicObject()->setProperty("iceServers",Array<var>{});
                     booth->master.setValue(0,dontSendNotification);
                    #else

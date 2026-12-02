@@ -1,0 +1,170 @@
+name: Mixed-platform Internet room acceptance
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/mixed-os-room.yml'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: syzygy-public-room-acceptance
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.event.repository.private && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            runtime: windows
+          - os: macos-15
+            runtime: mac
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: juce-framework/JUCE
+          ref: 29396c22c93392d6738e021b83196283d6e4d850 # 8.0.12
+          path: ci-juce
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Build source-only Windows runtime
+        if: runner.os == 'Windows'
+        run: |
+          python native-frontend/tools/build.py --source-only --juce ci-juce --node (Get-Command node.exe).Source --build ci-native
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -LiteralPath 'ci-native/SyzygyNative_artefacts/Release' -DestinationPath runtime.zip
+      - name: Build source-only Apple Silicon app
+        if: runner.os == 'macOS'
+        run: |
+          python3 native-frontend/tools/build.py --source-only --juce ci-juce --node "$(command -v node)" --build ci-native
+          ditto -c -k --keepParent "ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app" runtime.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: wan-runtime-${{ matrix.runtime }}
+          path: runtime.zip
+          retention-days: 1
+          if-no-files-found: error
+
+  guest:
+    needs: prepare
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: wan-runtime-windows
+      - name: Unpack and announce ready
+        run: |
+          Expand-Archive -LiteralPath runtime.zip -DestinationPath runtime
+          Set-Content -LiteralPath guest-ready.txt -Value 'ready'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: guest-ready
+          path: guest-ready.txt
+          retention-days: 1
+      - name: Wait for the Mac room code
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash native-frontend/tools/wait-room-artifact.sh room-rendezvous
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: room-rendezvous
+      - name: Receive the track and start shared playback
+        run: |
+          python native-frontend/tools/mixed-room-acceptance.py guest --exe 'runtime/Release/Syzygy Native Preview.exe' --out guest --rendezvous room.json
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: guest-evidence
+          path: guest/result.json
+          retention-days: 7
+
+  host:
+    needs: prepare
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: wan-runtime-mac
+      - name: Open a room after Windows announces ready
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ditto -x -k runtime.zip runtime
+          bash native-frontend/tools/wait-room-artifact.sh guest-ready
+          unset GH_TOKEN
+          exe="runtime/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
+          nohup python3 native-frontend/tools/mixed-room-acceptance.py host --exe "$exe" --out host --rendezvous room.json >host.log 2>&1 </dev/null &
+          for ((i=0; i<75; ++i)); do
+            if [[ -s room.json ]]; then exit 0; fi
+            if ! kill -0 "$!" 2>/dev/null; then cat host.log; exit 1; fi
+            sleep .2
+          done
+          exit 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: room-rendezvous
+          path: room.json
+          retention-days: 1
+          if-no-files-found: error
+      - name: Wait for the Mac programme recording
+        run: |
+          for ((i=0; i<75; ++i)); do
+            if [[ -s host/result.json ]]; then
+              python3 -c 'import json; assert json.load(open("host/result.json"))["status"] == "PASS"'
+              exit
+            fi
+            sleep 1
+          done
+          cat host.log
+          exit 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: host-evidence
+          path: host/result.json
+          retention-days: 7
+
+  compare:
+    needs: [host, guest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: '*-evidence'
+      - run: |
+          python3 native-frontend/tools/mixed-room-acceptance.py compare --host host-evidence/result.json --guest guest-evidence/result.json --out alignment.json
+          cat alignment.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: wan-alignment
+          path: alignment.json
+          retention-days: 7
