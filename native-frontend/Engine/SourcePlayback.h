@@ -20,7 +20,9 @@ public:
     struct Deadline {
         std::uint64_t frame;
         bool immediate;
-        constexpr Deadline(std::uint64_t target=0,bool launch=true) noexcept : frame(target),immediate(launch) {}
+        double preStartSeconds;
+        constexpr Deadline(std::uint64_t target=0,bool launch=true,double preStart=0) noexcept
+            : frame(target),immediate(launch),preStartSeconds(preStart) {}
     };
 
     SourcePlayback(double rate, std::size_t pcmBudget)
@@ -106,6 +108,15 @@ public:
         command.cdj = cdj;
         return submit(command);
     }
+    bool setClockTrim(std::size_t deck, std::uint64_t epoch, double trim) noexcept {
+        if(!current(deck,epoch)||!std::isfinite(trim)||trim<.9997||trim>1.0003)return false;
+        Control command;
+        command.kind=Kind::clockTrim;
+        command.deck=deck;
+        command.epoch=epoch;
+        command.trim=trim;
+        return submit(command);
+    }
     bool channel(std::size_t deck, Strip value) noexcept {
         if(deck >= DeckRenderHost::deckCount) return false;
         for(auto v : {value.trim, value.low, value.mid, value.high, value.fader, value.curve})
@@ -141,7 +152,7 @@ public:
         });
     }
     struct Position {
-        double seconds = 0;
+        double seconds = 0, raw = 0, trim = 1;
         std::uint64_t identity = 0;
         bool playing = false, classic = false, jogging = false;
     };
@@ -161,7 +172,7 @@ public:
     }
 
 private:
-    enum class Kind { transport, loop, masterTempo, jog, jogMode, channel, monitor, effect };
+    enum class Kind { transport, loop, masterTempo, clockTrim, jog, jogMode, channel, monitor, effect };
     struct Control {
         Kind kind{};
         std::size_t deck = 0;
@@ -169,7 +180,7 @@ private:
         Transport motion;
         Deadline deadline;
         LoopSampleWindow loop;
-        double duration = 0, hand = 0;
+        double duration = 0, hand = 0, trim = 1;
         bool masterTempo = false, active = false, scratch = false, deadStop = false, cdj = false;
         Strip strip;
         Monitor local;
@@ -180,6 +191,7 @@ private:
         LoopSampleWindow loop;
         std::uint64_t epoch = 0, frame = 0;
         ResolvedDeckMotion gesture;
+        double trim = 1;
         bool masterTempo = false, stretching = false, gestureBound = false, cdj = false, restartCue = false;
     };
     static constexpr std::size_t quantum = ProgrammeRenderStage::quantum;
@@ -263,6 +275,7 @@ private:
                     acceptPlacement(command,frame);
                     break;
                 case Kind::masterTempo:
+                case Kind::clockTrim:
                 case Kind::jog:
                 case Kind::jogMode:
                     applyDeckControl(command,frame);
@@ -290,10 +303,11 @@ private:
             state.transport = command.motion;
             state.loop.nominalRate = command.motion.rate;
             if(command.deadline.frame&&state.transport.playing){
-                const auto late=static_cast<double>(frame-command.deadline.frame)/outputRate;
+                const auto late=command.deadline.preStartSeconds+
+                    static_cast<double>(frame-command.deadline.frame)/outputRate;
                 if(!command.deadline.immediate||late>=.15){
-                    const auto position=state.transport.position+late*state.transport.rate;
-                    state.transport.position=std::clamp(state.loop.wrap(position),0.,command.duration);
+                    const auto position=state.transport.position+late*state.transport.rate*state.trim;
+                    state.transport.position=state.loop.enabled?position:std::clamp(position,0.,command.duration);
                 }
             }
             state.frame = frame;
@@ -307,6 +321,13 @@ private:
             if(command.active&&!state.gestureBound)bindGesture(state,frame,command.duration);
             if(state.gestureBound)
                 state.gesture.jog(static_cast<double>(frame)/outputRate,command.active,command.scratch,command.hand,command.deadStop);
+        }else if(command.kind == Kind::clockTrim) {
+            if(state.transport.playing){
+                const auto elapsed=static_cast<double>(frame-state.frame)/outputRate;
+                state.transport.position+=elapsed*state.transport.rate*state.trim;
+            }
+            state.frame=frame;
+            state.trim=command.trim;
         }else if(command.kind == Kind::masterTempo) {
             state.masterTempo = command.masterTempo;
         }else if(state.loop.enabled != command.loop.enabled || state.loop.start != command.loop.start ||
@@ -316,7 +337,7 @@ private:
             auto& transportState = state.transport;
             if(transportState.playing) {
                 const auto elapsed = static_cast<double>(frame - state.frame) / outputRate;
-                transportState.position = state.loop.wrap(transportState.position + elapsed * transportState.rate);
+                transportState.position = state.loop.wrap(transportState.position + elapsed * transportState.rate * state.trim);
             }
             state.frame = frame;
             state.loop = command.loop;
@@ -333,13 +354,15 @@ private:
         const auto& t=state.transport;
         const auto elapsed=static_cast<double>(frame-state.frame)/outputRate;
         const auto at=static_cast<double>(frame)/outputRate;
-        const auto pos=t.position+(t.playing?elapsed*t.rate:0);
+        if(t.rate<.5)return;
+        const auto effective=t.rate*state.trim;
+        const auto pos=t.position+(t.playing?elapsed*effective:0);
         ResolvedDeckMotion::State motionState;
         motionState.position=motionState.anchorPosition=pos;
         motionState.anchorTime=at;
-        motionState.omega=t.playing?t.rate:0;
+        motionState.omega=t.playing?effective:0;
         motionState.playing=t.playing;
-        state.gestureBound=state.gesture.reset(outputRate,duration,t.rate,motionState,state.loop,pauseSound(state));
+        state.gestureBound=state.gesture.reset(outputRate,duration,std::clamp(effective,.5,2.),motionState,state.loop,pauseSound(state));
     }
     bool resolveGesture(Motion& state,Position& latest,std::array<DeckSampleRenderer::Input,quantum>& samples,
                         std::uint64_t frame,double duration,DeckRenderHost::Plan& plan) noexcept {
@@ -369,7 +392,8 @@ private:
             samples[0].discontinuous=true;
             state.restartCue=false;
         }
-        latest.seconds=std::clamp(state.loop.wrap(samples.back().position),0.,duration);
+        latest.raw=samples.back().position;
+        latest.seconds=std::clamp(state.loop.wrap(latest.raw),0.,duration);
         latest.playing=current.playing;
         plan={state.epoch,samples,state.gesture.renderSamples()};
         return true;
@@ -387,17 +411,20 @@ private:
             const auto& command = state.transport;
             latest.identity = info.identity;
             if(state.epoch != info.epoch) continue;
-            latest.seconds = command.position;
+            latest.raw = command.position;
+            latest.seconds = std::clamp(state.loop.wrap(latest.raw),0.,static_cast<double>(info.frames)/info.rate);
+            latest.trim = state.trim;
             const double duration = static_cast<double>(info.frames) / info.rate;
             if(resolveGesture(state,latest,inputs[deck],frame,duration,plans[deck]))continue;
             if(!command.playing) continue;
-            if(command.position > duration || (state.loop.enabled && state.loop.end > duration)) continue;
+            if(state.loop.enabled && state.loop.end > duration) continue;
 
             const auto at = static_cast<double>(frame - state.frame) / outputRate;
-            const auto start = command.position + at * command.rate;
+            const auto effective=command.rate*state.trim;
+            const auto start = command.position + at * effective;
             if(!state.loop.enabled && (start >= duration || start < 0)) {
                 state.transport.playing = false;
-                state.transport.position = latest.seconds = std::clamp(start, 0., duration);
+                state.transport.position = latest.raw = latest.seconds = std::clamp(start, 0., duration);
                 continue;
             }
             const auto difference = std::abs(command.rate - 1);
@@ -406,13 +433,14 @@ private:
                 auto& input = inputs[deck][i];
                 input = {};
                 input.beforeStep = input.position = command.position +
-                    (at + static_cast<double>(i) / outputRate) * command.rate;
-                input.velocity = input.effectiveRate = command.rate;
+                    (at + static_cast<double>(i) / outputRate) * effective;
+                input.velocity = input.effectiveRate = effective;
                 input.steady = state.stretching;
                 input.loop = state.loop;
             }
             const auto next = command.position +
-                (at + static_cast<double>(quantum) / outputRate) * command.rate;
+                (at + static_cast<double>(quantum) / outputRate) * effective;
+            latest.raw = next;
             latest.seconds = std::clamp(state.loop.wrap(next), 0., duration);
             latest.classic = state.stretching;
             latest.playing = true;

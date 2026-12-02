@@ -43,12 +43,17 @@ public:
 
     void audioDeviceIOCallbackWithContext(const float* const*, int, float* const* output, int outputs,
                                          int frames, const juce::AudioIODeviceCallbackContext&) override {
+        const auto now=std::chrono::steady_clock::now().time_since_epoch();
+        renderAt(output,outputs,frames,std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+    }
+
+    // Test output supplies the synthetic callback's intended cadence. The
+    // device callback above retains its measured local monotonic timestamp.
+    void renderAt(float* const* output,int outputs,int frames,juce::int64 began) {
         if(failed.load()){
             experimental::SourceOutputRouter::clear(output,outputs,frames);
             return;
         }
-        const auto now=std::chrono::steady_clock::now().time_since_epoch();
-        const auto began=std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
         if(!route.process(output,outputs,frames)){
             failed = true;
             return;

@@ -83,9 +83,9 @@ public:
        #endif
     }
    #if defined(SYZYGY_SOURCE_ONLY)
-    void startSourceSoftware() {
+    void startSourceSoftware(bool testRoom=false) {
         stop();
-        startSourceGraph("Source engine / software output",4,48000);
+        startSourceGraph("Source engine / software output",4,48000,testRoom);
     }
 
     void startSourceDevice(juce::String name,int channels) {
@@ -147,7 +147,7 @@ public:
     }
 
 private:
-    void startSourceGraph(const juce::String& name,int channels,double rate) {
+    void startSourceGraph(const juce::String& name,int channels,double rate,bool testRoom=false) {
         {
             std::scoped_lock lock(stateMutex);
             state = {};
@@ -176,7 +176,7 @@ private:
         active = true;
         try {
             writer = std::thread([this]{writeLoop();});
-            reader = std::thread([this]{sourceLoop(sourceDevice==nullptr);});
+            reader = std::thread([this,testRoom]{sourceLoop(sourceDevice==nullptr,testRoom);});
         } catch(...) {
             stop();
             throw;
@@ -328,6 +328,9 @@ private:
             if(kind=="unload"){
                 if(!source->unload(i))throw std::runtime_error("Source unload queue is full");
                 epoch = 0;
+            }else if(kind=="trim" && epoch){
+                if(!source->setClockTrim(i,epoch,m["value"]))
+                    throw std::runtime_error("Source clock trim was rejected");
             }else if(kind=="mt" && epoch){
                 if(!source->setMasterTempo(i,epoch,static_cast<bool>(m["on"])))
                     throw std::runtime_error("Source Master Tempo command was rejected");
@@ -398,8 +401,9 @@ private:
         const auto stamp=static_cast<juce::int64>(command["at_ns"]);
         const auto now=monoNs();
         std::scoped_lock lock(stateMutex);
-        if(const auto frame=sourceClock.at(stamp,now))
-            return {*frame,static_cast<bool>(command["immediate"])};
+        double preStart=0;
+        if(const auto frame=sourceClock.at(stamp,now,&preStart))
+            return {*frame,static_cast<bool>(command["immediate"]),preStart};
         if(stamp>now)throw std::runtime_error("Source render clock is not ready for future commands");
         return {};
     }
@@ -411,13 +415,17 @@ private:
         if(!source->effect(sourceFx))throw std::runtime_error("Source FX queue rejected a control");
     }
 
-    void sourceLoop(bool software) {
+    void sourceLoop(bool software,bool testRoom) {
         constexpr int frames = 480;
         std::array<std::array<float,frames>,4> lanes{};
         float* output[]{lanes[0].data(),lanes[1].data(),lanes[2].data(),lanes[3].data()};
         auto deadline = std::chrono::steady_clock::now();
         while(active){
-            if(software)sourceCallback->audioDeviceIOCallbackWithContext(nullptr,0,output,4,frames,{});
+            if(software){
+                if(testRoom)sourceCallback->renderAt(output,4,frames,
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(deadline.time_since_epoch()).count());
+                else sourceCallback->audioDeviceIOCallbackWithContext(nullptr,0,output,4,frames,{});
+            }
             if(sourceCallback->faulted()){
                 if(active)fail(software?"Source software output failed":"Source audio device stopped or its format changed");
                 break;
@@ -432,15 +440,28 @@ private:
                 phonesPeak = report.phones;
                 state.programmeFrames = static_cast<juce::int64>(report.frames);
                 sourceClock=report.clock;
+                if(testRoom)frameAnchor={report.clock.hostNs,static_cast<double>(report.clock.frame),state.rate,true};
                 ++state.positionReports;
                 for(std::size_t i=0;i<report.positions.size();++i){
                     const auto& p=report.positions[i];
                     state.decks[i]={p.seconds,p.playing,report.stamp,static_cast<int>(p.identity)};
                     sourceClassic[i]=p.classic;
                     sourceJog[i]=p.jogging;
+                    if(testRoom&&p.identity&&p.playing){
+                        NativeServoSample sample;
+                        sample.deck=static_cast<int>(i);sample.trackId=static_cast<int>(p.identity);
+                        sample.sequence=++state.servoSamples;sample.position=p.seconds;sample.rawPosition=p.raw;
+                        sample.contextSeconds=static_cast<double>(report.clock.frame+(report.stamp-report.clock.hostNs)*state.rate/1e9)/state.rate;
+                        sample.trim=p.trim;sample.renderHostNs=static_cast<double>(report.stamp);
+                        sample.receivedMonoNs=monoNs();sample.jogging=p.jogging;sample.correlated=true;
+                        state.servoLatest[i]=sample;
+                        if(servoQueue.size()>=256){servoQueue.pop_front();++state.servoDropped;}
+                        servoQueue.push_back(sample);
+                    }
                 }
             }
-            deadline=std::max(deadline+std::chrono::milliseconds(software?10:4),std::chrono::steady_clock::now());
+            deadline+=std::chrono::milliseconds(software?10:4);
+            if(!testRoom)deadline=std::max(deadline,std::chrono::steady_clock::now());
             std::this_thread::sleep_until(deadline);
         }
     }
@@ -486,10 +507,14 @@ private:
        #endif
     }
     void writeJson(const juce::var& message){
+        if(protocolTraceEnabled&&(message["t"].toString()=="transport"||message["t"].toString()=="loop"||message["t"].toString()=="jog"))
+            traceProtocol("sent",message);
        #if defined(SYZYGY_SOURCE_ONLY)
         if(source){sourceCommand(message);return;}
        #endif
-        if(protocolTraceEnabled&&(message["t"].toString()=="transport"||message["t"].toString()=="loop"||message["t"].toString()=="jog"))traceProtocol("sent",message);const auto line=juce::JSON::toString(message,true)+"\n";write(line.toRawUTF8(),line.getNumBytesAsUTF8());}
+        const auto line=juce::JSON::toString(message,true)+"\n";
+        write(line.toRawUTF8(),line.getNumBytesAsUTF8());
+    }
     void writeLoop(){while(active){std::function<void()> task;{
             std::unique_lock lock(queueMutex);
             const auto ready=[this]{return !active||!queue.empty();};

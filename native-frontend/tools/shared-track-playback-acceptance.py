@@ -3,12 +3,15 @@
 Two isolated clients, silent hardware gates; no physical listening/WAN claim.
 """
 import argparse,array,base64,hashlib,json,math,os,pathlib,shutil,struct,subprocess,tempfile,time,wave
-p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
+p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);p.add_argument('--source-software',action='store_true');a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
 source=out/'native-analysis-track.wav';data=array.array('h')
 for i in range(24000*24):
  t=i/24000;phase=t%.5;kick=.6*math.exp(-phase*35)*math.sin(2*math.pi*100*t)
  data.extend((int(25000*(kick+.06*math.sin(2*math.pi*440*t))),int(25000*(kick+.06*math.sin(2*math.pi*660*t)))))
 with wave.open(str(source),'wb') as f:f.setnchannels(2);f.setsampwidth(2);f.setframerate(24000);f.writeframes(data.tobytes())
+source_software=a.source_software
+if source_software and (exe.parent/'syzygy-engine-x64.exe').exists():
+ raise ValueError("Use an isolated source-only build")
 identity=hashlib.sha256(source.read_bytes()).hexdigest();override=out/'b-profile/SyzygyNativePreview/grids-v1'/f'{identity}.json';override.parent.mkdir(parents=True);override.write_text(json.dumps({'bpm':90,'origin':.75,'variable':False,'beats':[]}))
 service=subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW)
 clients={};commands={};evidence={}
@@ -38,7 +41,7 @@ def command(name,c):
    if time.monotonic()>end:raise
    time.sleep(.025)
 def launch(name,mode,code=None):
- config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':name*4,'name':name,'durationMs':40000,'sharedTracks':True}));commands[name]=[]
+ config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':name*4,'name':name,'durationMs':40000,'sharedTracks':True,**({'sourceSoftware':True} if source_software else {})}));commands[name]=[]
  clients[name]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(name+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))},creationflags=subprocess.CREATE_NO_WINDOW)
  wait(lambda:report(name).get('audioReady') and report(name).get('recording') and state(name)['phase']=='joined')
 def sample_alignment(label,seconds=1):
@@ -85,7 +88,7 @@ try:
  for name,proc in clients.items():assert proc.wait(timeout=42)==0
  audio={}
  for name in clients:
-  r=report(name);assert r['status']=='CAPTURED' and not r['errors'] and r['mainsPeak']==0 and r['nativeServoDropped']==0 and sum(s['snaps'] for s in r['servo'])==0,r
+  r=report(name);assert not source_software or (r['sourceSoftware'] and not r['audioDeviceOpened'] and not r['engineSimulation']);assert r['status']=='CAPTURED' and not r['errors'] and r['mainsPeak']==0 and r['nativeServoDropped']==0 and sum(s['snaps'] for s in r['servo'])==0,r
   issued=[row for row in r['nativeProtocol'] if row['direction']=='sent']
   assert issued and all(row['frameAnchor']>0 and row['frameAnchorHostNs']>0 for row in issued),issued
   evidence[name+'-nativePlacementReadiness']=issued
@@ -98,7 +101,7 @@ try:
   audio[name]={'rms':rms,'frames':len(samples)//2,'messageLoop':r['messageLoop']}
  raw_difference=max(abs(row['rawDifferenceMs']) for rows in evidence.values() if isinstance(rows,list) for row in rows if isinstance(row,dict) and 'rawDifferenceMs' in row)
  assert raw_difference<25,('Raw native alignment difference',raw_difference)
- result={'maximumRawNativeDifferenceMs':raw_difference,'status':'PASS','maximumNativeDifferenceMs':difference,'audio':audio,'checks':['actual local fallback analysis','automatic encoded audio + analysis transfer','receiver bypasses analysis worker and local grid override','decoded native upload readiness','both DJs transport and paused seek','shared pitch state and native motion','shared placement waits for actual native render frames','reconnect during playback','local audio restart rejoins unchanged shared timeline','shared unload','prepared cue labels/colors and resolved trigger','same-file personal analysis cannot overwrite shared bank','rapid replacement ignores obsolete load','four shared prepared decks','same-bundle cache reuse preserves another playing deck','independent actual programme recordings'],'scope':'Two actual native clients on one Windows PC / isolated relay, hold=0/mainOut=0; native telemetry mapped to session time, no recording-start alignment correction','servoAttached':all(sum(s['samples'] for s in report(n)['servo'])>0 for n in clients),'WANTested':False,'physicalListeningTested':False}
+ result={'maximumRawNativeDifferenceMs':raw_difference,'status':'PASS','maximumNativeDifferenceMs':difference,'audio':audio,'checks':['actual local fallback analysis','automatic encoded audio + analysis transfer','receiver bypasses analysis worker and local grid override','decoded native upload readiness','both DJs transport and paused seek','shared pitch state and native motion','shared placement waits for actual native render frames','reconnect during playback','local audio restart rejoins unchanged shared timeline','shared unload','prepared cue labels/colors and resolved trigger','same-file personal analysis cannot overwrite shared bank','rapid replacement ignores obsolete load','four shared prepared decks','same-bundle cache reuse preserves another playing deck','independent actual programme recordings'],'scope':('Two source-only desktops / isolated loopback relay / real DSP with software output; local render telemetry mapped to session time' if source_software else 'Two actual native clients on one Windows PC / isolated relay, hold=0/mainOut=0; native telemetry mapped to session time, no recording-start alignment correction'),'servoAttached':all(sum(s['samples'] for s in report(n)['servo'])>0 for n in clients),'WANTested':False,'physicalListeningTested':False}
  (out/'events.json').write_text(json.dumps(evidence,indent=2))
  (out/'result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
 except Exception as e:
