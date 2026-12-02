@@ -62,5 +62,30 @@ inline var waveRasterTests(const File& out){
             {"longReloadedBytes",longReloaded},{"afterLongReloadBytes",afterLongReload},
             {"pass",released}}));
     }
-    return syzygy::object({{"waveformCapacityCycles",memory},{"status",passed?"PASS":"FAIL"},{"rows",rows},{"scope","Original path geometry versus rasterized waveform on software image targets at 1x/1.25x/1.5x/2x; band/RGB, overlays, track replacement, resize and unload. No audio device or physical display acceptance."}});
+    // Moving main views must render directly instead of rebuilding a software
+    // raster every frame. A stationary view builds once and then reuses the
+    // cache, so overlay and beatgrid edits stay on the cheap blit path.
+    syzygy::Waveform policyWave;
+    policyWave.setBounds(0,0,421,207);
+    policyWave.setWaveData(bands,std::vector<unsigned char>{},20);
+    policyWave.directWhileMoving=true;
+    policyWave.position=8.65;
+    render(policyWave,1.f);const auto policyFirst=policyWave.rasterBuildCount();
+    render(policyWave,1.f);const auto policySecond=policyWave.rasterBuildCount();
+    render(policyWave,1.f);const auto policyThird=policyWave.rasterBuildCount();
+    policyWave.position+=.05;
+    render(policyWave,1.f);const auto policyMoving=policyWave.rasterBuildCount();
+    render(policyWave,1.f);const auto policySettled=policyWave.rasterBuildCount();
+    const bool movingPolicy=policyFirst==0&&policySecond==1&&policyThird==1
+        &&policyMoving==1&&policySettled==2;
+    passed&=movingPolicy;
+    auto policyReport=syzygy::object({{"firstDirectBuilds",static_cast<juce::int64>(policyFirst)},
+        {"stationaryBuilds",static_cast<juce::int64>(policySecond)},
+        {"stationaryReuse",static_cast<juce::int64>(policyThird)},
+        {"movingBuilds",static_cast<juce::int64>(policyMoving)},
+        {"settledBuilds",static_cast<juce::int64>(policySettled)},
+        {"pass",movingPolicy}});
+    return syzygy::object({{"waveformCapacityCycles",memory},
+        {"rasterPolicy",policyReport},
+        {"status",passed?"PASS":"FAIL"},{"rows",rows},{"scope","Original path geometry versus rasterized waveform on software image targets at 1x/1.25x/1.5x/2x; band/RGB, overlays, track replacement, resize and unload. No audio device or physical display acceptance."}});
 }
