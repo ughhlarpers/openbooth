@@ -263,6 +263,54 @@ void phaseBeatEffects() {
     }
 }
 
+void repeatBeatEffects() {
+    using Mode=BeatDelay::Mode;
+    constexpr double rate=48000;
+    constexpr std::size_t activation=4096, release=16384, recapture=18432, frames=24576;
+    const auto source=[](std::size_t frame){return static_cast<float>(.13*std::sin(frame*.013)+.04);};
+    for(auto mode:{Mode::helix,Mode::roll,Mode::tripletRoll}){
+        BeatDelay processor(rate);
+        BeatDelay::Settings p;
+        p.mode=mode;
+        p.beats=.125;
+        p.depth=.5;
+        const std::size_t period=mode==Mode::tripletRoll?2000:3000;
+        std::vector<double> history(frames);
+        for(std::size_t frame=0;frame<frames;++frame){
+            p.on=(frame>=activation&&frame<release)||frame>=recapture;
+            if(frame%128==0)processor.prepare(p,frame);
+            const auto x=source(frame);
+            float left=x,right=-x*.25f;
+            if(frame>=activation)processor.addReturn(left,right,0,0);
+            const auto origin=frame>=recapture?recapture:activation;
+            const auto elapsed=frame>=origin?frame-origin:0;
+            const bool captured=frame>=origin+period;
+            const double previous=captured?(mode==Mode::helix?history[frame-period]:source(origin+elapsed%period)):x;
+            history[frame]=std::lerp(static_cast<double>(x),previous,p.depth);
+            const double gate=p.on?1-std::exp(-static_cast<double>(elapsed+1)/(rate*.005)):
+                frame<release?0:std::exp(-static_cast<double>(frame-release+1)/(rate*.005));
+            const double expected=std::lerp(static_cast<double>(x),previous,gate*p.depth);
+            if(std::abs(left-expected)>=.00004||std::abs(right+.25*expected)>=.00004){
+                std::fprintf(stderr,"Repeat mode %d frame %zu: %.8f / %.8f instead of %.8f / %.8f\n",
+                             static_cast<int>(mode),frame,left,right,expected,-.25*expected);
+                throw std::runtime_error("Stereo captured-repeat audio, feedback or release mismatch");
+            }
+        }
+    }
+    BeatDelay processor(rate);
+    BeatDelay::Settings p;
+    p.mode=Mode::roll;p.on=true;p.depth=1;p.beats=.125;
+    // The capture retains material beyond the active cycle, so doubling the
+    // length during playback exposes the second half of the original capture.
+    for(std::size_t frame=0;frame<16384;++frame){
+        if(frame==12288)p.beats=.25;
+        if(frame%128==0)require(processor.prepare(p,frame),"Roll retime setup");
+        float left=source(frame),right=0;
+        processor.addReturn(left,right,0,0);
+        if(frame>=12288)require(std::abs(left-source(frame%6000))<1e-6f,"Roll doubles the existing captured length");
+    }
+}
+
 void outputRouting() {
     for(double rate : {44100.,48000.,96000.}) for(int channels : {2,4}) {
         SourcePlayback engine(rate, trackFrames * 4 * sizeof(float));
@@ -630,8 +678,9 @@ int main() {
         crushAndNoise();
         spaceAndDubEcho();
         phaseBeatEffects();
+        repeatBeatEffects();
         sourceDeadlines();
-        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; all six Sound Color modes and their programme/CUE routing; grid-locked Trans and Filters; timed transport, loop, cancellation and replacement");
+        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; all six Sound Color modes and their programme/CUE routing; grid-locked Trans and Filters; Roll, Triplet Roll and Helix capture/release; timed transport, loop, cancellation and replacement");
         return 0;
     } catch(const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

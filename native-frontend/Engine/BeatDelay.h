@@ -11,7 +11,7 @@ namespace syzygy::experimental {
 // smoothing and feedback follow the retained beat effect reference.
 class BeatDelay {
 public:
-    enum class Mode { bypass, delay, echo, pingPong, spiral, filter, trans, tripletFilter };
+    enum class Mode { bypass, delay, echo, pingPong, spiral, helix, filter, trans, roll, tripletFilter, tripletRoll };
     struct Settings {
         Mode mode = Mode::bypass;
         bool on = false;
@@ -34,7 +34,9 @@ public:
     }
 
     bool prepare(Settings next,std::uint64_t firstFrame=0) noexcept {
-        if(next.mode!=settings.mode){
+        const bool modeChanged=next.mode!=settings.mode;
+        const bool engaged=next.on&&!settings.on;
+        if(modeChanged){
             history=0;
             lowFeedback={};
             distance=0;
@@ -44,8 +46,25 @@ public:
             for(auto& channel:split)for(auto& filter:channel)filter.reset();
         }
         settings=next;
-        if(settings.mode==Mode::bypass||(!settings.on&&(phaseEffect()?gate<1e-6:history==0)))return false;
+        const bool repeating=repeatEffect();
+        if(repeating&&(engaged||modeChanged)){
+            cursor=history=repeatCaptured=0;
+            repeatElapsed=0;
+            heldLength=0;
+            heldPosition=0;
+            // At capture start the programme is still dry. Seed the current
+            // route so capture does not fade in from an uninitialized send.
+            for(std::size_t bus=0;bus<sends.size();++bus)
+                sends[bus]=(settings.assignments&(1u<<bus))?1.:0.;
+        }
+        if(settings.mode==Mode::bypass||(!settings.on&&((phaseEffect()||repeating)?gate<1e-6:history==0)))return false;
         const double seconds=settings.beatSeconds*settings.beats*std::exp2((settings.time-.5)*2);
+        if(repeating){
+            const auto triplets=settings.mode==Mode::tripletRoll?2./3:1.;
+            repeatLength=static_cast<std::size_t>(std::clamp(seconds*triplets,.001,4.)*rate);
+            if(!heldLength)heldLength=repeatLength;
+            return true;
+        }
         if(phaseEffect()){
             const auto triplets=settings.mode==Mode::tripletFilter?2./3:1.;
             cycleFrames=std::max(1.,seconds*triplets*rate);
@@ -73,6 +92,12 @@ public:
             right+=static_cast<float>(correction[1]);
             return;
         }
+        if(repeatEffect()){
+            const auto correction=repeat(selected);
+            left+=static_cast<float>(correction[0]);
+            right+=static_cast<float>(correction[1]);
+            return;
+        }
         const auto difference=target-distance;
         if(settings.mode==Mode::spiral)distance+=difference*spiralStep;
         else if(std::abs(difference)>96){
@@ -95,8 +120,7 @@ public:
         }
         left+=static_cast<float>(wet[0]*settings.depth);
         right+=static_cast<float>(wet[1]*settings.depth);
-        if(++cursor==ringSize)cursor=0;
-        history=std::min(ringSize,history+1);
+        advanceHistory();
     }
 
 private:
@@ -139,6 +163,59 @@ private:
     std::array<SweepHistory,2> modulationFilter;
     double cycleFrames=1,cycleStart=0,transLevel=1;
     unsigned sampleInBlock=0;
+
+    std::uint64_t repeatElapsed=0;
+    std::size_t repeatCaptured=0,repeatLength=1,heldLength=0;
+    double heldPosition=0;
+
+    bool repeatEffect() const noexcept {
+        return settings.mode==Mode::helix||settings.mode==Mode::roll||settings.mode==Mode::tripletRoll;
+    }
+
+    void advanceHistory() noexcept {
+        if(++cursor==ringSize)cursor=0;
+        history=std::min(ringSize,history+1);
+    }
+
+    std::array<double,2> repeat(const std::array<double,2>& input) noexcept {
+        std::array<double,2> wet=input;
+        if(settings.mode==Mode::helix){
+            if(repeatCaptured<heldLength){
+                if(settings.on){
+                    for(std::size_t side=0;side<2;++side)
+                        delayLines[side][repeatCaptured]=static_cast<float>(input[side]);
+                    ++repeatCaptured;
+                }
+            }else{
+                const auto current=static_cast<std::size_t>(heldPosition);
+                const auto next=current+1==heldLength?0:current+1;
+                const double fraction=heldPosition-current;
+                for(std::size_t side=0;side<2;++side){
+                    auto& stored=delayLines[side][current];
+                    wet[side]=std::lerp(static_cast<double>(stored),static_cast<double>(delayLines[side][next]),fraction);
+                    stored=static_cast<float>(std::lerp(input[side],static_cast<double>(stored),settings.depth));
+                }
+                // Retiming changes playback speed without repositioning the
+                // read head. Feedback updates the underlying capture slot.
+                heldPosition+=static_cast<double>(heldLength)/repeatLength;
+                if(heldPosition>=heldLength)heldPosition-=heldLength;
+            }
+        }else{
+            // Capture once at engagement. Retiming Roll reindexes the same
+            // recording, including the material beyond the first cycle.
+            const auto offset=static_cast<std::size_t>(repeatElapsed%repeatLength);
+            if(repeatElapsed>=repeatLength&&offset<repeatCaptured)
+                wet={delayLines[0][offset],delayLines[1][offset]};
+            if(settings.on&&repeatCaptured<ringSize){
+                for(std::size_t side=0;side<2;++side)
+                    delayLines[side][repeatCaptured]=static_cast<float>(input[side]);
+                ++repeatCaptured;
+            }
+            ++repeatElapsed;
+        }
+        const double mix=settings.depth*gate;
+        return {(wet[0]-input[0])*mix,(wet[1]-input[1])*mix};
+    }
 
     bool phaseEffect() const noexcept {
         return settings.mode==Mode::filter||settings.mode==Mode::trans||settings.mode==Mode::tripletFilter;

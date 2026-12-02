@@ -1429,6 +1429,8 @@ public:
                 int64 pauseDeadline=0;
                 var interruptedRecording;
                 bool recoveredRecording=false,colorFilter=false,colorSweep=false,colorNeutral=false,colorCrush=false,colorNoise=false,colorSpace=false,colorDub=false,beatTrans=false;
+                unsigned beatRepeats=0;
+                int64 repeatStart=0;
                 var recoveredReport;
             };
             auto checks=std::make_shared<Checks>();
@@ -1442,7 +1444,7 @@ public:
                     {"recordedProgrammeOnly",checks->recorded},{"liveLoopEdit",checks->loop},{"liveMasterTempo",checks->tempo},{"liveNudge",checks->nudge},
                     {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"sourcePingPong",checks->pingPong},{"sourceSpiral",checks->spiral},{"timedWait",checks->waited},{"timedPause",checks->timed},{"wavFrames",checks->frames},{"recording",checks->recoveredReport},
                     {"interruptedRecording",checks->interruptedRecording},{"recoveredRecording",checks->recoveredRecording},
-                    {"sourceColorFilter",checks->colorFilter},{"sourceColorSweep",checks->colorSweep},{"sourceColorNeutral",checks->colorNeutral},{"sourceColorCrush",checks->colorCrush},{"sourceColorNoise",checks->colorNoise},{"sourceColorSpace",checks->colorSpace},{"sourceColorDubEcho",checks->colorDub},{"sourceBeatTrans",checks->beatTrans}}));
+                    {"sourceColorFilter",checks->colorFilter},{"sourceColorSweep",checks->colorSweep},{"sourceColorNeutral",checks->colorNeutral},{"sourceColorCrush",checks->colorCrush},{"sourceColorNoise",checks->colorNoise},{"sourceColorSpace",checks->colorSpace},{"sourceColorDubEcho",checks->colorDub},{"sourceBeatTrans",checks->beatTrans},{"sourceBeatRepeats",static_cast<int>(checks->beatRepeats)}}));
                 if(!ok)setApplicationReturnValue(1);quit();
             };
             testTimer=std::make_unique<CallbackTimer>();
@@ -1668,7 +1670,41 @@ public:
                     checks->step=36;
                 }else if(checks->step==36&&std::abs(state.programmePeak-.125)<1e-4&&std::abs(phones-.125)<1e-6&&state.mainsPeak==0){
                     checks->beatTrans=true;
-                    finish(true,"Desktop source playback, recovery, Sound Color FX and Beat Trans verified");
+                    checks->step=37;
+                }else if(checks->step==37){
+                    constexpr std::array modes{5,12,16};
+                    booth->channels[0].fader.setValue(1,sendNotificationSync);
+                    booth->fx.on.setToggleState(false,dontSendNotification);
+                    booth->fx.on.onClick();
+                    booth->fx.effect.setSelectedId(modes[checks->beatRepeats],sendNotificationSync);
+                    checks->repeatStart=state.programmeFrames;
+                    checks->step=41;
+                }else if(checks->step==41&&state.programmeFrames>=checks->repeatStart+960){
+                    // Freeze the settled level, after the channel open ramp.
+                    booth->fx.on.setToggleState(true,dontSendNotification);
+                    booth->fx.on.onClick();
+                    checks->repeatStart=state.programmeFrames;
+                    checks->step=38;
+                }else if(checks->step==38&&state.programmeFrames>=checks->repeatStart+18000){
+                    booth->channels[0].fader.setValue(0,sendNotificationSync);
+                    checks->repeatStart=state.programmeFrames;
+                    checks->step=39;
+                }else if(checks->step==39&&state.programmeFrames>=checks->repeatStart+4800){
+                    const bool repeatAudible=state.programmePeak>.11&&state.programmePeak<.14;
+                    if(repeatAudible&&std::abs(phones-.125)<1e-6&&state.mainsPeak==0){
+                        booth->fx.on.setToggleState(false,dontSendNotification);
+                        booth->fx.on.onClick();
+                        checks->step=40;
+                    }else if(state.programmeFrames>=checks->repeatStart+12000){
+                        finish(false,"Beat repeat or CUE level mismatch. Programme "+String(state.programmePeak,6)
+                                     +" | CUE "+String(phones,6)+" | Mains "+String(state.mainsPeak,6));return;
+                    }
+                }else if(checks->step==40&&state.programmePeak<.001&&std::abs(phones-.125)<1e-6){
+                    if(++checks->beatRepeats==3){
+                        finish(true,"Desktop source playback, recovery, Color FX and Beat repeats verified");
+                        return;
+                    }
+                    checks->step=37;
                 }
             };
             testTimer->startTimer(10);return;
