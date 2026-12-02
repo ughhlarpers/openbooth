@@ -28,7 +28,7 @@ public:
     ProgrammeRecorder recorder;
     ProgrammeOutput programmeOutput;
     struct Position {double pos=0;bool playing=false;juce::int64 hostNs=0;int trackId=0;};
-    struct State {EngineHealth health;bool ready=false;juce::String error,device;int channels=0;double rate=48000,peak=0,programmePeak=0,mainsPeak=0;juce::int64 programmeFrames=0;uint64_t positionReports=0;std::array<Position,4> decks;std::array<double,4> channelPeaks{};juce::var positionDiagnostic,deviceHello;std::array<NativeServoSample,4> servoLatest;uint64_t servoSamples=0,servoDropped=0,anchorSamples=0,anchorDropped=0;std::array<NativeAnchorSample,4> anchorLatest;uint64_t sourceRenders=0,sourceLateBlocks=0;double sourceMaxLagMs=0,sourceMaxRenderGapMs=0;juce::int64 sourceMaxLagAtMonoNs=0,sourceMaxRenderGapAtMonoNs=0,sourceMaxLagAtUnixMs=0,sourceMaxRenderGapAtUnixMs=0,servoFirstDropMonoNs=0,servoLastDropMonoNs=0,servoFirstDropUnixMs=0,servoLastDropUnixMs=0;};
+    struct State {EngineHealth health;bool ready=false;juce::String error,device;int channels=0;double rate=48000,peak=0,programmePeak=0,mainsPeak=0;juce::int64 programmeFrames=0;uint64_t positionReports=0;std::array<Position,4> decks;std::array<double,4> channelPeaks{};juce::var positionDiagnostic,deviceHello;std::array<NativeServoSample,4> servoLatest;uint64_t servoSamples=0,servoDropped=0,anchorSamples=0,anchorDropped=0;std::array<NativeAnchorSample,4> anchorLatest;uint64_t sourceRenders=0,sourceLateBlocks=0;double sourceMaxLagMs=0,sourceMaxRenderGapMs=0;juce::int64 sourceMaxLagAtMonoNs=0,sourceMaxRenderGapAtMonoNs=0,sourceMaxLagAtUnixMs=0,sourceMaxRenderGapAtUnixMs=0,servoFirstDropMonoNs=0,servoLastDropMonoNs=0,servoFirstDropUnixMs=0,servoLastDropUnixMs=0;uint64_t servoSamplesPrior=0,servoDroppedPrior=0,sourceRendersPrior=0,sourceLateBlocksPrior=0;double sourceMaxLagMsPrior=0,sourceMaxRenderGapMsPrior=0;juce::int64 sourceMaxLagAtUnixMsPrior=0,sourceMaxRenderGapAtUnixMsPrior=0,servoFirstDropUnixMsPrior=0,servoLastDropUnixMsPrior=0;uint32_t graphStarts=0;};
     static juce::int64 monoNs(){return static_cast<juce::int64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
     LiveEngine()=default;
     ~LiveEngine(){stop();}
@@ -156,7 +156,19 @@ private:
     void startSourceGraph(const juce::String& name,int channels,double rate,bool testRoom=false) {
         {
             std::scoped_lock lock(stateMutex);
+            auto previous=state;
             state = {};
+            state.servoSamplesPrior=previous.servoSamplesPrior+previous.servoSamples;
+            state.servoDroppedPrior=previous.servoDroppedPrior+previous.servoDropped;
+            state.sourceRendersPrior=previous.sourceRendersPrior+previous.sourceRenders;
+            state.sourceLateBlocksPrior=previous.sourceLateBlocksPrior+previous.sourceLateBlocks;
+            state.sourceMaxLagMsPrior=std::max(previous.sourceMaxLagMsPrior,previous.sourceMaxLagMs);
+            state.sourceMaxRenderGapMsPrior=std::max(previous.sourceMaxRenderGapMsPrior,previous.sourceMaxRenderGapMs);
+            state.sourceMaxLagAtUnixMsPrior=previous.sourceMaxLagMsPrior>=previous.sourceMaxLagMs?previous.sourceMaxLagAtUnixMsPrior:previous.sourceMaxLagAtUnixMs;
+            state.sourceMaxRenderGapAtUnixMsPrior=previous.sourceMaxRenderGapMsPrior>=previous.sourceMaxRenderGapMs?previous.sourceMaxRenderGapAtUnixMsPrior:previous.sourceMaxRenderGapAtUnixMs;
+            state.servoFirstDropUnixMsPrior=previous.servoFirstDropUnixMsPrior?previous.servoFirstDropUnixMsPrior:previous.servoFirstDropUnixMs;
+            state.servoLastDropUnixMsPrior=std::max(previous.servoLastDropUnixMsPrior,previous.servoLastDropUnixMs);
+            state.graphStarts=previous.graphStarts+1;
             state.device = name;
             state.channels = channels;
             state.rate = rate;
