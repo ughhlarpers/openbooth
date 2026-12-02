@@ -311,6 +311,31 @@ void repeatBeatEffects() {
     }
 }
 
+void modulationBeatEffects() {
+    using Mode=BeatDelay::Mode;
+    constexpr std::size_t impulse=16384;
+    for(const auto mode:{Mode::flanger,Mode::phaser}){
+        BeatDelay processor(48000);
+        BeatDelay::Settings p;
+        p.mode=mode;p.assignments=0;p.on=true;p.beats=.5;p.depth=1;
+        for(std::size_t frame=0;frame<impulse+2048;++frame){
+            if(frame%128==0)require(processor.prepare(p,frame),"Modulation effect setup");
+            const float input=frame==impulse?.5f:0.f;
+            float left=input,right=0;
+            processor.addReturn(left,right,input,0);
+            require(std::isfinite(left)&&right==0,"Modulation effect remains finite and stereo isolated");
+            if(mode==Mode::flanger){
+                if(frame==impulse)require(left==input,"Flanger preserves the original impulse");
+                if(frame==impulse+183)require(std::abs(left-.0781457f)<1e-6f,"Flanger fractional tap onset");
+                if(frame==impulse+184)require(std::abs(left-.4368452f)<1e-6f,"Flanger fractional tap continuation");
+            }else{
+                if(frame==impulse)require(std::abs(left-.6397558f)<1e-6f,"Phaser reference impulse head");
+                if(frame==impulse+1)require(std::abs(left+.3545252f)<1e-6f,"Phaser reference impulse response");
+            }
+        }
+    }
+}
+
 void outputRouting() {
     for(double rate : {44100.,48000.,96000.}) for(int channels : {2,4}) {
         SourcePlayback engine(rate, trackFrames * 4 * sizeof(float));
@@ -679,8 +704,9 @@ int main() {
         spaceAndDubEcho();
         phaseBeatEffects();
         repeatBeatEffects();
+        modulationBeatEffects();
         sourceDeadlines();
-        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; all six Sound Color modes and their programme/CUE routing; grid-locked Trans and Filters; Roll, Triplet Roll and Helix capture/release; timed transport, loop, cancellation and replacement");
+        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; all six Sound Color modes and their programme/CUE routing; grid-locked Trans and Filters; Roll, Triplet Roll and Helix capture/release; Flanger and Phaser impulse responses; timed transport, loop, cancellation and replacement");
         return 0;
     } catch(const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

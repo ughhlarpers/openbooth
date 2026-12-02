@@ -11,7 +11,7 @@ namespace syzygy::experimental {
 // smoothing and feedback follow the retained beat effect reference.
 class BeatDelay {
 public:
-    enum class Mode { bypass, delay, echo, pingPong, spiral, helix, filter, trans, roll, tripletFilter, tripletRoll };
+    enum class Mode { bypass, delay, echo, pingPong, spiral, helix, flanger, phaser, filter, trans, roll, tripletFilter, tripletRoll };
     struct Settings {
         Mode mode = Mode::bypass;
         bool on = false;
@@ -42,6 +42,8 @@ public:
             distance=0;
             crossfade=1;
             transLevel=1;
+            allPassHistory={};
+            phaseFeedback={};
             for(auto& filter:modulationFilter)filter.reset();
             for(auto& channel:split)for(auto& filter:channel)filter.reset();
         }
@@ -161,6 +163,17 @@ private:
         }
     };
     std::array<SweepHistory,2> modulationFilter;
+    struct AllPassHistory {
+        double input=0,output=0;
+        double process(double sample,double coefficient) noexcept {
+            const double filtered=input+coefficient*(output-sample);
+            input=sample;
+            output=std::abs(filtered)<1e-20?0:filtered;
+            return filtered;
+        }
+    };
+    std::array<std::array<AllPassHistory,4>,2> allPassHistory{};
+    std::array<double,2> phaseFeedback{};
     double cycleFrames=1,cycleStart=0,transLevel=1;
     unsigned sampleInBlock=0;
 
@@ -218,7 +231,8 @@ private:
     }
 
     bool phaseEffect() const noexcept {
-        return settings.mode==Mode::filter||settings.mode==Mode::trans||settings.mode==Mode::tripletFilter;
+        return settings.mode==Mode::filter||settings.mode==Mode::trans||settings.mode==Mode::tripletFilter||
+               settings.mode==Mode::flanger||settings.mode==Mode::phaser;
     }
 
     std::array<double,2> modulate(const std::array<double,2>& selected) noexcept {
@@ -231,11 +245,30 @@ private:
             return {selected[0]*delta,selected[1]*delta};
         }
         const double sweep=.5-.5*std::cos(6.283185307179586*phase);
+        const double wet=settings.depth*gate;
+        if(settings.mode==Mode::flanger){
+            const double tap=(.0008+.0035*sweep)*rate;
+            const std::array<double,2> delayed{read(0,tap),read(1,tap)};
+            for(std::size_t side=0;side<2;++side)
+                delayLines[side][cursor]=static_cast<float>(selected[side]+.45*delayed[side]);
+            advanceHistory();
+            return {delayed[0]*wet,delayed[1]*wet};
+        }
+        if(settings.mode==Mode::phaser){
+            const double g=3.14159265358979323846*200*std::pow(20.,sweep)/rate;
+            const double coefficient=(1-g)/(1+g);
+            for(std::size_t side=0;side<2;++side){
+                double signal=selected[side]+.2*phaseFeedback[side];
+                for(auto& state:allPassHistory[side])
+                    signal=state.process(signal,coefficient);
+                phaseFeedback[side]=signal;
+            }
+            return {phaseFeedback[0]*wet,phaseFeedback[1]*wet};
+        }
         const double cutoff=120*std::pow(66.,sweep);
         const double angle=6.283185307179586*std::min(cutoff,rate*.49)/rate;
         const double c=std::cos(angle),alpha=std::sin(angle)/(2*2.7),norm=1/(1+alpha);
         const double b0=(1-c)*norm*.5,a1=-2*c*norm,a2=(1-alpha)*norm;
-        const double wet=settings.depth*gate;
         return {(modulationFilter[0].run(selected[0],b0,a1,a2)-selected[0])*wet,
                 (modulationFilter[1].run(selected[1],b0,a1,a2)-selected[1])*wet};
     }
