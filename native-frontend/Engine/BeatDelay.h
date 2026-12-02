@@ -1,5 +1,6 @@
 #pragma once
 #include "PlateReverb.h"
+#include "Shimmer.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -12,7 +13,7 @@ namespace syzygy::experimental {
 // smoothing and feedback follow the retained beat effect reference.
 class BeatDelay {
 public:
-    enum class Mode { bypass, delay, echo, pingPong, spiral, helix, reverb, flanger, phaser, filter, trans, roll, vinylBrake, tripletFilter, tripletRoll };
+    enum class Mode { bypass, delay, echo, pingPong, spiral, helix, reverb, shimmer, flanger, phaser, filter, trans, roll, vinylBrake, tripletFilter, tripletRoll };
     struct Settings {
         Mode mode = Mode::bypass;
         bool on = false;
@@ -27,7 +28,7 @@ public:
         : rate(sampleRate), ringSize(static_cast<std::size_t>(std::ceil(4*rate))+2),
           delayLines{std::vector<float>(ringSize),std::vector<float>(ringSize)},
           onStep(1-std::exp(-1/(.005*rate))), routeStep(1-std::exp(-1/(.008*rate))),
-          spiralStep(1-std::exp(-1/(.15*rate))), transStep(1-std::exp(-1/(.002*rate))), plate(rate) {
+          spiralStep(1-std::exp(-1/(.15*rate))), transStep(1-std::exp(-1/(.002*rate))), plate(rate), shimmer(rate) {
         for(auto& channel:split){
             channel[0].set(250,rate);
             channel[1].set(3500,rate);
@@ -41,6 +42,7 @@ public:
         if(modeChanged){
             history=0;
             plate.reset();
+            shimmer.reset();
             lowFeedback={};
             distance=0;
             crossfade=1;
@@ -59,6 +61,11 @@ public:
         if(settings.mode==Mode::reverb){
             if(!settings.on&&!plate.hasTail()&&gate<1e-6)return false;
             plate.beginBlock(firstFrame,settings.time);
+            return true;
+        }
+        if(settings.mode==Mode::shimmer){
+            if(!settings.on&&!shimmer.hasTail()&&gate<1e-6)return false;
+            shimmer.beginBlock(firstFrame,settings.time);
             return true;
         }
         const bool repeating=repeatEffect();
@@ -125,6 +132,12 @@ public:
             right+=static_cast<float>(settings.depth*(wet[1]-.55*gate*selected[1]));
             return;
         }
+        if(settings.mode==Mode::shimmer){
+            const auto wet=shimmer.process({gate*selected[0],gate*selected[1]});
+            left+=static_cast<float>(settings.depth*(wet[0]-.5*gate*selected[0]));
+            right+=static_cast<float>(settings.depth*(wet[1]-.5*gate*selected[1]));
+            return;
+        }
         if(phaseEffect()){
             const auto correction=modulate(selected);
             left+=static_cast<float>(correction[0]);
@@ -184,6 +197,7 @@ private:
     std::array<std::vector<float>,2> delayLines;
     const double onStep,routeStep,spiralStep,transStep;
     PlateReverb plate;
+    Shimmer shimmer;
     Settings settings;
     std::size_t cursor=0,history=0;
     double gate=0,distance=0,target=0,prior=0,crossfade=1;

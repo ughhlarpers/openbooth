@@ -371,6 +371,40 @@ void plateReverb() {
     }
 }
 
+void shimmerBeatEffect() {
+    BeatDelay effect(48000);
+    BeatDelay::Settings settings;
+    settings.mode=BeatDelay::Mode::shimmer;
+    settings.assignments=0;
+    settings.depth=1;
+    settings.on=true;
+    constexpr unsigned impulse=8192;
+    double tailEnergy=0;
+    for(unsigned frame=0;frame<impulse+24000;++frame){
+        if(frame==impulse+256)settings.on=false;
+        if(frame%128==0)require(effect.prepare(settings,frame),"Keep the Shimmer tail after release");
+        float left=frame==impulse?.5f:0,right=0;
+        effect.addReturn(left,right,left,right);
+        require(std::isfinite(left)&&right==0,"Shimmer stays finite and preserves stereo isolation");
+        if(frame==impulse)require(std::abs(left-.25f)<1e-7f,"Shimmer dry blend");
+        if(frame==impulse+1426)require(std::abs(left-.068475f)<1e-7f,"Shimmer first return");
+        if(frame==impulse+1508)require(std::abs(left+.1027125f)<1e-7f,"Shimmer diffusion");
+        if(frame==impulse+1914)require(std::abs(left-.00218803f)<5e-5f,"Shimmer octave return");
+        if(frame>=impulse+5000)tailEnergy+=left*left;
+    }
+    require(tailEnergy>.01,"Shimmer octave feedback keeps a tail");
+    settings.on=true;
+    settings.time=1;
+    for(unsigned frame=impulse+24000;frame<impulse+504000;++frame){
+        if(frame%128==0)require(effect.prepare(settings,frame),"Shimmer long feedback");
+        const auto t=frame/48000.;
+        float left=.16f*static_cast<float>(std::sin(6.283185307179586*(110*t+4*t*t))),right=.04f;
+        effect.addReturn(left,right,left,right);
+        require(std::isfinite(left)&&std::isfinite(right)&&std::abs(left)<4&&std::abs(right)<4,
+                "Shimmer sustained TIME maximum is bounded");
+    }
+}
+
 void vinylBrake() {
     using Mode=BeatDelay::Mode;
     BeatDelay effect(48000);
@@ -779,8 +813,9 @@ int main() {
         modulationBeatEffects();
         vinylBrake();
         plateReverb();
+        shimmerBeatEffect();
         sourceDeadlines();
-        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; all six Sound Color modes and their programme/CUE routing; grid-locked Trans and Filters; Roll, Triplet Roll and Helix capture/release; Flanger and Phaser impulse responses; Vinyl Brake slowdown and routing; Reverb stereo reflection and release; timed transport, loop, cancellation and replacement");
+        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; all six Sound Color modes and their programme/CUE routing; grid-locked Trans and Filters; Roll, Triplet Roll and Helix capture/release; Flanger and Phaser impulse responses; Vinyl Brake slowdown and routing; Reverb stereo reflection and release; Shimmer octave feedback and bounded tail; timed transport, loop, cancellation and replacement");
         return 0;
     } catch(const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());
