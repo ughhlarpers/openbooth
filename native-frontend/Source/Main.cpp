@@ -1157,6 +1157,15 @@ public:
     void scanOutputs(){if(scanningOutputs)return;scanningOutputs=true;refreshDevice.setEnabled(false);refreshDevice.setButtonText("Refreshing...");jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this)]{const auto names=syzygy::outputDevices();MessageManager::callAsync([safe,names]{if(!safe)return;
         const auto selected=safe->outputDevice.getText();safe->outputDevice.clear(dontSendNotification);safe->outputDevice.addItem("Default system output",1);int id=2,selectedId=1;
         for(const auto& name:names){safe->outputDevice.addItem(name,id);if(name==selected)selectedId=id;++id;}safe->outputDevice.setSelectedId(selectedId,dontSendNotification);safe->scanningOutputs=false;safe->refreshDevice.setButtonText("Refresh devices");safe->refreshAudioSummary();});}),true);}
+   #if defined(SYZYGY_SOURCE_ONLY)
+    bool startSourceSoftware(){
+        ++audioEpoch;
+        engine.startSourceSoftware();
+        audioStarted=Time::getMillisecondCounterHiRes();
+        startTimerHz(60);
+        return true;
+    }
+   #endif
     void startSimulation(const File& output,int simulatedChannels=2,bool clocked=false){++audioEpoch;engine.start(nodeFile(),true,{resources().getChildFile("live-stub.cjs").getFullPathName(),output.getFullPathName(),String(simulatedChannels),clocked?"clocked":""});audioStarted=Time::getMillisecondCounterHiRes();startTimerHz(60);}
     void startMutedCheck(){++audioEpoch;silentLiveCheck=true;engine.observeTap(true);engine.start(engineFile());audioStarted=Time::getMillisecondCounterHiRes();startTimerHz(60);}
     void timerCallback()override{if(shared)shared->clock.audioLive=std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.playing;});const auto s=engine.snapshot();if(!s.error.isEmpty()){const auto error=s.error;if(recording||recordOpening){recordingSourceInterrupted=true;engine.recorder.sourceFailed();}stopAudio();status.setText(error,dontSendNotification);return;}
@@ -1293,7 +1302,7 @@ public:
     void initialise(const String& commandLine) override {
         StringArray args;args.addTokens(commandLine,true);args.trim();for(auto& a:args)a=a.unquoted();
         // Explicit acceptance modes never fall through to the user's profile.
-        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--wave-columns","--wave-raster-tests"};
+        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--wave-columns","--wave-raster-tests"};
         if(!args.isEmpty()&&acceptanceModes.contains(args[0])&&SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","").isEmpty()){
             temporaryTestProfile=File::getSpecialLocation(File::tempDirectory).getChildFile("SyzygyNative-acceptance-"+Uuid().toString());
             if(temporaryTestProfile.createDirectory().failed()){setApplicationReturnValue(1);quit();return;}
@@ -1367,6 +1376,93 @@ public:
             syzygy::writeJson(File(args[1]),syzygy::object({{"status",names.isEmpty()?"FAIL":"PASS"},{"audioDeviceOpened",false},{"outputs",names}}));if(names.isEmpty())setApplicationReturnValue(1);quit();return;
         }
         window=std::make_unique<Window>(!(args.size()==3&&args[0]=="--shared-mixer-probe"));
+       #if defined(SYZYGY_SOURCE_ONLY)
+        if(args.size()==2&&args[0]=="--source-playback-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());
+            const File out(args[1]);
+            const auto wav=out.withFileExtension("wav");
+            if(out.exists()||wav.exists()||out.getParentDirectory().createDirectory().failed()){
+                setApplicationReturnValue(1);quit();return;
+            }
+            for(std::size_t i=0;i<2;++i){
+                auto track=std::make_shared<Track>();
+                track->pcm=booth->tempRoot.getChildFile(i?"source-test-b.f32":"source-test-a.f32");
+                track->sampleRate=48000;track->duration=5;track->frames=240000;track->channels=2;
+                track->grid={120,0,{},false};track->bpm=120;
+                const std::array<float,2> signal=i?std::array<float,2>{.25f,.375f}:std::array<float,2>{.125f,-.0625f};
+                {
+                    FileOutputStream file(track->pcm);
+                    for(auto sample:signal)for(int n=0;n<track->frames;++n)file.writeFloat(sample);
+                }
+                booth->decks[i].show(track);
+                booth->channels[i].fader.setValue(i?0:1,dontSendNotification);
+                booth->mt[i].setToggleState(false,dontSendNotification);
+            }
+            booth->routing.setSelectedId(2,dontSendNotification);
+            booth->master.setValue(0,dontSendNotification);
+            booth->phonesLevel.setValue(1,dontSendNotification);
+            booth->phonesMix.setValue(0,dontSendNotification);
+            booth->audioStarter=[booth]{return booth->startSourceSoftware();};
+            booth->decks[0].play.onClick();
+            struct Checks {int step=0;bool recorded=false,privateCue=false,seek=false;int64 frames=0;};
+            auto checks=std::make_shared<Checks>();
+            const auto began=Time::getMillisecondCounterHiRes();
+            auto finish=[this,booth,out,checks](bool ok,const String& message){
+                testTimer->stopTimer();
+                const auto recording=booth->lastRecordingReport;
+                booth->stopAudio();
+                syzygy::writeJson(out,syzygy::object({{"status",ok?"PASS":"FAIL"},{"message",message},
+                    {"step",checks->step},{"audioDeviceOpened",false},{"legacyEngineLaunched",false},
+                    {"privateCueSeparated",checks->privateCue},{"seekApplied",checks->seek},
+                    {"recordedProgrammeOnly",checks->recorded},{"wavFrames",checks->frames},{"recording",recording}}));
+                if(!ok)setApplicationReturnValue(1);quit();
+            };
+            testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,wav,began,checks,finish]{
+                const auto state=booth->engine.snapshot();
+                const auto phones=booth->engine.sourcePhonesPeak();
+                if(!state.error.isEmpty()||Time::getMillisecondCounterHiRes()-began>12000){
+                    finish(false,state.error.isEmpty()?booth->status.getText():state.error);return;
+                }
+                if(checks->step==0&&state.decks[0].playing&&booth->decks[1].engineReady){
+                    booth->channels[1].cue.setToggleState(true,dontSendNotification);
+                    booth->channels[1].cue.onClick();
+                    booth->decks[1].play.onClick();
+                    booth->decks[0].seek(.5);
+                    checks->step=1;
+                }else if(checks->step==1&&state.decks[0].pos>=.5&&state.decks[1].playing
+                         &&std::abs(state.programmePeak-.125)<1e-6&&state.mainsPeak==0&&std::abs(phones-.375)<1e-6){
+                    checks->privateCue=checks->seek=true;
+                    booth->startRecording(wav);
+                    checks->step=2;
+                }else if(checks->step==2&&booth->recording&&booth->engine.recorder.framesAccepted()>=4800){
+                    booth->recordButton.onClick();
+                    checks->step=3;
+                }else if(checks->step==3&&!booth->recordFinalizing&&!booth->recording){
+                    WavAudioFormat format;
+                    std::unique_ptr<AudioFormatReader> reader(format.createReaderFor(new FileInputStream(wav),true));
+                    if(reader&&reader->numChannels==2&&reader->sampleRate==48000&&reader->lengthInSamples>=4800){
+                        checks->frames=reader->lengthInSamples;
+                        AudioBuffer<float> audio(2,static_cast<int>(checks->frames));
+                        bool clean=reader->read(&audio,0,audio.getNumSamples(),0,true,true);
+                        for(int i=0;i<audio.getNumSamples();++i)
+                            clean&=std::abs(audio.getSample(0,i)-.125f)<1e-6f
+                                &&std::abs(audio.getSample(1,i)+.0625f)<1e-6f;
+                        checks->recorded=clean&&booth->lastRecordingReport["status"].toString()=="PASS";
+                    }
+                    if(!checks->recorded){finish(false,"Recorded samples differed from programme");return;}
+                    booth->decks[0].play.onClick();
+                    checks->step=4;
+                }else if(checks->step==4&&!state.decks[0].playing&&state.programmePeak==0&&phones>.3){
+                    booth->decks[1].unload.onClick();
+                    checks->step=5;
+                }else if(checks->step==5&&!booth->decks[1].track&&phones==0){
+                    finish(true,"Desktop source playback and stereo WAV verified");
+                }
+            };
+            testTimer->startTimer(10);return;
+        }
+       #endif
         if(args.size()==2&&args[0]=="--wave-raster-tests"){const File out(args[1]);const auto result=waveRasterTests(out);syzygy::writeJson(out.getChildFile("result.json"),result);if(result["status"].toString()!="PASS")setApplicationReturnValue(1);quit();return;}
         if(args.size()==3&&args[0]=="--frame-profile"){
             try{frameProfiler=std::make_unique<FrameProfile>(*static_cast<Booth*>(window->getContentComponent()),File(args[1]),File(args[2]),[this](bool ok){if(!ok)setApplicationReturnValue(1);quit();});}

@@ -4,6 +4,9 @@
 #include "EngineHealth.h"
 #include "ProgrammeRecorder.h"
 #include "NativeTiming.h"
+#if defined(SYZYGY_SOURCE_ONLY)
+#include "../Engine/SourcePlayback.h"
+#endif
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -18,8 +21,8 @@
 #endif
 
 namespace syzygy {
-// Process/IPC adapter only. All audio rendering remains in the pinned Rust
-// process. Threads here are not audio callbacks; no I/O enters the JUCE UI loop.
+// The standard build uses the pinned engine process. The source-only build
+// also has an explicit software output for desktop acceptance.
 class LiveEngine {
 public:
     ProgrammeRecorder recorder;
@@ -79,6 +82,42 @@ public:
         juce::ignoreUnused(engine,simulation,simulationArgs);throw std::runtime_error("Live process adapter currently requires Windows");
        #endif
     }
+   #if defined(SYZYGY_SOURCE_ONLY)
+    void startSourceSoftware() {
+        stop();
+        {
+            std::scoped_lock lock(stateMutex);
+            state = {};
+            state.ready = true;
+            state.device = "Source engine / software output";
+            state.channels = 4;
+            phonesPeak = 0;
+            frameAnchor = {};
+            servoQueue.clear();
+            anchorQueue.clear();
+        }
+        for(auto& id : expectedTracks) id = 0;
+        ++protocolEpoch;
+        offsetNs = 0;
+        source = std::make_unique<experimental::SourcePlayback>(48000, sourcePcmBudget);
+        sourceTracks = {};
+        sourceStrips = {};
+        sourceMonitor = {};
+        intentionalStop = false;
+        active = true;
+        try {
+            writer = std::thread([this]{writeLoop();});
+            reader = std::thread([this]{sourceLoop();});
+        } catch(...) {
+            stop();
+            throw;
+        }
+    }
+    double sourcePhonesPeak() {
+        std::scoped_lock lock(stateMutex);
+        return phonesPeak;
+    }
+   #endif
     void send(juce::var message){enqueue([this,message=std::move(message)]{writeJson(message);});}
     void command(juce::var message,double delaySec=0){
         // Stamp when the action is issued, not later when a PCM packet yields
@@ -92,7 +131,19 @@ public:
         enqueue([this,upload]{uploadChunk(upload);});
     }
     void stop(){
-        intentionalStop=true;programmeOutput.stop();
+        intentionalStop=true;
+       #if defined(SYZYGY_SOURCE_ONLY)
+        if(source){
+            active = false;
+            wake.notify_all();
+            if(writer.joinable()) writer.join();
+            source->requestStop();
+            if(reader.joinable()) reader.join();
+            source->finishStop();
+            source.reset();
+        }
+       #endif
+        programmeOutput.stop();
        #if JUCE_WINDOWS
         if(active){send(object({{"t","quit"}}));if(process)WaitForSingleObject(process,300);}
         active=false;wake.notify_all();
@@ -126,6 +177,9 @@ private:
     void uploadChunk(const std::shared_ptr<Upload>& u){
         if(!active||u->epoch!=epochs[static_cast<size_t>(u->deck)]){u->finish(false);return;}
         try{
+           #if defined(SYZYGY_SOURCE_ONLY)
+            if(source){loadSource(u);return;}
+           #endif
             if(!u->input){u->input=std::make_unique<juce::FileInputStream>(u->pcm);if(!u->input->openedOk())throw std::runtime_error("Cannot read decoded PCM");
                 u->id=++nextTrack;expectedTracks[static_cast<size_t>(u->deck)]=u->id;writeJson(object({{"t","alloc"},{"deck",u->deck},{"id",u->id},{"frames",u->frames},{"rate",u->rate}}));}
             const auto count=static_cast<int>(std::min<juce::int64>(16384,u->frames-u->offset));
@@ -139,6 +193,133 @@ private:
             if(u->offset<u->frames)enqueue([this,u]{uploadChunk(u);});else u->finish(true);
         }catch(const std::exception& e){fail(e.what());u->finish(false);}
     }
+   #if defined(SYZYGY_SOURCE_ONLY)
+    static constexpr std::size_t sourcePcmBudget = 512ull * 1024 * 1024;
+    struct SourceTrack {
+        std::uint64_t epoch = 0;
+        bool masterTempo = false;
+        experimental::LoopSampleWindow loop;
+    };
+    std::unique_ptr<experimental::SourcePlayback> source;
+    std::array<SourceTrack,4> sourceTracks;
+    std::array<experimental::SourcePlayback::Strip,4> sourceStrips;
+    experimental::SourcePlayback::Monitor sourceMonitor;
+    double phonesPeak = 0; // stateMutex
+
+    void loadSource(const std::shared_ptr<Upload>& upload) {
+        const auto deck = static_cast<std::size_t>(upload->deck);
+        const auto frames = upload->frames;
+        const auto channels = upload->channels;
+        if(frames<4 || channels<1 || channels>2 ||
+           frames > static_cast<juce::int64>(sourcePcmBudget / (sizeof(float) * channels)) ||
+           upload->pcm.getSize() != frames * channels * static_cast<juce::int64>(sizeof(float))){
+            upload->finish(false);
+            return;
+        }
+        auto pcm = std::make_unique<experimental::PreparedDeckPcm>();
+        pcm->identity = static_cast<std::uint64_t>(++nextTrack);
+        pcm->sampleRate = upload->rate;
+        pcm->left.resize(static_cast<std::size_t>(frames));
+        if(channels==2) pcm->right.resize(static_cast<std::size_t>(frames));
+        juce::FileInputStream input(upload->pcm);
+        for(auto* lane : {&pcm->left,&pcm->right}){
+            const int bytes = static_cast<int>(lane->size()*sizeof(float));
+            if(bytes && input.read(lane->data(),bytes)!=bytes){upload->finish(false);return;}
+        }
+        if(!active || upload->epoch!=epochs[deck]){upload->finish(false);return;}
+        const auto id = static_cast<int>(pcm->identity);
+        const auto epoch = source->load(deck,std::move(pcm));
+        if(!epoch){upload->finish(false);return;}
+        sourceTracks[deck] = {epoch};
+        expectedTracks[deck] = id;
+        upload->finish(true);
+    }
+
+    void sourceCommand(const juce::var& m) {
+        const auto kind = m["t"].toString();
+        const int deck = m.hasProperty("deck") ? static_cast<int>(m["deck"]) : -1;
+        if(deck>=0 && deck<4){
+            const auto i = static_cast<std::size_t>(deck);
+            auto& track = sourceTracks[i];
+            if(kind=="unload"){
+                if(!source->unload(i))throw std::runtime_error("Source unload queue is full");
+                track = {};
+            }else if(kind=="mt")track.masterTempo = static_cast<bool>(m["on"]);
+            else if(kind=="loop")
+                track.loop = {static_cast<bool>(m["active"]),m["startSec"],m["endSec"],1};
+            else if(kind=="transport" && track.epoch){
+                experimental::SourcePlayback::Transport plan;
+                plan.position = m["pos"];
+                plan.rate = m["rate"];
+                plan.playing = m["playing"];
+                plan.masterTempo = track.masterTempo;
+                plan.loop = track.loop;
+                if(!source->transport(i,track.epoch,plan))
+                    throw std::runtime_error("Source transport was rejected");
+            }
+            return;
+        }
+        if(kind!="param")return;
+        const auto node = m["node"].toString(), name = m["name"].toString();
+        const double value = m["value"];
+        if(node.length()==6 && node.startsWith("strip") && node[5]>='0' && node[5]<='3'){
+            const auto i = static_cast<std::size_t>(node[5]-'0');
+            auto& strip = sourceStrips[i];
+            if(name=="trim")strip.trim=value;
+            else if(name=="eqLo")strip.low=value;
+            else if(name=="eqMidHi")strip.mid=value;
+            else if(name=="eqHi")strip.high=value;
+            else if(name=="fader")strip.fader=value;
+            else return;
+            if(!source->channel(i,strip))throw std::runtime_error("Source mixer queue rejected a control");
+        }else if(name=="gain"){
+            if(node=="monitorGain")sourceMonitor.master=value;
+            else if(node=="phones")sourceMonitor.phones=value;
+            else if(node=="phonesCueBlend")sourceMonitor.mix=std::acos(std::clamp(value,0.,1.))*2/3.14159265358979323846;
+            else if(node.length()==4 && node.startsWith("cue") && node[3]>='0' && node[3]<='3')
+                sourceMonitor.cue[static_cast<std::size_t>(node[3]-'0')]=value>.5;
+            else return;
+            if(!source->monitor(sourceMonitor))throw std::runtime_error("Source monitoring queue rejected a control");
+        }
+    }
+
+    void sourceLoop() {
+        constexpr int frames = 480;
+        std::array<std::array<float,frames>,6> lanes{};
+        const experimental::SourcePlayback::Buses output{{lanes[0],lanes[1]},{lanes[2],lanes[3]},{lanes[4],lanes[5]}};
+        auto deadline = std::chrono::steady_clock::now();
+        const auto peak=[](const auto& l,const auto& r){
+            double peak=0;
+            for(std::size_t i=0;i<l.size();++i)peak=std::max({peak,static_cast<double>(std::abs(l[i])),static_cast<double>(std::abs(r[i]))});
+            return peak;
+        };
+        while(active){
+            const auto result=source->process(frames,output);
+            if(result!=experimental::ProgrammeCallbackAdapter::Result::ok){
+                if(active)fail("Source software output failed");
+                break;
+            }
+            recorder.push(lanes[0].data(),lanes[1].data(),frames);
+            programmeOutput.push(lanes[0].data(),lanes[1].data(),frames);
+            const auto timing = source->snapshot();
+            const auto& positions = source->generatedPositions();
+            const auto stamp = monoNs() + static_cast<juce::int64>(timing.bufferedFrames)*1000000000/48000;
+            {
+                std::scoped_lock lock(stateMutex);
+                state.peak = peak(lanes[0],lanes[1]);
+                state.programmePeak = state.peak;
+                state.mainsPeak = peak(lanes[2],lanes[3]);
+                phonesPeak = peak(lanes[4],lanes[5]);
+                state.programmeFrames += frames;
+                ++state.positionReports;
+                for(std::size_t i=0;i<positions.size();++i)
+                    state.decks[i]={positions[i].seconds,positions[i].playing,stamp,static_cast<int>(positions[i].identity)};
+            }
+            deadline=std::max(deadline+std::chrono::milliseconds(10),std::chrono::steady_clock::now());
+            std::this_thread::sleep_until(deadline);
+        }
+    }
+   #endif
     std::atomic_bool protocolTraceEnabled=false;
     uint64_t protocolEpoch=0;
     std::deque<juce::var> protocolRows;
@@ -179,9 +360,25 @@ private:
         juce::ignoreUnused(data,size);
        #endif
     }
-    void writeJson(const juce::var& message){if(protocolTraceEnabled&&(message["t"].toString()=="transport"||message["t"].toString()=="loop"||message["t"].toString()=="jog"))traceProtocol("sent",message);const auto line=juce::JSON::toString(message,true)+"\n";write(line.toRawUTF8(),line.getNumBytesAsUTF8());}
+    void writeJson(const juce::var& message){
+       #if defined(SYZYGY_SOURCE_ONLY)
+        if(source){sourceCommand(message);return;}
+       #endif
+        if(protocolTraceEnabled&&(message["t"].toString()=="transport"||message["t"].toString()=="loop"||message["t"].toString()=="jog"))traceProtocol("sent",message);const auto line=juce::JSON::toString(message,true)+"\n";write(line.toRawUTF8(),line.getNumBytesAsUTF8());}
     void writeLoop(){while(active){std::function<void()> task;{
-            std::unique_lock lock(queueMutex);wake.wait(lock,[this]{return !active||!queue.empty();});if(!active)break;task=std::move(queue.front());queue.pop_front();}
+            std::unique_lock lock(queueMutex);
+            const auto ready=[this]{return !active||!queue.empty();};
+           #if defined(SYZYGY_SOURCE_ONLY)
+            if(source&&!wake.wait_for(lock,std::chrono::milliseconds(50),ready)){
+                lock.unlock();
+                source->collect();
+                continue;
+            }
+           #endif
+            wake.wait(lock,ready);
+            if(!active)break;
+            task=std::move(queue.front());queue.pop_front();
+        }
         try{task();}catch(const std::exception& e){fail(e.what());}
     }}
     void message(const juce::var& m){const auto kind=m["t"].toString();

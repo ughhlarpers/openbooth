@@ -85,6 +85,14 @@ public:
                 [this, frame](const auto& decks, auto& plans) noexcept { resolve(frame, decks, plans); });
         });
     }
+    struct Position {
+        double seconds = 0;
+        std::uint64_t identity = 0;
+        bool playing = false;
+    };
+    // Read by the consumer after process() returns. The value corresponds to
+    // the end of the generated quantum, which can be ahead of delivery.
+    const auto& generatedPositions() const noexcept { return positions; }
     ProgrammeCallbackAdapter::Snapshot snapshot() const noexcept { return callback.snapshot(); }
     void requestStop() noexcept {
         stopping.store(true);
@@ -121,6 +129,7 @@ private:
     std::array<double, DeckRenderHost::deckCount> sourceDuration{}; // control only
     std::array<Motion, DeckRenderHost::deckCount> motion;
     std::array<std::array<DeckSampleRenderer::Input, quantum>, DeckRenderHost::deckCount> inputs;
+    std::array<Position, DeckRenderHost::deckCount> positions;
     ProgrammeRenderStage::SharedMix mix;
     Monitor local;
     const double outputRate;
@@ -150,10 +159,15 @@ private:
         for(std::size_t deck = 0; deck < decks.size(); ++deck) {
             const auto& info = decks[deck];
             auto& state = motion[deck];
+            auto& latest = positions[deck];
+            latest = {};
             if(!info.epoch || info.epoch != host.wantedEpoch(deck)) continue;
             plans[deck].epoch = info.epoch;
             const auto& command = state.transport;
-            if(state.epoch != info.epoch || !command.playing) continue;
+            latest.identity = info.identity;
+            if(state.epoch != info.epoch) continue;
+            latest.seconds = command.position;
+            if(!command.playing) continue;
             const double duration = static_cast<double>(info.frames) / info.rate;
             if(command.position > duration || (command.loop.enabled && command.loop.end > duration)) continue;
 
@@ -161,6 +175,7 @@ private:
             const auto start = command.position + at * command.rate;
             if(!command.loop.enabled && (start >= duration || start < 0)) {
                 state.transport.playing = false;
+                state.transport.position = latest.seconds = std::clamp(start, 0., duration);
                 continue;
             }
             const auto difference = std::abs(command.rate - 1);
@@ -176,6 +191,10 @@ private:
                 input.steady = state.stretching;
                 input.loop = command.loop;
             }
+            const auto next = command.position +
+                (at + static_cast<double>(quantum) / outputRate) * command.rate;
+            latest.seconds = std::clamp(command.loop.wrap(next), 0., duration);
+            latest.playing = true;
             plans[deck] = {info.epoch, inputs[deck], true};
         }
     }
