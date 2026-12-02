@@ -13,7 +13,7 @@ namespace syzygy::experimental {
 // smoothing and feedback follow the retained beat effect reference.
 class BeatDelay {
 public:
-    enum class Mode { bypass, delay, echo, pingPong, spiral, helix, reverb, shimmer, flanger, phaser, filter, trans, roll, vinylBrake, tripletFilter, tripletRoll };
+    enum class Mode { bypass, delay, echo, pingPong, spiral, helix, reverb, shimmer, flanger, phaser, filter, trans, roll, pitch, vinylBrake, tripletFilter, tripletRoll };
     struct Settings {
         Mode mode = Mode::bypass;
         bool on = false;
@@ -41,6 +41,7 @@ public:
         const bool routeChanged=next.assignments!=settings.assignments||next.bands!=settings.bands;
         if(modeChanged){
             history=0;
+            pitchPhase=0;
             plate.reset();
             shimmer.reset();
             lowFeedback={};
@@ -67,6 +68,11 @@ public:
             if(!settings.on&&!shimmer.hasTail()&&gate<1e-6)return false;
             shimmer.beginBlock(firstFrame,settings.time);
             return true;
+        }
+        if(settings.mode==Mode::pitch){
+            const auto semitones=std::round(settings.time*18)-6;
+            pitchStep=1-std::exp2(semitones/12);
+            return true; // Keep the history warm while the selected effect is off.
         }
         const bool repeating=repeatEffect();
         if(repeating&&(engaged||modeChanged)){
@@ -138,6 +144,26 @@ public:
             right+=static_cast<float>(settings.depth*(wet[1]-.5*gate*selected[1]));
             return;
         }
+        if(settings.mode==Mode::pitch){
+            if(gate>=.001&&pitchStep!=0){
+                pitchPhase+=pitchStep;
+                if(pitchPhase<0)pitchPhase+=2*pitchHalfWindow;
+                if(pitchPhase>=2*pitchHalfWindow)pitchPhase-=2*pitchHalfWindow;
+                const auto otherPhase=pitchPhase<pitchHalfWindow
+                    ?pitchPhase+pitchHalfWindow:pitchPhase-pitchHalfWindow;
+                const auto weight=1-std::abs(pitchPhase-pitchHalfWindow)/pitchHalfWindow;
+                const auto correction=[&](std::size_t side){
+                    const auto wet=std::lerp(read(side,1+otherPhase),read(side,1+pitchPhase),weight);
+                    return static_cast<float>((wet-selected[side])*settings.depth*gate);
+                };
+                left+=correction(0);
+                right+=correction(1);
+            }
+            for(std::size_t side=0;side<2;++side)
+                delayLines[side][cursor]=static_cast<float>(selected[side]);
+            advanceHistory();
+            return;
+        }
         if(phaseEffect()){
             const auto correction=modulate(selected);
             left+=static_cast<float>(correction[0]);
@@ -199,6 +225,10 @@ private:
     PlateReverb plate;
     Shimmer shimmer;
     Settings settings;
+    // Two complementary triangular taps one half-window apart. The phase
+    // advances by the difference between write and pitch-adjusted read speed.
+    static constexpr double pitchHalfWindow=1536;
+    double pitchPhase=0,pitchStep=0;
     std::size_t cursor=0,history=0;
     double gate=0,distance=0,target=0,prior=0,crossfade=1;
     std::array<double,5> sends{};
