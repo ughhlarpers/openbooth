@@ -1,4 +1,5 @@
 #pragma once
+#include "Mobius.h"
 #include "PlateReverb.h"
 #include "Shimmer.h"
 #include <algorithm>
@@ -13,7 +14,7 @@ namespace syzygy::experimental {
 // smoothing and feedback follow the retained beat effect reference.
 class BeatDelay {
 public:
-    enum class Mode { bypass, delay, echo, pingPong, spiral, helix, reverb, shimmer, flanger, phaser, filter, trans, roll, pitch, vinylBrake, tripletFilter, tripletRoll };
+    enum class Mode { bypass, delay, echo, pingPong, spiral, helix, reverb, shimmer, flanger, phaser, filter, trans, roll, pitch, vinylBrake, tripletFilter, tripletRoll, mobius };
     struct Settings {
         Mode mode = Mode::bypass;
         bool on = false;
@@ -28,7 +29,7 @@ public:
         : rate(sampleRate), ringSize(static_cast<std::size_t>(std::ceil(4*rate))+2),
           delayLines{std::vector<float>(ringSize),std::vector<float>(ringSize)},
           onStep(1-std::exp(-1/(.005*rate))), routeStep(1-std::exp(-1/(.008*rate))),
-          spiralStep(1-std::exp(-1/(.15*rate))), transStep(1-std::exp(-1/(.002*rate))), plate(rate), shimmer(rate) {
+          spiralStep(1-std::exp(-1/(.15*rate))), transStep(1-std::exp(-1/(.002*rate))), plate(rate), shimmer(rate), mobius(rate) {
         for(auto& channel:split){
             channel[0].set(250,rate);
             channel[1].set(3500,rate);
@@ -44,6 +45,7 @@ public:
             pitchPhase=0;
             plate.reset();
             shimmer.reset();
+            mobius.reset();
             lowFeedback={};
             distance=0;
             crossfade=1;
@@ -84,8 +86,11 @@ public:
             // route so capture does not fade in from an uninitialized send.
             seedSends();
         }
-        if(settings.mode==Mode::bypass||(!settings.on&&((phaseEffect()||repeating)?gate<1e-6:history==0)))return false;
-        const double seconds=settings.beatSeconds*settings.beats*std::exp2((settings.time-.5)*2);
+        const bool generating=settings.mode==Mode::mobius;
+        if(settings.mode==Mode::bypass||(!generating&&!settings.on&&((phaseEffect()||repeating)?gate<1e-6:history==0)))return false;
+        // Match the sweep rate defined by the engine's Float32 TIME parameter.
+        const double time=generating?static_cast<float>(settings.time):settings.time;
+        const double seconds=settings.beatSeconds*settings.beats*std::exp2((time-.5)*2);
         if(braking){
             if(engaged||modeChanged||routeChanged){
                 brakeCaptured=0;
@@ -103,6 +108,13 @@ public:
             const auto triplets=settings.mode==Mode::tripletRoll?2./3:1.;
             repeatLength=static_cast<std::size_t>(std::clamp(seconds*triplets,.001,4.)*rate);
             if(!heldLength)heldLength=repeatLength;
+            return true;
+        }
+        if(generating){
+            mobiusDuration=std::max(.025,seconds);
+            const auto anchor=static_cast<double>(firstFrame)-static_cast<double>(settings.gridFrame);
+            mobiusStart=anchor/rate+settings.phase*settings.beatSeconds;
+            sampleInBlock=0;
             return true;
         }
         if(phaseEffect()){
@@ -162,6 +174,15 @@ public:
             for(std::size_t side=0;side<2;++side)
                 delayLines[side][cursor]=static_cast<float>(selected[side]);
             advanceHistory();
+            return;
+        }
+        if(settings.mode==Mode::mobius){
+            // The sweep is a generated return, independent of input bands.
+            const auto cycles=(mobiusStart+sampleInBlock++/rate)/mobiusDuration;
+            if(!settings.on&&gate<1e-20)gate=0;
+            const auto wet=static_cast<float>(mobius.process(cycles-std::floor(cycles))*settings.depth*gate);
+            left+=wet;
+            right+=wet;
             return;
         }
         if(phaseEffect()){
@@ -224,6 +245,8 @@ private:
     const double onStep,routeStep,spiralStep,transStep;
     PlateReverb plate;
     Shimmer shimmer;
+    Mobius mobius;
+    double mobiusStart=0,mobiusDuration=1;
     Settings settings;
     // Two complementary triangular taps one half-window apart. The phase
     // advances by the difference between write and pitch-adjusted read speed.
