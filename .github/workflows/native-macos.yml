@@ -58,9 +58,11 @@ jobs:
           import sys
 
           path = pathlib.Path("ci-evidence/source-playback.json").resolve()
-          subprocess.run([str(pathlib.Path(sys.argv[1]).resolve()), "--source-playback-test", str(path)],
-                         timeout=60, check=True)
+          proc = subprocess.run([str(pathlib.Path(sys.argv[1]).resolve()), "--source-playback-test", str(path)],
+                                timeout=60)
+          if not path.is_file():
+              raise SystemExit(f"Source playback produced no report (exit {proc.returncode})")
           report = json.loads(path.read_text())
           print(json.dumps(report, indent=2))
-          assert report["status"] == "PASS" and not report["audioDeviceOpened"]
+          assert proc.returncode == 0 and report["status"] == "PASS" and not report["audioDeviceOpened"]
           PY
