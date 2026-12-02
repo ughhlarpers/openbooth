@@ -1,5 +1,6 @@
 """Build the native migration candidate; never replace the Electron baseline."""
 import argparse, hashlib, json, pathlib, shutil, subprocess, sys
+from network_runtime import stage_network
 
 NATIVE=pathlib.Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser()
@@ -65,11 +66,7 @@ shutil.copy2(NATIVE/'tools/collection-library.mjs',output/'collection-library.mj
 shutil.copy2(NATIVE/'tools/live-stub.cjs',output/'live-stub.cjs')
 for name in ('analysis-worker.cjs','rekordbox-pdb.mjs','rekordbox-analysis.mjs','collection-reader.mjs','collection-db.mjs','collection-sqlite.mjs','collection-cipher.mjs','collection-colors.mjs','onelibrary.mjs'):
  shutil.copy2(NATIVE/'Library'/name,output/name)
-network=output/'Network';network.mkdir(exist_ok=True)
-for name in ('room-client.mjs','track-transfers.mjs','native-peer.mjs','reliable-lane.mjs'):
- shutil.copy2(NATIVE/'Network'/name,network/name)
-if not mac:
- shutil.copytree(NATIVE/'Network/vendor',network/'vendor',dirs_exist_ok=True)
+stage_network(NATIVE/'Network',output/'Network',native_peer=not mac)
 if source_files()!=sources:raise SystemExit('Native source changed during the build; rebuild before packaging')
 if hashlib.sha256(a.source_policy.read_bytes()).hexdigest()!=source_identity['policySHA256']:raise SystemExit('Source identity policy changed during the build; rebuild before packaging')
 worker=(NATIVE/'Library/analysis-worker.cjs').read_text(encoding='utf-8')
