@@ -52,6 +52,11 @@ public:
     // Invalidate through these methods when replacing analysis data. Overlays
     // remain live and are deliberately outside the cached waveform layer.
     bool rasterEnabled=true;
+    // Optional moving-view policy: draw the changing window directly into the
+    // target renderer instead of rebuilding a software raster every frame. The
+    // single-deck layout enables this because its large waveform is latency
+    // bound; the four-deck layout keeps the CPU-efficient raster.
+    bool directWhileMoving=false;
     void setWaveData(const std::vector<unsigned char>& b,const std::vector<unsigned char>& r,double seconds){
         // Drop an oversized allocation when loading a shorter waveform.
         if(b.size()<bands.capacity())
@@ -64,12 +69,14 @@ public:
             rgb=r;
         duration=seconds;
         waveRaster={};
+        lastWindowValid=false;
         repaint();
     }
     void clearWaveData(){
         std::vector<unsigned char>().swap(bands);
         std::vector<unsigned char>().swap(rgb);
         waveRaster={};
+        lastWindowValid=false;
         repaint();
     }
     uint64_t rasterBuildCount()const{return rasterBuilds;}
@@ -120,19 +127,51 @@ public:
 private:
     juce::Image waveRaster;
     float rasterScale=0;double rasterStart=0,rasterSpan=0;uint64_t rasterBuilds=0;
+    // The last window actually painted, used to detect a stationary view. A
+    // moving view is drawn directly into the target renderer: rebuilding a
+    // software raster every frame costs far more than the same geometry on the
+    // Direct2D window. A stationary view builds/reuses the raster so overlay
+    // and beatgrid edits stay cheap.
+    bool lastWindowValid=false;double lastStart=0,lastSpan=0;float lastScale=0;int lastWidth=0,lastHeight=0;
+    void rememberWindow(double span,double start,float scale,int width,int height){
+        lastWindowValid=true;lastStart=start;lastSpan=span;lastScale=scale;lastWidth=width;lastHeight=height;
+    }
+    bool sameAsLast(double span,double start,float scale,int width,int height)const{
+        return lastWindowValid&&lastStart==start&&lastSpan==span&&lastScale==scale
+            &&lastWidth==width&&lastHeight==height;
+    }
     void paintWaveLayer(juce::Graphics& g,double span,double start,int width){
-        if(!rasterEnabled){drawWaveLayer(g,span,start,width);return;}
         const auto scale=std::max(1.f,g.getInternalContext().getPhysicalPixelScaleFactor());
+        if(!rasterEnabled){
+            drawWaveLayer(g,span,start,width);
+            rememberWindow(span,start,scale,width,getHeight());
+            return;
+        }
         const auto w=static_cast<int>(std::ceil(width*scale)),h=static_cast<int>(std::ceil(getHeight()*scale));
         // A view owns at most one 16 MiB raster; extreme geometry keeps the
         // existing path painter instead of allocating an unbounded image.
-        if(w<=0||h<=0||static_cast<int64_t>(w)*h>4*1024*1024){waveRaster={};drawWaveLayer(g,span,start,width);return;}
-        const bool resized=waveRaster.isNull()||waveRaster.getWidth()!=w||waveRaster.getHeight()!=h||rasterScale!=scale;
-        if(resized)waveRaster=juce::Image(juce::Image::RGB,w,h,false,juce::SoftwareImageType());
-        if(resized||rasterStart!=start||rasterSpan!=span){
+        if(w<=0||h<=0||static_cast<int64_t>(w)*h>4*1024*1024){
+            drawWaveLayer(g,span,start,width);
+            rememberWindow(span,start,scale,width,getHeight());
+            return;
+        }
+        const bool cached=!waveRaster.isNull()&&waveRaster.getWidth()==w&&waveRaster.getHeight()==h
+            &&rasterScale==scale&&rasterStart==start&&rasterSpan==span;
+        if(!cached){
+            // Only build after a second paint at the same window. That is the
+            // stationary case (paused deck, grid/loop/cue edit); a moving view
+            // with directWhileMoving never reaches it and draws directly.
+            if(directWhileMoving&&!sameAsLast(span,start,scale,width,getHeight())){
+                drawWaveLayer(g,span,start,width);
+                rememberWindow(span,start,scale,width,getHeight());
+                return;
+            }
+            const bool resized=waveRaster.isNull()||waveRaster.getWidth()!=w||waveRaster.getHeight()!=h||rasterScale!=scale;
+            if(resized)waveRaster=juce::Image(juce::Image::RGB,w,h,false,juce::SoftwareImageType());
             juce::Graphics layer(waveRaster);layer.fillAll(juce::Colour(0xff080a0c));layer.addTransform(juce::AffineTransform::scale(scale));drawWaveLayer(layer,span,start,width);
             rasterScale=scale;rasterStart=start;rasterSpan=span;++rasterBuilds;
         }
+        rememberWindow(span,start,scale,width,getHeight());
         juce::Graphics::ScopedSaveState saved(g);g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);g.drawImageTransformed(waveRaster,juce::AffineTransform::scale(1.f/scale));
     }
     void drawWaveLayer(juce::Graphics& g,double span,double start,int width){
