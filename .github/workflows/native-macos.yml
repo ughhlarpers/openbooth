@@ -9,6 +9,7 @@ on:
       - 'native-frontend/tools/build.py'
       - 'native-frontend/tools/network_runtime.py'
       - 'native-frontend/tools/onelibrary-acceptance.py'
+      - 'native-frontend/tools/profile-isolation-acceptance.py'
       - 'native-frontend/Library/**'
   workflow_dispatch:
 
@@ -60,6 +61,20 @@ jobs:
           test -f "$contents/Resources/Network/vendor/ws/wrapper.mjs"
           test -f "$contents/Resources/Network/vendor/rtc/node_modules/@node-datachannel/darwin-$NODE_ARCH/node_datachannel.node"
           shasum -a 256 "$contents/MacOS/Syzygy Native Preview"
+      - name: Verify isolated MIDI Learn, highlighting and profile reload
+        run: |
+          exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
+          python3 native-frontend/tools/profile-isolation-acceptance.py --exe "$exe" --out ci-evidence/midi --reload
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: native-midi-${{ matrix.arch }}
+          path: |
+            ci-evidence/midi/result.json
+            ci-evidence/midi/reloaded.json
+            ci-evidence/midi/provided.png
+            ci-evidence/midi/provided-color-panel.png
+          retention-days: 7
       - name: Launch the app and check loopback rooms
         run: |
           exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"

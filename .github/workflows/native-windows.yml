@@ -48,7 +48,7 @@ jobs:
       - name: Check profile isolation, MIDI Learn and room supervision
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
-          python native-frontend/tools/profile-isolation-acceptance.py --exe "$exe" --out ci-evidence/profile
+          python native-frontend/tools/profile-isolation-acceptance.py --exe "$exe" --out ci-evidence/profile --reload
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/room-transport-acceptance.py --exe "$exe" --out ci-evidence/room
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
