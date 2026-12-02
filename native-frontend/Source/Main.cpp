@@ -1395,7 +1395,9 @@ public:
             auto* booth=static_cast<Booth*>(window->getContentComponent());
             const File out(args[1]);
             const auto wav=out.withFileExtension("wav");
-            if(out.exists()||wav.exists()||out.getParentDirectory().createDirectory().failed()){
+            const auto interrupted = out.getSiblingFile(out.getFileNameWithoutExtension()+"-interrupted.wav");
+            const auto recovered = out.getSiblingFile(out.getFileNameWithoutExtension()+"-recovered.wav");
+            if(out.exists()||wav.exists()||interrupted.exists()||recovered.exists()||out.getParentDirectory().createDirectory().failed()){
                 setApplicationReturnValue(1);quit();return;
             }
             for(std::size_t i=0;i<2;++i){
@@ -1424,6 +1426,8 @@ public:
                 int64 frames=0;
                 double pausedPosition=0;
                 int64 pauseDeadline=0;
+                var interruptedRecording;
+                bool recoveredRecording=false;
             };
             auto checks=std::make_shared<Checks>();
             const auto began=Time::getMillisecondCounterHiRes();
@@ -1435,14 +1439,15 @@ public:
                     {"step",checks->step},{"audioDeviceOpened",false},{"legacyEngineLaunched",false},
                     {"privateCueSeparated",checks->privateCue},{"seekApplied",checks->seek},
                     {"recordedProgrammeOnly",checks->recorded},{"liveLoopEdit",checks->loop},{"liveMasterTempo",checks->tempo},{"liveNudge",checks->nudge},
-                    {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"sourcePingPong",checks->pingPong},{"sourceSpiral",checks->spiral},{"timedWait",checks->waited},{"timedPause",checks->timed},{"wavFrames",checks->frames},{"recording",recording}}));
+                    {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"sourcePingPong",checks->pingPong},{"sourceSpiral",checks->spiral},{"timedWait",checks->waited},{"timedPause",checks->timed},{"wavFrames",checks->frames},{"recording",recording},
+                    {"interruptedRecording",checks->interruptedRecording},{"recoveredRecording",checks->recoveredRecording}}));
                 if(!ok)setApplicationReturnValue(1);quit();
             };
             testTimer=std::make_unique<CallbackTimer>();
-            testTimer->action=[this,booth,wav,began,checks,finish]{
+            testTimer->action=[this,booth,wav,interrupted,recovered,began,checks,finish]{
                 const auto state=booth->engine.snapshot();
                 const auto phones=booth->engine.sourcePhonesPeak();
-                if(!state.error.isEmpty()||Time::getMillisecondCounterHiRes()-began>12000){
+                if((!state.error.isEmpty()&&checks->step<20)||Time::getMillisecondCounterHiRes()-began>12000){
                     finish(false,state.error.isEmpty()?booth->status.getText():state.error);return;
                 }
                 if(checks->step==0&&state.decks[0].playing&&booth->decks[1].engineReady){
@@ -1545,8 +1550,49 @@ public:
                     }
                     if(checks->waited&&remaining<0&&!state.decks[0].playing){
                         checks->timed=true;
-                        finish(true,"Desktop source playback and deadlines verified");
+                        booth->fx.on.setToggleState(false,dontSendNotification);
+                        booth->fx.on.onClick();
+                        booth->decks[0].transport(.6,true,false);
+                        checks->step=18;
                     }
+                }else if(checks->step==18&&state.decks[0].playing&&std::abs(state.programmePeak-.125)<1e-6){
+                    booth->startRecording(interrupted);
+                    checks->step=19;
+                }else if(checks->step==19&&booth->recording&&booth->engine.recorder.framesAccepted()>=4800){
+                    if(!booth->engine.interruptSoftwareOutputForTest()){finish(false,"Could not interrupt software output");return;}
+                    checks->step=20;
+                }else if(checks->step==20&&!booth->engine.running()&&!booth->recording&&!booth->recordFinalizing){
+                    checks->interruptedRecording=booth->lastRecordingReport;
+                    const auto& report=checks->interruptedRecording;
+                    if(report["status"].toString()!="FAIL"||!static_cast<bool>(report["sourceInterrupted"])
+                       ||static_cast<int64>(report["writtenFrames"])<4800||!booth->decks[0].track
+                       ||booth->decks[0].playing||!booth->routing.isEnabled()){
+                        finish(false,"Output interruption did not finalize an incomplete take and leave the deck ready to retry");return;
+                    }
+                    booth->decks[0].play.onClick();
+                    checks->step=21;
+                }else if(checks->step==21&&booth->audioReady&&state.decks[0].playing
+                         &&std::abs(state.programmePeak-.125)<1e-6&&state.mainsPeak==0&&phones==0){
+                    booth->startRecording(recovered);
+                    checks->step=22;
+                }else if(checks->step==22&&booth->recording&&booth->engine.recorder.framesAccepted()>=4800){
+                    booth->recordButton.onClick();
+                    checks->step=23;
+                }else if(checks->step==23&&!booth->recording&&!booth->recordFinalizing){
+                    WavAudioFormat format;
+                    std::unique_ptr<AudioFormatReader> reader(format.createReaderFor(new FileInputStream(recovered),true));
+                    const auto report=booth->lastRecordingReport;
+                    checks->recoveredRecording=reader&&reader->numChannels==2&&reader->sampleRate==48000
+                        &&reader->lengthInSamples>=4800&&reader->lengthInSamples==static_cast<int64>(report["writtenFrames"])
+                        &&report["status"].toString()=="PASS"&&static_cast<int64>(report["droppedFrames"])==0;
+                    if(checks->recoveredRecording){
+                        AudioBuffer<float> audio(2,static_cast<int>(reader->lengthInSamples));
+                        checks->recoveredRecording=reader->read(&audio,0,audio.getNumSamples(),0,true,true);
+                        for(int i=0;i<audio.getNumSamples();++i)
+                            checks->recoveredRecording&=std::abs(audio.getSample(0,i)-.125f)<1e-6f
+                                &&std::abs(audio.getSample(1,i)+.0625f)<1e-6f;
+                    }
+                    finish(checks->recoveredRecording,"Desktop source playback, deadlines and output recovery verified");
                 }
             };
             testTimer->startTimer(10);return;

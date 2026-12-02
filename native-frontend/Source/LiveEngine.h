@@ -131,6 +131,12 @@ public:
         return type->getDeviceNames(false);
     }
 
+    bool interruptSoftwareOutputForTest() noexcept {
+        if (!sourceCallback || sourceDevice) return false;
+        sourceCallback->audioDeviceStopped();
+        return true;
+    }
+
     bool sourceClassicActive(std::size_t deck) {
         std::scoped_lock lock(stateMutex);
         return sourceClassic[deck];
@@ -151,7 +157,6 @@ private:
         {
             std::scoped_lock lock(stateMutex);
             state = {};
-            state.ready = true;
             state.device = name;
             state.channels = channels;
             state.rate = rate;
@@ -426,15 +431,12 @@ private:
                     std::chrono::duration_cast<std::chrono::nanoseconds>(deadline.time_since_epoch()).count());
                 else sourceCallback->audioDeviceIOCallbackWithContext(nullptr,0,output,4,frames,{});
             }
-            if(sourceCallback->faulted()){
-                if(active)fail(software?"Source software output failed":"Source audio device stopped or its format changed");
-                break;
-            }
             SourceDeviceCallback::Report report;
             bool fresh=false;
             while(sourceCallback->pop(report))fresh=true;
             if(fresh){
                 std::scoped_lock lock(stateMutex);
+                state.ready = true;
                 state.peak = state.programmePeak = report.programme;
                 state.mainsPeak = report.mains;
                 phonesPeak = report.phones;
@@ -459,6 +461,10 @@ private:
                         servoQueue.push_back(sample);
                     }
                 }
+            }
+            if(sourceCallback->faulted()){
+                if(active)fail("Audio output stopped or its format changed. Check the output and press PLAY to retry.");
+                break;
             }
             deadline+=std::chrono::milliseconds(software?10:4);
             if(!testRoom)deadline=std::max(deadline,std::chrono::steady_clock::now());
