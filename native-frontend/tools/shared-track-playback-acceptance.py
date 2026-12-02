@@ -3,17 +3,25 @@
 Two isolated clients, silent hardware gates; no physical listening/WAN claim.
 """
 import argparse,array,base64,hashlib,json,math,os,pathlib,shutil,struct,subprocess,tempfile,time,wave
-p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);p.add_argument('--source-software',action='store_true');a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
+from urllib.request import ProxyHandler, Request, build_opener
+p=argparse.ArgumentParser()
+p.add_argument('--exe',required=True,type=pathlib.Path)
+p.add_argument('--out',required=True,type=pathlib.Path)
+p.add_argument('--source-software',action='store_true')
+p.add_argument('--direct',action='store_true',help='Require direct peers in the source software test, with loopback signaling and no STUN')
+a=p.parse_args()
+if a.direct and not a.source_software:p.error('--direct requires --source-software')
+exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
 source=out/'native-analysis-track.wav';data=array.array('h')
 for i in range(24000*24):
  t=i/24000;phase=t%.5;kick=.6*math.exp(-phase*35)*math.sin(2*math.pi*100*t)
  data.extend((int(25000*(kick+.06*math.sin(2*math.pi*440*t))),int(25000*(kick+.06*math.sin(2*math.pi*660*t)))))
 with wave.open(str(source),'wb') as f:f.setnchannels(2);f.setsampwidth(2);f.setframerate(24000);f.writeframes(data.tobytes())
-source_software=a.source_software
+source_software,direct=a.source_software,a.direct
 if source_software and (exe.parent/'syzygy-engine-x64.exe').exists():
  raise ValueError("Use an isolated source-only build")
 identity=hashlib.sha256(source.read_bytes()).hexdigest();override=out/'b-profile/SyzygyNativePreview/grids-v1'/f'{identity}.json';override.parent.mkdir(parents=True);override.write_text(json.dumps({'bpm':90,'origin':.75,'variable':False,'beats':[]}))
-service=subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW)
+service=subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs'),*(['--metrics'] if a.direct else [])],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW)
 clients={};commands={};evidence={}
 def report(name):
  end=time.monotonic()+2
@@ -41,7 +49,7 @@ def command(name,c):
    if time.monotonic()>end:raise
    time.sleep(.025)
 def launch(name,mode,code=None):
- config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':name*4,'name':name,'durationMs':40000,'sharedTracks':True,**({'sourceSoftware':True} if source_software else {})}));commands[name]=[]
+ config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':name*4,'name':name,'durationMs':40000,'sharedTracks':True,**({'sourceSoftware':True,'sourceDirect':direct} if source_software else {})}));commands[name]=[]
  clients[name]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(name+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))},creationflags=subprocess.CREATE_NO_WINDOW)
  wait(lambda:report(name).get('audioReady') and report(name).get('recording') and state(name)['phase']=='joined')
 def capture_marks(playing=True):
@@ -100,6 +108,18 @@ def verify_shared_mobius():
  quiet_end=capture_marks(playing=False)
  set_fx('b','fx.depth',depth)
  return {'sweep':(sweep,sweep_end),'quiet':(quiet,quiet_end)}
+def local_service_traffic():
+ request=Request(url+'/v1/metrics',headers={'Authorization':'Bearer '+service_bootstrap['metricsToken']})
+ with build_opener(ProxyHandler({})).open(request,timeout=3) as response:
+  return json.load(response)['traffic']
+def confirm_direct(label):
+ def both_connected():
+  states={name:state(name) for name in clients}
+  return states if all(s['phase']=='joined' and s['transportPath']=='direct' for s in states.values()) else None
+ confirmed=wait(both_connected)
+ evidence.setdefault('directPath',{})[label]={name:{
+  'path':s['transportPath'],'rttMs':s['rttMs'],'jitterMs':s['jitterMs']
+ } for name,s in confirmed.items()}
 def sample_alignment(label,seconds=1):
  rows=[];until=time.monotonic()+seconds
  while time.monotonic()<until:
@@ -109,12 +129,25 @@ def sample_alignment(label,seconds=1):
  assert all('Deck timing report differs' not in r['messageA'] and 'Deck timing report differs' not in r['messageB'] for r in rows),rows
  evidence[label]=rows;return max(abs(r['differenceMs']) for r in rows)
 try:
- url=json.loads(service.stdout.readline())['url'];launch('a','host');launch('b','join',state('a')['room']);wait(lambda:state('b')['clockSynced'] and state('a')['compatiblePeers']==1)
+ service_bootstrap=json.loads(service.stdout.readline())
+ url=service_bootstrap['url'];assert url.startswith('http://127.0.0.1:')
+ launch('a','host');launch('b','join',state('a')['room']);wait(lambda:state('b')['clockSynced'] and state('a')['compatiblePeers']==1)
+ if direct:
+  confirm_direct('beforeTransfer')
+  transfer_before=local_service_traffic()
  command('a',{'t':'load','deck':0,'source':str(source)})
  wait(lambda:deck('a')['ready'] and deck('b')['ready'] and deck('a')['identity']==deck('b')['identity']==identity,20)
  a,b=deck('a'),deck('b');assert a['analysisWorker'] and not b['analysisWorker'] and b['sharedAnalysis'],(a,b)
  assert a['analysisHash']==b['analysisHash'] and a['waveBytes']==b['waveBytes']>0 and a['gridBpm']==b['gridBpm']>0 and a['gridOrigin']==b['gridOrigin'] and b['gridBpm']!=90,(a,b)
  evidence['prepared']={n:deck(n) for n in clients}
+ if direct:
+  confirm_direct('afterTransfer')
+  after=local_service_traffic()
+  evidence['firstTransferTraffic']={k:after[k]-transfer_before[k] for k in after}
+  evidence['firstTransferTraffic']['audioFileBytes']=source.stat().st_size
+  assert evidence['firstTransferTraffic']['binaryRelayPayloadBytes']==0,evidence['firstTransferTraffic']
+  command('b',{'t':'monitor','field':'cue','deck':0,'on':True})
+  wait(lambda:report('b')['privateCue'][0] and not report('a')['privateCue'][0])
  command('a',{'t':'play','deck':0});wait(lambda:all(deck(n)['nativePlaying'] for n in clients));time.sleep(.5);difference=sample_alignment('steady',1.2)
  if source_software:
   evidence['pitchEffectWindow']=verify_shared_pitch_effect()
@@ -123,8 +156,17 @@ try:
  if source_software:evidence['mobiusWindows']=verify_shared_mobius()
  command('a',{'t':'seek','deck':0,'position':5.5});wait(lambda:all(abs(deck(n)['position']-5.5)<.005 for n in clients))
  command('b',{'t':'play','deck':0});wait(lambda:all(deck(n)['nativePlaying'] for n in clients));command('a',{'t':'rate','deck':0,'value':1.05});wait(lambda:all(abs(deck(n)['rate']-1.05)<1e-8 for n in clients));time.sleep(.5);difference=max(difference,sample_alignment('pitch',1))
- command('b',{'t':'reconnect'});wait(lambda:state('b')['phase']=='reconnecting');wait(lambda:state('b')['phase']=='joined' and state('b')['compatiblePeers']==1);time.sleep(.5);difference=max(difference,sample_alignment('reconnected',1))
+ command('b',{'t':'reconnect'});wait(lambda:state('b')['phase']=='reconnecting');wait(lambda:state('b')['phase']=='joined' and state('b')['compatiblePeers']==1)
+ if direct:confirm_direct('afterReconnect')
+ time.sleep(.5);difference=max(difference,sample_alignment('reconnected',1))
  before_restart=state('a')['deckFacts'];command('b',{'t':'restart-audio'});wait(lambda:not report('b')['audioReady']);wait(lambda:report('b')['audioReady'] and deck('b')['ready'] and deck('b')['nativePlaying']);time.sleep(.5);difference=max(difference,sample_alignment('audioRestart',.8));assert state('a')['deckFacts']==before_restart
+ if direct:
+  confirm_direct('afterAudioRestart')
+  command('a',{'t':'handoff','peer':'bbbb'})
+  wait(lambda:all(state(n)['authority']=='bbbb' and state(n)['clockSynced'] and deck(n)['nativePlaying'] for n in clients))
+  confirm_direct('afterHandoff')
+  difference=max(difference,sample_alignment('handoff',1))
+  assert report('b')['privateCue'][0] and not report('a')['privateCue'][0]
  evidence['maximumNativeDifferenceMs']=difference;assert difference<25,('Native alignment difference',difference)
  command('a',{'t':'play','deck':0});wait(lambda:all(not deck(n)['nativePlaying'] for n in clients));command('a',{'t':'unload','deck':0});wait(lambda:all(not deck(n)['identity'] for n in clients))
  # Prepared cue metadata and same-file personal-library isolation.
@@ -204,6 +246,13 @@ try:
   result['checks'].append('both authors control Vinyl Brake, stereo programme stops and resumes while transport advances')
   result['checks'].append('both authors control Pitch, and both recordings contain shifted stereo tones')
   result['checks'].append('Mobius generates a mono sweep in both programme recordings with paused decks and releases to silence')
+ if direct:
+  result['scope']='Two source-only desktops, native direct data channels and isolated loopback signaling, real DSP with software output'
+  result['directPath']=evidence['directPath']
+  result['firstTransferTraffic']=evidence['firstTransferTraffic']
+  result['checks'].extend(['first automatic track transfer sends no binary data through the relay',
+                           'direct path returns after reconnect and survives local audio restart and authority handoff',
+                           'private CUE remains local across reconnect and handoff'])
  (out/'events.json').write_text(json.dumps(evidence,indent=2))
  (out/'result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
 except Exception as e:
