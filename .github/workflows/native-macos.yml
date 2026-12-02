@@ -19,7 +19,18 @@ concurrency:
 
 jobs:
   clean-source:
-    runs-on: macos-15
+    name: Native macOS (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            node_arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+            node_arch: x64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -35,20 +46,23 @@ jobs:
         with:
           node-version: '24'
       - name: Build the source-only app bundle
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          NODE_ARCH: ${{ matrix.node_arch }}
         run: |
-          uname -m
+          test "$(uname -m)" = "$EXPECTED_ARCH"
           python3 native-frontend/tools/build.py --source-only --juce ci-juce --node "$(command -v node)" --build ci-native
           contents="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents"
           test -x "$contents/MacOS/Syzygy Native Preview"
           test -x "$contents/MacOS/node"
           test -f "$contents/Resources/Network/vendor/ws/wrapper.mjs"
-          test -f "$contents/Resources/Network/vendor/rtc/node_modules/@node-datachannel/darwin-arm64/node_datachannel.node"
+          test -f "$contents/Resources/Network/vendor/rtc/node_modules/@node-datachannel/darwin-$NODE_ARCH/node_datachannel.node"
           shasum -a 256 "$contents/MacOS/Syzygy Native Preview"
       - name: Launch the app and check loopback rooms
         run: |
           exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
           python3 native-frontend/tools/room-transport-acceptance.py --exe "$exe" --out ci-evidence/room
-      - name: Check Apple Silicon direct and relayed shared playback
+      - name: Check direct and relayed shared playback
         run: |
           exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
           python3 native-frontend/tools/shared-track-playback-acceptance.py --exe "$exe" --out ci-evidence/direct --source-software --direct
@@ -76,3 +90,18 @@ jobs:
               failed |= proc.returncode != 0 or report.get("status") != "PASS" or report.get("audioDeviceOpened") is not False
           raise SystemExit(int(failed))
           PY
+      - name: Archive the verified development bundle
+        env:
+          BUILD_ARCH: ${{ matrix.arch }}
+        run: |
+          bundle="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app"
+          archive="syzygy-native-macos-$BUILD_ARCH.zip"
+          ditto -c -k --keepParent "$bundle" "$archive"
+          shasum -a 256 "$archive" | tee "$archive.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: syzygy-native-macos-${{ matrix.arch }}
+          path: syzygy-native-macos-${{ matrix.arch }}.zip*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

@@ -1583,7 +1583,11 @@ public:
                         booth->decks[0].transport(.6,true,false);
                         checks->step=18;
                     }
-                }else if(checks->step==18&&state.decks[0].playing&&std::abs(state.programmePeak-.125)<1e-6){
+                // The preceding effect can still contribute a small tail. This
+                // gate only arms the interruption test. The recovered WAV is
+                // checked sample-for-sample against the dry signal in step 23.
+                }else if(checks->step==18&&state.decks[0].playing&&std::abs(state.programmePeak-.125)<1e-5
+                         &&state.mainsPeak==0&&phones==0){
                     booth->startRecording(interrupted);
                     checks->step=19;
                 }else if(checks->step==19&&booth->recording&&booth->engine.recorder.framesAccepted()>=4800){
