@@ -52,3 +52,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/room-transport-acceptance.py --exe "$exe" --out ci-evidence/room
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify compact and standard mixer layouts
+        run: |
+          New-Item -ItemType Directory -Path ci-evidence/layout | Out-Null
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $out = Join-Path (Resolve-Path ci-evidence/layout).Path 'result.json'
+          $proc = Start-Process -FilePath $exe -ArgumentList @('--mixer-layout-test', ('"' + $out + '"')) -WindowStyle Hidden -Wait -PassThru
+          exit $proc.ExitCode
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: native-layout-windows
+          path: ci-evidence/layout
+          retention-days: 7

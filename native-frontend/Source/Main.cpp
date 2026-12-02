@@ -521,7 +521,9 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         auto transportRow=r.removeFromBottom(27);const int available=transportRow.getWidth();const double scale=std::min(1.,available/486.);const auto put=[&](Component& c,int width){c.setBounds(transportRow.removeFromLeft(static_cast<int>(width*scale)).reduced(1));};load.setButtonText("FILE");unload.setButtonText("EJECT");put(load,44);put(usb,38);put(unload,44);put(play,54);put(cueButton,44);put(edit,44);put(minus,28);put(plus,28);put(vinyl,58);put(jumpBack,28);put(jumpSize,48);put(jumpForward,28);
         auto hotRow=r.removeFromBottom(26);const double hotScale=std::min(1.,hotRow.getWidth()/555.);const auto hotPut=[&](Component& c,int width){c.setBounds(hotRow.removeFromLeft(static_cast<int>(width*hotScale)).reduced(1));};for(auto& b:hot)hotPut(b,24);
         hotPut(loopIn,32);hotPut(loopOut,32);hotPut(loop,58);hotPut(loopSize,72);hotPut(loopHalf,25);hotPut(loopTwice,25);hotPut(quantize,44);quantizeDivision.setBounds(hotRow.reduced(1));
-        if(gridOpen)grid.setBounds(r.removeFromBottom(53));overview.setBounds(r.removeFromBottom(compact?22:30).reduced(0,2));wave.setBounds(r.reduced(0,3));retryTransfer.setBounds(wave.getX()+8,wave.getBottom()-32,jmin(150,wave.getWidth()-16),24);retryTransfer.toFront(false);
+        if(gridOpen)grid.setBounds(r.removeFromBottom(53));
+        const int overviewHeight=compact?(gridOpen&&getHeight()<220?12:getHeight()<178?14:22):30;
+        overview.setBounds(r.removeFromBottom(overviewHeight).reduced(0,2));wave.setBounds(r.reduced(0,3));retryTransfer.setBounds(wave.getX()+8,wave.getBottom()-32,jmin(150,wave.getWidth()-16),24);retryTransfer.toFront(false);
     }
 };
 struct Job : ThreadPoolJob {
@@ -1268,8 +1270,17 @@ public:
         auto footer=area.removeFromBottom(26);
         if constexpr(syzygy::EngineFileHost::sourceOnly)
             render.setBounds(footer.removeFromRight(100).reduced(2));
-        status.setBounds(footer);const bool gridEditing=std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});const bool collapseLibrary=fxOpen&&gridEditing&&!singleDeck&&getHeight()<850;library.setVisible(libraryOpen&&!collapseLibrary);updateLibraryWatch();if(libraryOpen&&!collapseLibrary){const int libraryHeight=(gridEditing||fxOpen)&&!singleDeck&&getHeight()<850?120:210;library.setBounds(area.removeFromBottom(jmin(libraryHeight,area.getHeight()/3)));}
-        const auto place=[this](size_t i,juce::Rectangle<int> bounds){auto footer=bounds.removeFromBottom(27);mt[i].setBounds(footer.removeFromLeft(juce::jmin(135,bounds.getWidth()/4)).reduced(2));
+        status.setBounds(footer);
+        const bool gridEditing=std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
+        const bool compactBooth=!singleDeck&&getHeight()<740;
+        const bool collapseLibrary=!singleDeck&&gridEditing&&(compactBooth||(fxOpen&&getHeight()<850));
+        library.setVisible(libraryOpen&&!collapseLibrary);updateLibraryWatch();
+        if(libraryOpen&&!collapseLibrary){
+            const bool compactLibrary=compactBooth||(!singleDeck&&(gridEditing||fxOpen)&&getHeight()<850);
+            const int libraryHeight=compactBooth&&fxOpen?100:compactLibrary?120:210;
+            library.setBounds(area.removeFromBottom(jmin(libraryHeight,area.getHeight()/3)));
+        }
+        const auto place=[this](size_t i,juce::Rectangle<int> bounds){auto footer=bounds.removeFromBottom(27);mt[i].setBounds(footer.removeFromLeft(juce::jlimit(120,135,bounds.getWidth()/4)).reduced(2));
             tempoRange[i].setBounds(footer.removeFromRight(54).reduced(2));
             tempoReset[i].setBounds(footer.removeFromRight(59).reduced(2));
             rate[i].setBounds(footer.reduced(3));decks[i].setBounds(bounds);};
@@ -2305,11 +2316,15 @@ public:
         }
         if(args.size()==2&&args[0]=="--mixer-layout-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);Array<var> rows;bool pass=true;
-            for(const auto size:std::array<Point<int>,3>{{{1366,768},{1440,900},{1920,1080}}})for(bool single:{false,true})for(bool grid:{false,true})for(bool effects:{false,true}){
+            for(const auto size:std::array<Point<int>,4>{{{1024,650},{1366,768},{1440,900},{1920,1080}}})for(bool single:{false,true})for(bool grid:{false,true})for(bool effects:{false,true}){
                 booth->fxOpen=effects;booth->fx.setVisible(effects);booth->singleDeck=single;booth->focused=0;booth->decks[0].gridOpen=grid;booth->decks[0].grid.setVisible(grid);booth->setSize(size.x,size.y);booth->resized();for(auto& d:booth->decks)d.resized();
                 const std::array<Component*,9> toolbar{&booth->heading,&booth->programmeButton,&booth->recordButton,&booth->midiButton,&booth->fxButton,&booth->layoutButton,&booth->audioSettingsButton,&booth->libraryButton,&booth->audioSummary};
                 bool valid=true;for(size_t i=0;i<toolbar.size();++i){valid&=booth->getLocalBounds().contains(toolbar[i]->getBounds())&&!toolbar[i]->getBounds().isEmpty();for(size_t j=i+1;j<toolbar.size();++j)valid&=!toolbar[i]->getBounds().intersects(toolbar[j]->getBounds());}
+                int minFaderHeight=booth->channels[0].fader.getHeight();
                 for(size_t i=0;i<(single?1u:4u);++i){auto& d=booth->decks[i];auto& c=booth->channels[i];valid&=d.wave.getHeight()>=20&&c.fader.getHeight()>=32&&d.getLocalBounds().contains(d.wave.getBounds())&&c.getLocalBounds().contains(c.fader.getBounds());
+                    minFaderHeight=juce::jmin(minFaderHeight,c.fader.getHeight());
+                    valid&=c.meter.getHeight()==c.fader.getHeight()&&!c.fader.getBounds().intersects(c.meter.getBounds());
+                    if(d.gridOpen)valid&=d.grid.constant.getWidth()>=40&&d.grid.getLocalBounds().contains(d.grid.constant.getBounds());
                     const std::array<Component*,4> footer{&booth->mt[i],&booth->rate[i],&booth->tempoReset[i],&booth->tempoRange[i]};
                     for(size_t x=0;x<footer.size();++x){
                         valid&=footer[x]->isVisible()&&booth->getLocalBounds().contains(footer[x]->getBounds())&&!footer[x]->getBounds().isEmpty();
@@ -2317,8 +2332,16 @@ public:
                     }
                     for(auto* component:std::initializer_list<Component*>{&d.title,&d.metadata,&d.hot[0],&d.hot[7],&d.play,&d.loopSize,&d.edit,&d.overview,&d.minus,&d.plus,&d.vinyl,&d.loopIn,&d.loopOut,&d.jumpBack,&d.jumpForward,&d.jumpSize})valid&=d.getLocalBounds().contains(component->getBounds());}
                 valid&=booth->getLocalBounds().contains(booth->library.getBounds())&&booth->getLocalBounds().contains(booth->outputDevice.getBounds());
+                if(booth->library.isVisible()){
+                    const auto& table=booth->library.table;
+                    valid&=table.getHeight()-table.getHeaderHeight()>=table.getRowHeight();
+                }
                 if(effects){valid&=booth->fx.getLocalBounds().contains(booth->fx.color.getBounds());for(auto& b:booth->fx.color.select)valid&=booth->fx.color.getLocalBounds().contains(b.getBounds());valid&=booth->fx.color.getLocalBounds().contains(booth->fx.color.parameter.getBounds());for(auto& b:booth->fx.color.select)for(auto* knob:{&booth->fx.time,&booth->fx.depth})valid&=!booth->fx.getLocalArea(&booth->fx.color,b.getBounds()).intersects(knob->getBounds());}if(effects)for(auto* c:std::initializer_list<Component*>{&booth->fx.effect,&booth->fx.on,&booth->fx.depth,&booth->fx.time,&booth->fx.beats,&booth->fx.assign[4],&booth->fx.frequency[2]})valid&=booth->fx.getLocalBounds().contains(c->getBounds());
-                pass&=valid;rows.add(syzygy::object({{"fx",effects},{"width",size.x},{"height",size.y},{"single",single},{"grid",grid},{"pass",valid},{"waveHeight",booth->decks[0].wave.getHeight()}}));
+                if(size.x==1024&&!single&&effects){
+                    const auto snapshot=grid?out.withFileExtension("png"):out.getSiblingFile(out.getFileNameWithoutExtension()+"-library-fx.png");
+                    FileOutputStream png(snapshot);PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
+                }
+                pass&=valid;rows.add(syzygy::object({{"fx",effects},{"width",size.x},{"height",size.y},{"single",single},{"grid",grid},{"pass",valid},{"waveHeight",booth->decks[0].wave.getHeight()},{"faderHeight",minFaderHeight}}));
             }
             syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows}}));if(!pass)setApplicationReturnValue(1);quit();return;
         }

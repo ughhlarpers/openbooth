@@ -6,6 +6,8 @@ on:
       - '.github/workflows/native-macos.yml'
       - 'native-frontend/Source/PosixRoomProcess.h'
       - 'native-frontend/Source/RoomBridge.h'
+      - 'native-frontend/Source/Mixer.h'
+      - 'native-frontend/Source/GridEditor.h'
       - 'native-frontend/tools/build.py'
       - 'native-frontend/tools/network_runtime.py'
       - 'native-frontend/tools/onelibrary-acceptance.py'
@@ -65,6 +67,17 @@ jobs:
         run: |
           exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
           python3 native-frontend/tools/profile-isolation-acceptance.py --exe "$exe" --out ci-evidence/midi --reload
+      - name: Verify compact and standard mixer layouts
+        run: |
+          exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
+          mkdir -p ci-evidence/layout
+          "$exe" --mixer-layout-test "$PWD/ci-evidence/layout/result.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: native-layout-${{ matrix.arch }}
+          path: ci-evidence/layout
+          retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

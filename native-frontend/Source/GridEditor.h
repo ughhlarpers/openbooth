@@ -38,6 +38,7 @@ public:
         bpm.setEnabled(!value.variable);half.setEnabled(!value.variable);twice.setEnabled(!value.variable);constant.setVisible(value.variable);undo.setEnabled(!history.empty());if(changed)changed();}
     void resized()override{auto r=getLocalBounds();auto row=r.removeFromTop(26);label.setBounds(row.removeFromLeft(65));bpm.setBounds(row.removeFromLeft(72).reduced(2));
         half.setBounds(row.removeFromLeft(32).reduced(1));twice.setBounds(row.removeFromLeft(32).reduced(1));beatOne.setBounds(row.removeFromLeft(100).reduced(1));
-        auto bottom=r.removeFromTop(26);for(auto* b:{&earlier,&later,&undo,&reset,&constant})b->setBounds(bottom.removeFromLeft(70).reduced(1));}
+        auto bottom=r.removeFromTop(26);const int buttonWidth=juce::jmin(70,bottom.getWidth()/5);
+        for(auto* b:{&earlier,&later,&undo,&reset,&constant})b->setBounds(bottom.removeFromLeft(buttonWidth).reduced(1));}
 };
 }
