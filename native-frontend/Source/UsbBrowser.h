@@ -3,6 +3,8 @@
 #include "EngineFileHost.h"
 #include <set>
 #include <map>
+#include <unordered_map>
+#include <vector>
 namespace syzygy {
 inline bool isUsbTrackDrag(const juce::var& value){
     const double id=value["trackId"];
@@ -20,6 +22,11 @@ public:
     std::vector<juce::File> roots;
     juce::var catalog;
     std::vector<int> visible;
+    // Cached once per catalogue so filtering does not rebuild var strings or
+    // the track-id map on every keystroke/playlist change.
+    std::vector<juce::String> searchIndex;
+    std::unordered_map<int,int> trackIndexById;
+    bool searchIndexValid=false,trackIndexValid=false;
     std::function<void()> refreshRequested,chooseRequested;
     std::function<void(juce::File)> openRequested;
     std::function<void(juce::File,int,int,juce::String)> loadRequested;
@@ -38,7 +45,35 @@ public:
         for(size_t i=0;i<roots.size();++i)if(roots[i]==previous){drives.setSelectedId(static_cast<int>(i+1));return;}
         if(roots.size()==1)drives.setSelectedId(1);else{int onlyUsb=-1;for(size_t i=0;i<roots.size();++i)if(!roots[i].hasFileExtension("db")){if(onlyUsb>=0){onlyUsb=-2;break;}onlyUsb=static_cast<int>(i);}if(onlyUsb>=0)drives.setSelectedId(onlyUsb+1);}
     }
-    void setCatalog(juce::var data,bool preserve=false){juce::String selectedPlaylist,selectedTrack;const int oldList=playlists.getSelectedId()-2;const int oldRow=table.getSelectedRow();if(preserve){if(auto* lists=catalog["playlists"].getArray())if(oldList>=0&&oldList<lists->size())selectedPlaylist=(*lists)[oldList]["contentId"].toString();if(auto* tracks=catalog["tracks"].getArray())if(oldRow>=0&&oldRow<getNumRows())selectedTrack=(*tracks)[visible[static_cast<size_t>(oldRow)]]["contentId"].toString();}catalog=std::move(data);playlists.clear(juce::dontSendNotification);playlists.addItem("ALL TRACKS",1);
+    void buildSearchIndex(){searchIndex.clear();auto* tracks=catalog["tracks"].getArray();if(!tracks){searchIndexValid=true;return;}
+        searchIndex.reserve(static_cast<size_t>(tracks->size()));
+        for(int i=0;i<tracks->size();++i){const auto& track=(*tracks)[i];
+            searchIndex.push_back((track["title"].toString()+" "+track["artist"].toString()).toLowerCase());}
+        searchIndexValid=true;}
+    void buildTrackIndex(){trackIndexById.clear();auto* tracks=catalog["tracks"].getArray();if(!tracks){trackIndexValid=true;return;}
+        trackIndexById.reserve(static_cast<size_t>(tracks->size()));
+        for(int i=0;i<tracks->size();++i)trackIndexById[static_cast<int>((*tracks)[i]["id"])]=i;
+        trackIndexValid=true;}
+    size_t indexBytes()const{
+        size_t bytes=searchIndex.capacity()*sizeof(juce::String);
+        for(const auto& value:searchIndex)bytes+=value.getNumBytesAsUTF8();
+        bytes+=trackIndexById.bucket_count()*sizeof(void*);
+        bytes+=trackIndexById.size()*(sizeof(std::pair<const int,int>)+sizeof(void*));
+        return bytes;
+    }
+    size_t searchIndexEntries()const{return searchIndex.size();}
+    size_t trackIndexEntries()const{return trackIndexById.size();}
+    void setCatalog(juce::var data,bool preserve=false){juce::String selectedPlaylist,selectedTrack;const int oldList=playlists.getSelectedId()-2;const int oldRow=table.getSelectedRow();if(preserve){if(auto* lists=catalog["playlists"].getArray())if(oldList>=0&&oldList<lists->size())selectedPlaylist=(*lists)[oldList]["contentId"].toString();if(auto* tracks=catalog["tracks"].getArray())if(oldRow>=0&&oldRow<getNumRows())selectedTrack=(*tracks)[visible[static_cast<size_t>(oldRow)]]["contentId"].toString();}
+        const bool sameCatalog=data.isObject()&&data.getDynamicObject()==catalog.getDynamicObject();
+        catalog=std::move(data);
+        if(!sameCatalog){
+            // A different catalogue must not keep the previous search strings
+            // or id map alive, even when no filter is active to rebuild them.
+            std::vector<juce::String>().swap(searchIndex);
+            std::unordered_map<int,int>().swap(trackIndexById);
+            searchIndexValid=false;trackIndexValid=false;
+        }
+        playlists.clear(juce::dontSendNotification);playlists.addItem("ALL TRACKS",1);
         if(auto* rows=catalog["playlists"].getArray())for(int i=0;i<rows->size();++i)if(!static_cast<bool>((*rows)[i]["isFolder"])){
             auto name=(*rows)[i]["name"].toString();int parent=(*rows)[i]["parentId"];
             for(int depth=0;parent&&depth<32;++depth){bool found=false;for(const auto& folder:*rows)if(static_cast<int>(folder["id"])==parent){name=folder["name"].toString()+" / "+name;parent=folder["parentId"];found=true;break;}if(!found)break;}
@@ -47,14 +82,17 @@ public:
     void filter(){visible.clear();auto* tracks=catalog["tracks"].getArray();if(!tracks){table.updateContent();return;}
         const auto query=search.getText().trim().toLowerCase();std::vector<int> candidates;
         const int selected=playlists.getSelectedId()-2;
+        if(!query.isEmpty()&&!searchIndexValid)buildSearchIndex();
+        if(selected>=0&&!trackIndexValid)buildTrackIndex();
         if(selected>=0)if(auto* list=catalog["playlists"].getArray())if(selected<list->size()){
             const auto id=static_cast<int>((*list)[selected]["id"]);std::vector<std::pair<int,int>> ordered;
             if(auto* entries=catalog["entries"].getArray())for(const auto& e:*entries)if(static_cast<int>(e["playlistId"])==id)ordered.emplace_back(static_cast<int>(e["entryIndex"]),static_cast<int>(e["trackId"]));
-            std::sort(ordered.begin(),ordered.end());std::map<int,int> indices;for(int i=0;i<tracks->size();++i)indices[(*tracks)[i]["id"]]=i;
-            for(const auto& [order,track]:ordered){juce::ignoreUnused(order);if(indices.contains(track))candidates.push_back(indices[track]);}}
+            std::sort(ordered.begin(),ordered.end());
+            for(const auto& [order,track]:ordered){juce::ignoreUnused(order);const auto found=trackIndexById.find(track);if(found!=trackIndexById.end())candidates.push_back(found->second);}}
         if(selected<0)for(int i=0;i<tracks->size();++i)candidates.push_back(i);
-        for(int i:candidates){const auto& t=(*tracks)[i];
-            if(!query.isEmpty()&&!(t["title"].toString()+" "+t["artist"].toString()).toLowerCase().contains(query))continue;visible.push_back(i);}
+        for(int i:candidates){
+            if(!query.isEmpty()&&!searchIndex[static_cast<size_t>(i)].contains(query))continue;
+            visible.push_back(i);}
         table.updateContent();table.repaint();status.setText(juce::String(static_cast<int>(visible.size()))+" tracks | read-only "+juce::String(catalog["sourceKind"].toString()=="collection"?"rekordbox collection":catalog["sourceKind"].toString()=="onelibrary"?"OneLibrary export":"rekordbox export"),juce::dontSendNotification);}
     int getNumRows()override{return static_cast<int>(visible.size());}
     void paintRowBackground(juce::Graphics& g,int row,int,int height,bool selected)override{g.fillAll(selected?juce::Colour(0xff73312e):juce::Colour(row%2?0xff17191c:0xff111316));g.setColour(juce::Colour(0xff292b2e));g.drawHorizontalLine(height-1,0,2000);}
