@@ -51,12 +51,15 @@ inline juce::var probeStateWriterTests(const juce::File& output) {
     if (stats.maxMs < slowWriteMs * .8) errors.add("write was not measurably slow");
     if (stats.failures != 0) errors.add("writer reported a failed replacement");
     if (postLoopMs > 500.) errors.add("UI loop was held up");
+    if (record["probeWrite"]["scope"].toString() != "completed prior writes")
+        errors.add("timing counters are not labelled as completed prior writes");
 
     return object({{"status", errors.isEmpty() ? "PASS" : "FAIL"},
                    {"maxPostMs", maxPostMs},
                    {"postLoopMs", postLoopMs},
                    {"posts", posts},
                    {"slowWriteMs", slowWriteMs},
+                   {"writeTimingScope", "completed prior writes"},
                    {"writes", stats.calls},
                    {"writeMaxMs", stats.maxMs},
                    {"writeFailures", stats.failures},
@@ -66,5 +69,42 @@ inline juce::var probeStateWriterTests(const juce::File& output) {
                    {"writerOffUiThread", offUi},
                    {"target", target.getFullPathName()},
                    {"errors", errors}});
+}
+
+// Terminal-write failure path. The first replacement succeeds; the target is
+// then replaced by a directory so the terminal replacement must fail. The probe
+// mode maps that failure to a nonzero process exit, so the harness can assert it.
+inline juce::var probeStateWriterFailureTest(const juce::File& target, const juce::File& diagnostic) {
+    target.deleteRecursively();
+    target.getParentDirectory().createDirectory();
+    bool earlyWritten = false, blocked = false, stopped = false;
+    ProbeStateWriter::Stats stats;
+    {
+        ProbeStateWriter writer(target);
+        writer.post(object({{"status", "RUNNING"}, {"commandId", 1}}));
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 5000.;
+        while (juce::Time::getMillisecondCounterHiRes() < deadline && writer.stats().calls == 0)
+            juce::Thread::sleep(5);
+        earlyWritten = writer.stats().calls > 0 && writer.stats().failures == 0;
+        target.deleteFile();
+        blocked = target.createDirectory().wasOk();
+        writer.post(object({{"status", "CAPTURED"}, {"commandId", 2}}));
+        stopped = writer.stop();
+        stats = writer.stats();
+    }
+    const bool terminalFailed = earlyWritten && blocked && !stopped && stats.failures >= 1;
+    const auto result = object({{"status", terminalFailed ? "PASS" : "FAIL"},
+                                {"terminalWriteFailed", terminalFailed},
+                                {"earlyWriteSucceeded", earlyWritten},
+                                {"blockedTargetIsDirectory", blocked},
+                                {"writerReturnedOk", stopped},
+                                {"writes", stats.calls},
+                                {"failures", stats.failures},
+                                {"timingScope", "completed prior writes"},
+                                {"target", target.getFullPathName()}});
+    diagnostic.deleteRecursively();
+    diagnostic.getParentDirectory().createDirectory();
+    writeJson(diagnostic, result);
+    return result;
 }
 } // namespace syzygy

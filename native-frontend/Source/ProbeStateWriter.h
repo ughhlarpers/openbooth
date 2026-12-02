@@ -40,13 +40,17 @@ public:
     }
 
     // Call after posting the terminal snapshot: drains it to disk and joins.
-    void stop() {
+    // Returns false when no write completed or any write failed, including the
+    // terminal replacement; callers use that to fail the probe run.
+    bool stop() {
         {
             std::scoped_lock lock(mutex);
             stopping = true;
         }
         wake.notify_all();
         if (worker.joinable()) worker.join();
+        std::scoped_lock lock(statsMutex);
+        return counters.calls > 0 && counters.failures == 0;
     }
 
     Stats stats() const {
@@ -57,7 +61,8 @@ public:
 private:
     juce::var statsValue() const {
         std::scoped_lock lock(statsMutex);
-        return object({{"calls", counters.calls}, {"failures", counters.failures},
+        return object({{"scope", "completed prior writes"},
+                       {"calls", counters.calls}, {"failures", counters.failures},
                        {"lastMs", counters.lastMs}, {"maxMs", counters.maxMs},
                        {"maxStartMs", counters.maxStartMs}, {"maxEndMs", counters.maxEndMs},
                        {"maxStartUnixMs", counters.maxStartUnixMs}, {"maxEndUnixMs", counters.maxEndUnixMs}});
