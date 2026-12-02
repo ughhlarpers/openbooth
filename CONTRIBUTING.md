@@ -43,6 +43,8 @@ python native-frontend/tools/build.py --source-only --juce C:/path/to/JUCE --nod
 
 The source-only executable can be built from a clean checkout. Release archives and compatibility builds with the legacy engine require the maintainer's identity policy. Pass `--source-policy` to check a development build with that policy.
 
+Windows desktop CI runs the clean source-only build, profile isolation, MIDI Learn simulation and local room transport on a GitHub-hosted runner.
+
 **macOS desktop changes** need Xcode, CMake 3.22 or newer, JUCE 8.0.12, Python 3, and a standalone Node 24 binary matching the target Mac.
 
 ```sh
