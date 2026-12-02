@@ -25,13 +25,28 @@ class ProgrammeRecorder {
         else if(first)dropped+=count;
         if(!first)return;
         active=false;stopping=true;if(signalConsumer)wake.signal();}
+    // Production push uses an empty hook that compiles away; the test entry can
+    // pause after the active check to exercise fault/close races deterministically.
+    template <typename Hook>
+    void pushImpl(const float* left,const float* right,int count,bool signalConsumer,Hook&& hook){
+        if(count<=0)return;const auto generation=epoch.load();if(!active)return;++producers;
+        struct Release {std::atomic<unsigned>& value;~Release(){--value;}} release{producers};
+        if(!active||epoch.load()!=generation)return;
+        hook();
+        if(count>capacity-1||fifo.getFreeSpace()<count){fail(1,count,signalConsumer);return;}
+        for(int i=0;i<count;++i)if(!std::isfinite(left[i])||!std::isfinite(right[i])){fail(3,count,signalConsumer);return;}
+        int a=0,n=0,b=0,m=0;fifo.prepareToWrite(count,a,n,b,m);
+        if(n+m!=count){fail(1,count,signalConsumer);return;}
+        for(int channel=0;channel<2;++channel){const auto* source=channel?right:left;if(n)juce::FloatVectorOperations::copy(samples.getWritePointer(channel,a),source,n);if(m)juce::FloatVectorOperations::copy(samples.getWritePointer(channel,b),source+n,m);}
+        fifo.finishedWrite(count);accepted+=count;if(signalConsumer)wake.signal();}
+    template <typename Hook>
+    void pushForTest(const float* left,const float* right,int count,Hook&& hook){pushImpl(left,right,count,true,hook);}
+    friend juce::var recorderTests(const juce::File& root);
 public:
     ~ProgrammeRecorder(){stop();}
     bool running()const{return active.load();}
     bool failed()const{return fault.load()!=0;}
     juce::int64 framesAccepted()const{return accepted.load();}
-    // Deterministic race tests only; production leaves both false.
-    std::atomic<bool> admissionGateForTest{false},admissionGateReachedForTest{false};
     juce::var report()const{const int code=fault.load();const char* why=code==1?"Recording queue overflow":code==2?"Recording write or flush failed":code==3?"Invalid programme samples":code==4?"Programme source interrupted; recording incomplete":"";
         // droppedFrames is kept for existing readers: admission rejections plus
         // accepted-but-unwritten frames, whichever is larger. It is not total
@@ -65,16 +80,7 @@ public:
             }catch(...){fail(2);}
             writer.reset();active=false;
         });}catch(...){stop();throw;}}
-    void push(const float* left,const float* right,int count,bool signalConsumer=true){if(count<=0)return;const auto generation=epoch.load();if(!active)return;++producers;
-        struct Release {std::atomic<unsigned>& value;~Release(){--value;}} release{producers};
-        if(!active||epoch.load()!=generation)return;
-        if(admissionGateForTest.load()){admissionGateReachedForTest=true;while(admissionGateForTest.load())juce::Thread::sleep(1);}
-        if(count>capacity-1||fifo.getFreeSpace()<count){fail(1,count,signalConsumer);return;}
-        for(int i=0;i<count;++i)if(!std::isfinite(left[i])||!std::isfinite(right[i])){fail(3,count,signalConsumer);return;}
-        int a=0,n=0,b=0,m=0;fifo.prepareToWrite(count,a,n,b,m);
-        if(n+m!=count){fail(1,count,signalConsumer);return;}
-        for(int channel=0;channel<2;++channel){const auto* source=channel?right:left;if(n)juce::FloatVectorOperations::copy(samples.getWritePointer(channel,a),source,n);if(m)juce::FloatVectorOperations::copy(samples.getWritePointer(channel,b),source+n,m);}
-        fifo.finishedWrite(count);accepted+=count;if(signalConsumer)wake.signal();}
+    void push(const float* left,const float* right,int count,bool signalConsumer=true){pushImpl(left,right,count,signalConsumer,[]{});}
     // Close sample admission now; draining/joining remains a disk-worker job.
     // A producer already admitted before this boundary may finish its block.
     void endInput(){active=false;++epoch;stopping=true;wake.signal();}

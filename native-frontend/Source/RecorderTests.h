@@ -28,6 +28,22 @@ inline juce::var recorderTests(const juce::File& root){root.createDirectory();ju
         PartialWriter(std::shared_ptr<Stats> s):AudioFormatWriter(nullptr,"Syzygy partial",48000,2,32),stats(std::move(s)){usesFloatingPointData=true;}
         bool write(const int**,int n)override{stats->frames+=n/2;return false;}
         bool flush()override{return true;}};
+    struct RaceCleanup {
+        std::shared_ptr<std::atomic<bool>> writerGate, admissionGate;
+        std::thread* producer = nullptr;
+        ~RaceCleanup() {
+            if (writerGate) *writerGate = true;
+            if (admissionGate) *admissionGate = false;
+            if (producer && producer->joinable()) producer->join();
+        }
+    };
+    const auto waitFor = [](const std::function<bool()>& ready, const char* why) {
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 2000.;
+        while (!ready()) {
+            if (juce::Time::getMillisecondCounterHiRes() > deadline) throw std::runtime_error(why);
+            juce::Thread::sleep(1);
+        }
+    };
     check("Float32 WAV contains exact stereo samples",[&]{ProgrammeRecorder recorder;const auto file=root.getChildFile("samples.wav");recorder.start(file,48000);std::array<float,1000> l,r;for(size_t i=0;i<l.size();++i){l[i]=i==0?1.25f:static_cast<float>(i)/1000;r[i]=-.5f*l[i];}recorder.push(l.data(),r.data(),1000);recorder.stop();
         juce::WavAudioFormat format;std::unique_ptr<juce::AudioFormatReader> reader(format.createReaderFor(new juce::FileInputStream(file),true));require(reader&&reader->lengthInSamples==1000&&reader->numChannels==2&&reader->usesFloatingPointData,"WAV shape/format");juce::AudioBuffer<float> read(2,1000);require(reader->read(&read,0,1000,0,true,true),"Cannot decode recorded WAV");for(int i=0;i<1000;++i)require(read.getSample(0,i)==l[static_cast<size_t>(i)]&&read.getSample(1,i)==r[static_cast<size_t>(i)],"Recorded samples changed/clipped");require(recorder.report()["status"].toString()=="PASS"&&static_cast<juce::int64>(recorder.report()["writtenFrames"])==1000,"Recorder counters");});
     check("Existing file is preserved",[&]{const auto file=root.getChildFile("existing.wav");file.replaceWithText("keep this file");ProgrammeRecorder recorder;bool rejected=false;try{recorder.start(file,48000);}catch(...){rejected=true;}require(rejected&&file.loadFileAsString()=="keep this file","Existing destination overwritten");});
@@ -75,10 +91,9 @@ inline juce::var recorderTests(const juce::File& root){root.createDirectory();ju
         recorder.startWriter(std::make_unique<MemoryWriter>(stats));recorder.push(data.data(),data.data(),64);recorder.stop();const auto report=recorder.report();
         detail=report;require(report["status"].toString()=="PASS"&&report["takeIncomplete"]==juce::var(false)&&report["lossCountKnown"]==juce::var(true),"Normal take claim");
         require(static_cast<juce::int64>(report["acceptedFrames"])==64&&static_cast<juce::int64>(report["writtenFrames"])==64&&static_cast<juce::int64>(report["rejectedFrames"])==0&&static_cast<juce::int64>(report["droppedFrames"])==0,"Normal frame counts");});
-    check("Close racing a write failure leaves total loss unknown",[&]{ProgrammeRecorder recorder;auto stats=std::make_shared<Stats>();auto release=std::make_shared<std::atomic<bool>>(false);auto entered=std::make_shared<std::atomic<bool>>(false);
+    check("Close racing a write failure leaves total loss unknown",[&]{ProgrammeRecorder recorder;auto stats=std::make_shared<Stats>();auto release=std::make_shared<std::atomic<bool>>(false);auto entered=std::make_shared<std::atomic<bool>>(false);RaceCleanup cleanup;cleanup.writerGate=release;
         recorder.startWriter(std::make_unique<GateFailWriter>(stats,release,entered));std::array<float,64> data{};recorder.push(data.data(),data.data(),64);
-        const auto deadline=juce::Time::getMillisecondCounterHiRes()+2000.;while(!entered->load()&&juce::Time::getMillisecondCounterHiRes()<deadline)juce::Thread::sleep(1);
-        require(entered->load(),"Writer did not enter write");recorder.endInput();*release=true;recorder.stop();const auto report=recorder.report();detail=report;
+        waitFor([&]{return entered->load();},"Writer did not enter write (timeout)");recorder.endInput();*release=true;recorder.stop();const auto report=recorder.report();detail=report;
         require(report["status"].toString()=="FAIL"&&static_cast<juce::int64>(report["acceptedFrames"])==64&&static_cast<juce::int64>(report["writtenFrames"])==0&&static_cast<juce::int64>(report["rejectedFrames"])==0,"Close-race frame counts");
         require(report["takeIncomplete"]==juce::var(true)&&report["lossCountKnown"]==juce::var(false)&&static_cast<juce::int64>(report["droppedFrames"])==64,"Close-race claimed exact loss");});
     check("Partial write is not acknowledged as written",[&]{ProgrammeRecorder recorder;auto stats=std::make_shared<Stats>();
@@ -87,14 +102,12 @@ inline juce::var recorderTests(const juce::File& root){root.createDirectory();ju
         require(report["takeIncomplete"]==juce::var(true)&&report["lossCountKnown"]==juce::var(false)&&static_cast<juce::int64>(report["droppedFrames"])==64,"Partial write claimed exact loss");
         require(stats->frames==32,"Partial writer did not write its prefix");});
     check("Overlapping disk failure still counts an observed rejection",[&]{ProgrammeRecorder recorder;auto stats=std::make_shared<Stats>();auto release=std::make_shared<std::atomic<bool>>(false);auto entered=std::make_shared<std::atomic<bool>>(false);
+        auto admissionGate=std::make_shared<std::atomic<bool>>(false);auto admissionReached=std::make_shared<std::atomic<bool>>(false);std::vector<float> big(262144);std::thread producer;RaceCleanup cleanup;cleanup.writerGate=release;cleanup.admissionGate=admissionGate;cleanup.producer=&producer;
         recorder.startWriter(std::make_unique<GateFailWriter>(stats,release,entered));std::array<float,64> data{};recorder.push(data.data(),data.data(),64);
-        const auto enteredDeadline=juce::Time::getMillisecondCounterHiRes()+2000.;while(!entered->load()&&juce::Time::getMillisecondCounterHiRes()<enteredDeadline)juce::Thread::sleep(1);
-        require(entered->load(),"Writer did not enter write");recorder.admissionGateReachedForTest=false;recorder.admissionGateForTest=true;
-        std::vector<float> big(262144);std::thread producer([&]{recorder.push(big.data(),big.data(),262144);});
-        const auto gateDeadline=juce::Time::getMillisecondCounterHiRes()+2000.;while(!recorder.admissionGateReachedForTest.load()&&juce::Time::getMillisecondCounterHiRes()<gateDeadline)juce::Thread::sleep(1);
-        require(recorder.admissionGateReachedForTest.load(),"Producer did not reach admission");*release=true;
-        const auto failDeadline=juce::Time::getMillisecondCounterHiRes()+2000.;while(!recorder.failed()&&juce::Time::getMillisecondCounterHiRes()<failDeadline)juce::Thread::sleep(1);
-        require(recorder.failed(),"Disk failure not observed");recorder.admissionGateForTest=false;producer.join();recorder.stop();const auto report=recorder.report();detail=report;
+        waitFor([&]{return entered->load();},"Writer did not enter write (timeout)");
+        producer=std::thread([&,admissionGate,admissionReached]{recorder.pushForTest(big.data(),big.data(),262144,[&]{admissionReached->store(true);while(admissionGate->load())juce::Thread::sleep(1);});});
+        waitFor([&]{return admissionReached->load();},"Producer did not reach admission (timeout)");*release=true;
+        waitFor([&]{return recorder.failed();},"Disk failure not observed (timeout)");admissionGate->store(false);producer.join();recorder.stop();const auto report=recorder.report();detail=report;
         require(static_cast<juce::int64>(report["acceptedFrames"])==64&&static_cast<juce::int64>(report["writtenFrames"])==0&&report["takeIncomplete"]==juce::var(true)&&report["lossCountKnown"]==juce::var(false),"Overlap frame counts");
         require(static_cast<juce::int64>(report["rejectedFrames"])==262144&&static_cast<juce::int64>(report["droppedFrames"])==262144,"Overlap rejection was lost");});
     check("Invalid samples are counted as an observed rejection",[&]{ProgrammeRecorder recorder;auto stats=std::make_shared<Stats>();
