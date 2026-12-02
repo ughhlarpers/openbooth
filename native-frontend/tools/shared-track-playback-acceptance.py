@@ -3,12 +3,17 @@
 Two isolated clients, silent hardware gates; no physical listening/WAN claim.
 """
 import argparse,array,base64,hashlib,json,math,os,pathlib,shutil,struct,subprocess,tempfile,time,wave
-p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
+p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);p.add_argument('--wav-dir',type=pathlib.Path);p.add_argument('--source-software',action='store_true');a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);wavdir=a.wav_dir.resolve() if a.wav_dir else out
+if a.wav_dir: wavdir.mkdir(parents=True,exist_ok=False)
+root=pathlib.Path(__file__).resolve().parents[2]
 source=out/'native-analysis-track.wav';data=array.array('h')
 for i in range(24000*24):
  t=i/24000;phase=t%.5;kick=.6*math.exp(-phase*35)*math.sin(2*math.pi*100*t)
  data.extend((int(25000*(kick+.06*math.sin(2*math.pi*440*t))),int(25000*(kick+.06*math.sin(2*math.pi*660*t)))))
 with wave.open(str(source),'wb') as f:f.setnchannels(2);f.setsampwidth(2);f.setframerate(24000);f.writeframes(data.tobytes())
+source_software=a.source_software
+if source_software and (exe.parent/'syzygy-engine-x64.exe').exists():
+ raise ValueError("Use an isolated source-only build")
 identity=hashlib.sha256(source.read_bytes()).hexdigest();override=out/'b-profile/SyzygyNativePreview/grids-v1'/f'{identity}.json';override.parent.mkdir(parents=True);override.write_text(json.dumps({'bpm':90,'origin':.75,'variable':False,'beats':[]}))
 service=subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW)
 clients={};commands={};evidence={}
@@ -38,9 +43,49 @@ def command(name,c):
    if time.monotonic()>end:raise
    time.sleep(.025)
 def launch(name,mode,code=None):
- config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':name*4,'name':name,'durationMs':40000,'sharedTracks':True}));commands[name]=[]
- clients[name]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(name+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))},creationflags=subprocess.CREATE_NO_WINDOW)
+ config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':name*4,'name':name,'durationMs':40000,'sharedTracks':True,**({'sourceSoftware':True} if source_software else {})}));commands[name]=[]
+ clients[name]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(name+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile')),**({'SYZYGY_PROBE_WAV_DIR':str(wavdir)} if a.wav_dir else {})},creationflags=subprocess.CREATE_NO_WINDOW)
  wait(lambda:report(name).get('audioReady') and report(name).get('recording') and state(name)['phase']=='joined')
+def capture_marks():
+ marks={}
+ for name in clients:
+  info=report(name)
+  assert info['recording'] and info['decks'][0]['nativePlaying']
+  marks[name]={'frame':info['recordingReport']['acceptedFrames'],'position':info['decks'][0]['position']}
+ return marks
+def set_fx(author,path,value):
+ command(author,{'t':'fx-control','path':path,'value':value})
+ wait(lambda:all(report(n)['fxControls'][path]==value for n in clients))
+def verify_shared_pitch_effect():
+ depth=report('a')['fxControls']['fx.depth']
+ set_fx('a','fx.select',12)
+ set_fx('a','fx.depth',1)
+ set_fx('a','fx.time',1)
+ set_fx('a','fx.on',1)
+ time.sleep(.25)
+ shifted_begin=capture_marks()
+ time.sleep(.6)
+ shifted_end=capture_marks()
+ set_fx('b','fx.on',0)
+ set_fx('b','fx.depth',depth)
+ return shifted_begin,shifted_end
+def verify_shared_brake():
+ set_fx('a','fx.select',13)
+ set_fx('a','fx.beats',.25)
+ set_fx('a','fx.time',.5)
+ set_fx('a','fx.on',1)
+ time.sleep(.4)
+ braked_begin=capture_marks()
+ time.sleep(.55)
+ braked_end=capture_marks()
+ set_fx('b','fx.on',0)
+ time.sleep(.25)
+ released_begin=capture_marks()
+ time.sleep(.55)
+ released_end=capture_marks()
+ for name in clients:
+  assert braked_end[name]['position']-braked_begin[name]['position']>.2, 'Vinyl Brake paused a shared deck'
+ return {'braked':(braked_begin,braked_end),'released':(released_begin,released_end)}
 def sample_alignment(label,seconds=1):
  rows=[];until=time.monotonic()+seconds
  while time.monotonic()<until:
@@ -57,6 +102,9 @@ try:
  assert a['analysisHash']==b['analysisHash'] and a['waveBytes']==b['waveBytes']>0 and a['gridBpm']==b['gridBpm']>0 and a['gridOrigin']==b['gridOrigin'] and b['gridBpm']!=90,(a,b)
  evidence['prepared']={n:deck(n) for n in clients}
  command('a',{'t':'play','deck':0});wait(lambda:all(deck(n)['nativePlaying'] for n in clients));time.sleep(.5);difference=sample_alignment('steady',1.2)
+ if source_software:
+  evidence['pitchEffectWindow']=verify_shared_pitch_effect()
+  evidence['vinylBrakeWindows']=verify_shared_brake()
  command('b',{'t':'play','deck':0});wait(lambda:all(not deck(n)['nativePlaying'] for n in clients));time.sleep(.2);assert abs(deck('a')['position']-deck('b')['position'])<.01
  command('a',{'t':'seek','deck':0,'position':5.5});wait(lambda:all(abs(deck(n)['position']-5.5)<.005 for n in clients))
  command('b',{'t':'play','deck':0});wait(lambda:all(deck(n)['nativePlaying'] for n in clients));command('a',{'t':'rate','deck':0,'value':1.05});wait(lambda:all(abs(deck(n)['rate']-1.05)<1e-8 for n in clients));time.sleep(.5);difference=max(difference,sample_alignment('pitch',1))
@@ -85,20 +133,51 @@ try:
  for name,proc in clients.items():assert proc.wait(timeout=42)==0
  audio={}
  for name in clients:
-  r=report(name);assert r['status']=='CAPTURED' and not r['errors'] and r['mainsPeak']==0 and r['nativeServoDropped']==0 and sum(s['snaps'] for s in r['servo'])==0,r
+  r=report(name);assert not source_software or (r['sourceSoftware'] and not r['audioDeviceOpened'] and not r['engineSimulation']);assert r['status']=='CAPTURED' and not r['errors'] and r['mainsPeak']==0 and r['nativeServoDropped']==0 and sum(s['snaps'] for s in r['servo'])==0,r
   issued=[row for row in r['nativeProtocol'] if row['direction']=='sent']
   assert issued and all(row['frameAnchor']>0 and row['frameAnchorHostNs']>0 for row in issued),issued
+  if source_software:
+   launches=[row['message'] for row in issued if row['message'].get('t')=='transport' and row['message'].get('playing') and 'at_ns' in row['message']]
+   assert launches and all(command.get('immediate') is False for command in launches), 'Shared source launches must preserve late placement compensation'
   evidence[name+'-nativePlacementReadiness']=issued
   if name=='b':
    cold=next(row for row in issued if row['epoch']==2 and row['message'].get('t')=='transport' and row['message']['deck']==0 and row['message']['playing']);assert cold['frameAnchor']>0 and cold['message']['ramp'];evidence['coldRestartPlacement']=cold
-  raw=(out/(name+'.wav')).read_bytes();at=12;chunks={}
+  raw=(wavdir/(name+'.wav')).read_bytes();at=12;chunks={}
   while at+8<=len(raw):key,size=struct.unpack_from('<4sI',raw,at);chunks[key]=raw[at+8:at+8+size];at+=8+size+(size&1)
   samples=array.array('f');samples.frombytes(chunks[b'data']);assert all(math.isfinite(v) for v in samples);rms=math.sqrt(sum(v*v for v in samples)/len(samples));assert rms>1e-4
   assert r['recordingReport']['droppedFrames']==0 and r['recordingReport']['acceptedFrames']==r['recordingReport']['writtenFrames']==len(samples)//2
   audio[name]={'rms':rms,'frames':len(samples)//2,'messageLoop':r['messageLoop']}
+  if source_software:
+   begin,end=(mark[name]['frame'] for mark in evidence['pitchEffectWindow'])
+   assert end-begin>=24000,(name,begin,end)
+   def tone_amplitude(side,hz):
+    segment=samples[2*begin+side:2*(begin+24000):2]
+    assert len(segment)==24000
+    step=math.tau*hz/48000
+    real=sum(x*math.cos(i*step) for i,x in enumerate(segment))
+    imag=sum(x*math.sin(i*step) for i,x in enumerate(segment))
+    return 2*math.hypot(real,imag)/len(segment)
+   channels=[]
+   for side,fundamental in enumerate((440,660)):
+    original=tone_amplitude(side,fundamental)
+    shifted=tone_amplitude(side,2*fundamental)
+    assert shifted>.001 and shifted>3*original,(name,side,shifted,original)
+    channels.append({'shiftedAmplitude':shifted,'originalAmplitude':original})
+   audio[name]['pitchEffect']=dict(frames=24000,channels=channels)
+   brake={}
+   for mode,(starts,ends) in evidence['vinylBrakeWindows'].items():
+    start,end=starts[name]['frame'],ends[name]['frame']
+    segment=samples[2*start:2*end]
+    assert end-start>=9600 and len(segment)==2*(end-start),(mode,name,start,end)
+    brake[mode]={'frames':len(segment)//2,'peak':max(abs(v) for v in segment)}
+   assert brake['braked']['peak']<1e-5 and brake['released']['peak']>.01,brake
+   audio[name]['vinylBrake']=brake
  raw_difference=max(abs(row['rawDifferenceMs']) for rows in evidence.values() if isinstance(rows,list) for row in rows if isinstance(row,dict) and 'rawDifferenceMs' in row)
  assert raw_difference<25,('Raw native alignment difference',raw_difference)
- result={'maximumRawNativeDifferenceMs':raw_difference,'status':'PASS','maximumNativeDifferenceMs':difference,'audio':audio,'checks':['actual local fallback analysis','automatic encoded audio + analysis transfer','receiver bypasses analysis worker and local grid override','decoded native upload readiness','both DJs transport and paused seek','shared pitch state and native motion','shared placement waits for actual native render frames','reconnect during playback','local audio restart rejoins unchanged shared timeline','shared unload','prepared cue labels/colors and resolved trigger','same-file personal analysis cannot overwrite shared bank','rapid replacement ignores obsolete load','four shared prepared decks','same-bundle cache reuse preserves another playing deck','independent actual programme recordings'],'scope':'Two actual native clients on one Windows PC / isolated relay, hold=0/mainOut=0; native telemetry mapped to session time, no recording-start alignment correction','servoAttached':all(sum(s['samples'] for s in report(n)['servo'])>0 for n in clients),'WANTested':False,'physicalListeningTested':False}
+ result={'maximumRawNativeDifferenceMs':raw_difference,'status':'PASS','maximumNativeDifferenceMs':difference,'audio':audio,'checks':['actual local fallback analysis','automatic encoded audio + analysis transfer','receiver bypasses analysis worker and local grid override','decoded native upload readiness','both DJs transport and paused seek','shared pitch state and native motion','shared placement waits for actual native render frames','reconnect during playback','local audio restart rejoins unchanged shared timeline','shared unload','prepared cue labels/colors and resolved trigger','same-file personal analysis cannot overwrite shared bank','rapid replacement ignores obsolete load','four shared prepared decks','same-bundle cache reuse preserves another playing deck','independent actual programme recordings'],'scope':('Two source-only desktops / isolated loopback relay / real DSP with software output; local render telemetry mapped to session time' if source_software else 'Two actual native clients on one Windows PC / isolated relay, hold=0/mainOut=0; native telemetry mapped to session time, no recording-start alignment correction'),'servoAttached':all(sum(s['samples'] for s in report(n)['servo'])>0 for n in clients),'WANTested':False,'physicalListeningTested':False}
+ if source_software:
+  result['checks'].append('both authors control Vinyl Brake, stereo programme stops and resumes while transport advances')
+  result['checks'].append('both authors control Pitch, and both recordings contain shifted stereo tones')
  (out/'events.json').write_text(json.dumps(evidence,indent=2))
  (out/'result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
 except Exception as e:

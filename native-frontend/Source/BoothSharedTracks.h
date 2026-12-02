@@ -176,7 +176,9 @@ void Booth::applySharedTransport(size_t i,bool repair){
         // still advances the same musical line.
         if(current&&coldHand){postedTransports.add(fact);continue;}
         if(!current&&sharedJogBusy(i))continue;
-        if(!fresh)o->setProperty("immediate",false);
+        // A shared source launch starts on the first available render quantum.
+        // Advance its playhead by any elapsed time on the session timeline.
+        if(!fresh||syzygy::EngineFileHost::sourceOnly)o->setProperty("immediate",false);
         bool alreadySubmitted=false;for(const auto& prior:submittedTransports[i])alreadySubmitted|=loadStamp(prior)==loadStamp(fact);
         if(current&&alreadySubmitted&&sharedJogBusy(i)&&loadStamp(fact)==appliedTransport[i]&&!repair){postedTransports.add(fact);continue;}
         if(current&&!cold&&!fresh&&alreadySubmitted){o->setProperty("seamless",true);o->setProperty("ramp",false);}
