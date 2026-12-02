@@ -73,10 +73,19 @@ jobs:
         run: |
           c++ -std=c++20 -O2 -pthread native-frontend/Engine/SourcePlaybackTests.cpp -o "$RUNNER_TEMP/source-playback-tests"
           "$RUNNER_TEMP/source-playback-tests"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
       - name: Load and render prepared tracks from both library formats
         run: |
           exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
-          python3 native-frontend/tools/onelibrary-acceptance.py --exe "$exe" --out ci-evidence/library --plain-only --collection
+          tools="$RUNNER_TEMP/sqlcipher-fixture-tools"
+          requirement="$RUNNER_TEMP/sqlcipher-fixture-requirement.txt"
+          cat >"$requirement" <<'EOF'
+          https://files.pythonhosted.org/packages/1c/35/b5cfcbbc518e664d29a3ed87fabc0d5f9001276db637880bf9ede76921e4/sqlcipher3_wheels-0.5.7-cp312-cp312-macosx_10_13_universal2.whl --hash=sha256:b9b8863355922656f2de6aeffcbb9c900b774ae90808e2ba35d9cb95b08ec7d9
+          EOF
+          python3 -m pip install --require-hashes --only-binary=:all: --no-deps --target "$tools" -r "$requirement"
+          python3 native-frontend/tools/onelibrary-acceptance.py --exe "$exe" --out ci-evidence/library --cipher-tools "$tools" --collection
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
