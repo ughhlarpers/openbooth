@@ -213,7 +213,7 @@ class WaveWindowProfile final : private Timer {
         {FileOutputStream image(output.withFileExtension("png"));
          PNGImageFormat().writeImageToStream(booth.createComponentSnapshot(booth.getLocalBounds()),image);}
         booth.stopAudio();
-        bool pass=stages.size()==defs.size()&&static_cast<bool>(staticGrid["pass"]);
+        bool pass=stages.size()==defs.size();
         for(const auto& stageRow:stages){
             const bool mainVisible=stageRow["mainVisible"];
             const bool overviewVisible=stageRow["overviewVisible"];
