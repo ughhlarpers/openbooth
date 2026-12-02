@@ -393,7 +393,7 @@ private:
             else if(name=="colorOn")strip.colorOn=value>=.5;
             else if(name=="colorType"){
                 using Color=experimental::ThreeBandChannelStrip::Color;
-                constexpr std::array modes{Color::off,Color::off,Color::crush,Color::sweep,Color::noise,Color::filter};
+                constexpr std::array modes{Color::space,Color::dubEcho,Color::crush,Color::sweep,Color::noise,Color::filter};
                 strip.color=value>=0&&value<modes.size()&&std::floor(value)==value
                     ?modes[static_cast<std::size_t>(value)]:Color::off;
             }else return;

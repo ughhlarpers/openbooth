@@ -1,4 +1,6 @@
 #pragma once
+#include "ChannelAmbience.h"
+#include <memory>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -11,7 +13,7 @@ namespace syzygy::experimental {
 // Channel fader and output routing follow that tap.
 class ThreeBandChannelStrip {
 public:
-    enum class Color { off, crush, sweep, noise, filter };
+    enum class Color { off, space, dubEcho, crush, sweep, noise, filter };
     struct Parameters {
         double trim=.5,low=.5,mid=.5,high=.5,fader=0,curve=0;
         Color color = Color::off;
@@ -25,6 +27,7 @@ public:
         }
     };
     explicit ThreeBandChannelStrip(std::uint32_t deckSeed=0) noexcept : salt(deckSeed) {}
+    void enableAmbience(double sampleRate) { ambience=std::make_unique<ChannelAmbience>(sampleRate); }
     struct Input {std::span<const float> left,right;};
     struct Output {std::span<float> left,right;};
     bool reset(double sampleRate)noexcept{
@@ -65,16 +68,41 @@ public:
         const double oldTrim=previousTrim,oldFade=previousFader;previousTrim=trim;previousFader=fade;
         for(std::size_t i=0;i<count;++i){
             // Capture both inputs before writes, including mono/in-place use.
-            const std::array<double,2> source{input.left[i],right[i]};
+            ChannelAmbience::Stereo sample{input.left[i],right[i]};
             for(std::size_t channel=0;channel<2;++channel){
-                double value=source[channel]*(oldTrim+trimStep*static_cast<double>(i+1));
-                for(std::size_t band=0;band<3;++band){const double filtered=filters[band][channel].run(value);if(db[band]!=0)value=filtered;}
-                if(colorMix>0)value=applyColor(channel,value);
+                auto& value=sample[channel];
+                value*=oldTrim+trimStep*static_cast<double>(i+1);
+                for(std::size_t band=0;band<3;++band){
+                    const double filtered=filters[band][channel].run(value);
+                    if(db[band]!=0)value=filtered;
+                }
+                if(colorMix>0&&colorMode!=Color::space&&colorMode!=Color::dubEcho)
+                    value=applyColor(channel,value);
+            }
+            if(colorMix>0&&colorMode==Color::space){
+                const auto wet=ambience->space(sample);
+                for(std::size_t channel=0;channel<2;++channel)
+                    sample[channel]+=colorMix*colorFilters[channel].run(wet[channel]);
+            }
+            const double gain=oldFade+fadeStep*static_cast<double>(i+1);
+            for(std::size_t channel=0;channel<2;++channel){
+                const double value=sample[channel];
                 if(!std::isfinite(value)||std::abs(value)>std::numeric_limits<float>::max()){reset(rate);quiet();return false;}
                 (channel?preFader.right:preFader.left)[i]=static_cast<float>(value);
-                value*=oldFade+fadeStep*static_cast<double>(i+1);
-                (channel?programme.right:programme.left)[i]=static_cast<float>(std::clamp(value,-1.5,1.5));
+                sample[channel]*=gain;
             }
+            if(colorMix>0&&colorMode==Color::dubEcho){
+                auto wet=ambience->dubTap();
+                for(std::size_t channel=0;channel<2;++channel){
+                    wet[channel]=colorFilters[channel].run(wet[channel]);
+                    if(!colorPositive)wet[channel]=dubLow[channel].run(wet[channel]);
+                    if(!std::isfinite(wet[channel])){reset(rate);quiet();return false;}
+                }
+                ambience->writeDub(sample,wet);
+                for(std::size_t channel=0;channel<2;++channel)sample[channel]+=colorMix*wet[channel];
+            }
+            programme.left[i]=static_cast<float>(std::clamp(sample[0],-1.5,1.5));
+            programme.right[i]=static_cast<float>(std::clamp(sample[1],-1.5,1.5));
             if(colorMode==Color::crush&&++crushPhase>=crushPeriod)crushPhase=0;
             if(colorMode==Color::noise)noiseFade+=(1-noiseFade)*noiseFadeStep;
         }
@@ -84,6 +112,14 @@ private:
     struct Biquad {
         double b0=1,b1=0,b2=0,a1=0,a2=0,x1=0,x2=0,y1=0,y2=0;
         double run(double x)noexcept{const double y=b0*x+b1*x1+b2*x2-a1*y1-a2*y2;x2=x1;x1=x;y2=y1;y1=y+1e-24-1e-24;return y;}
+        void pass(double hz,bool high,double sr) noexcept {
+            const double w=6.283185307179586*std::min(hz,sr*.49)/sr;
+            const double c=std::cos(w),alpha=std::sin(w)/(2*.707),norm=1/(1+alpha);
+            b0=b2=(1+(high?c:-c))*.5*norm;
+            b1=(high?-2:2)*b0;
+            a1=-2*c*norm;
+            a2=(1-alpha)*norm;
+        }
         void peak(double hz,double q,double db,double sr)noexcept{
             const double gain=std::pow(10,db/40),angle=6.283185307179586*std::min(hz,sr*.49)/sr,c=std::cos(angle),alpha=std::sin(angle)/(2*q),denom=1+alpha/gain;
             b0=(1+alpha*gain)/denom;b1=-2*c/denom;b2=(1-alpha*gain)/denom;a1=-2*c/denom;a2=(1-alpha/gain)/denom;
@@ -96,6 +132,8 @@ private:
     };
     void resetColor() noexcept {
         colorFilters={};
+        dubLow={};
+        if(ambience)ambience->reset();
         held={};
         crushPhase=0;
         noiseFade=0;
@@ -131,6 +169,20 @@ private:
         colorParameter=p.colorParameter;
         colorMix=0;
         if(mode==Color::off)return;
+        if(mode==Color::dubEcho||mode==Color::space){
+            if(!ambience)return;
+            if(mode==Color::dubEcho){
+                ambience->dubSettings(positive,strength,colorParameter);
+                for(auto& filter:colorFilters)filter.pass(positive?2500:250,true,rate);
+                for(auto& filter:dubLow)filter.pass(2500,false,rate);
+                colorMix=.9*strength;
+            }else if(strength>.025){
+                ambience->spaceSettings(positive,colorParameter);
+                for(auto& filter:colorFilters)filter.pass(positive?3300:700,positive,rate);
+                colorMix=(positive?.11:.035)*std::pow(strength,.7);
+            }
+            return;
+        }
 
         // Crush uses a sample hold and a quantizer on both sides, with a
         // high-pass on the clockwise side for the thinner digital sound.
@@ -185,7 +237,8 @@ private:
     }
 
     std::array<std::array<Biquad,2>,3> filters;
-    std::array<Biquad,2> colorFilters;
+    std::array<Biquad,2> colorFilters,dubLow;
+    std::unique_ptr<ChannelAmbience> ambience;
     Color colorMode=Color::off;
     double colorAmount=.5,colorParameter=.5,colorMix=0;
     bool colorPositive=false;

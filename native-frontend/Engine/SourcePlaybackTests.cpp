@@ -150,6 +150,60 @@ void crushAndNoise() {
     require(strip.process({left,right},{outL,outR},{cueL,cueR},p)&&cueL==left&&cueR==right,"Noise PARAM zero is dry");
 }
 
+void spaceAndDubEcho() {
+    using Strip=ThreeBandChannelStrip;
+    using Color=Strip::Color;
+    struct Capture {std::vector<float> programme,cue;};
+    const auto capture=[](Color mode,double amount,double parameter,bool closeAfterImpulse){
+        Strip strip;
+        strip.enableAmbience(48000);
+        require(strip.reset(48000),"Colour ambience reset");
+        Strip::Parameters p;
+        p.fader=1;
+        p.color=mode;
+        p.colorAmount=amount;
+        p.colorParameter=parameter;
+        std::array<float,128> left{},right{},outL,outR,cueL,cueR;
+        Capture result;
+        for(int block=0;block<384;++block){
+            left[0]=block==0?.5f:0.f;
+            if(closeAfterImpulse&&block>0)p.fader=0;
+            require(strip.process({left,right},{outL,outR},{cueL,cueR},p),"Colour ambience processed");
+            for(std::size_t i=0;i<left.size();++i)
+                require(outR[i]==0&&cueR[i]==0&&std::isfinite(outL[i])&&std::isfinite(cueL[i]),
+                        "Colour ambience stays finite and on the selected stereo side");
+            result.programme.insert(result.programme.end(),outL.begin(),outL.end());
+            result.cue.insert(result.cue.end(),cueL.begin(),cueL.end());
+        }
+        return result;
+    };
+    for(bool bright:{false,true}){
+        const auto result=capture(Color::dubEcho,bright?1.:0.,.5,true);
+        const auto delay=bright?7200:9120;
+        const auto first=bright?.35692158f:.009506472f;
+        require(result.programme[0]==.5f&&result.cue[0]==.5f,"Dub keeps dry input");
+        require(std::abs(result.programme[delay]-first)<1e-6f&&result.cue[delay]==0,
+                "Dub matches the first reference repeat and keeps it out of CUE");
+        require(std::abs(result.programme[2*delay]-(.74f/.45f)*first*first)<1e-6f,
+                "Dub remains in programme after the sending fader closes");
+    }
+    const auto dry=capture(Color::space,.5,1,false);
+    require(std::all_of(dry.programme.begin()+1,dry.programme.end(),[](float v){return v==0;}),
+            "Space center bypass");
+    const auto room=capture(Color::space,1,.5,true);
+    require(room.programme[0]==.5f&&room.programme[428]==0&&std::abs(room.cue[428])>.02f,
+            "Space onset reaches private CUE after the fader closes");
+    const auto shortRoom=capture(Color::space,1,0,false);
+    const auto longRoom=capture(Color::space,1,1,false);
+    const auto energy=[](const Capture& r){
+        double sum=0;
+        for(std::size_t i=12000;i<r.programme.size();++i)sum+=r.programme[i]*r.programme[i];
+        return sum;
+    };
+    require(energy(longRoom)>energy(shortRoom)*2&&energy(shortRoom)>0,
+            "Space parameter changes late decay energy");
+}
+
 void outputRouting() {
     for(double rate : {44100.,48000.,96000.}) for(int channels : {2,4}) {
         SourcePlayback engine(rate, trackFrames * 4 * sizeof(float));
@@ -515,8 +569,9 @@ int main() {
         beatEffects();
         colorEffects();
         crushAndNoise();
+        spaceAndDubEcho();
         sourceDeadlines();
-        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; Filter, Sweep, Crush and Noise on programme and private cue; timed transport, loop, cancellation and replacement");
+        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; all six Sound Color modes and their programme/CUE routing; timed transport, loop, cancellation and replacement");
         return 0;
     } catch(const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

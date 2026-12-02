@@ -1397,7 +1397,8 @@ public:
             const auto wav=out.withFileExtension("wav");
             const auto interrupted = out.getSiblingFile(out.getFileNameWithoutExtension()+"-interrupted.wav");
             const auto recovered = out.getSiblingFile(out.getFileNameWithoutExtension()+"-recovered.wav");
-            if(out.exists()||wav.exists()||interrupted.exists()||recovered.exists()||out.getParentDirectory().createDirectory().failed()){
+            const auto dub=out.getSiblingFile(out.getFileNameWithoutExtension()+"-dub.wav");
+            if(out.exists()||wav.exists()||interrupted.exists()||recovered.exists()||dub.exists()||out.getParentDirectory().createDirectory().failed()){
                 setApplicationReturnValue(1);quit();return;
             }
             for(std::size_t i=0;i<2;++i){
@@ -1427,25 +1428,25 @@ public:
                 double pausedPosition=0;
                 int64 pauseDeadline=0;
                 var interruptedRecording;
-                bool recoveredRecording=false,colorFilter=false,colorSweep=false,colorNeutral=false,colorCrush=false,colorNoise=false;
+                bool recoveredRecording=false,colorFilter=false,colorSweep=false,colorNeutral=false,colorCrush=false,colorNoise=false,colorSpace=false,colorDub=false;
+                var recoveredReport;
             };
             auto checks=std::make_shared<Checks>();
             const auto began=Time::getMillisecondCounterHiRes();
             auto finish=[this,booth,out,checks](bool ok,const String& message){
                 testTimer->stopTimer();
-                const auto recording=booth->lastRecordingReport;
                 booth->stopAudio();
                 syzygy::writeJson(out,syzygy::object({{"status",ok?"PASS":"FAIL"},{"message",message},
                     {"step",checks->step},{"audioDeviceOpened",false},{"legacyEngineLaunched",false},
                     {"privateCueSeparated",checks->privateCue},{"seekApplied",checks->seek},
                     {"recordedProgrammeOnly",checks->recorded},{"liveLoopEdit",checks->loop},{"liveMasterTempo",checks->tempo},{"liveNudge",checks->nudge},
-                    {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"sourcePingPong",checks->pingPong},{"sourceSpiral",checks->spiral},{"timedWait",checks->waited},{"timedPause",checks->timed},{"wavFrames",checks->frames},{"recording",recording},
+                    {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"sourcePingPong",checks->pingPong},{"sourceSpiral",checks->spiral},{"timedWait",checks->waited},{"timedPause",checks->timed},{"wavFrames",checks->frames},{"recording",checks->recoveredReport},
                     {"interruptedRecording",checks->interruptedRecording},{"recoveredRecording",checks->recoveredRecording},
-                    {"sourceColorFilter",checks->colorFilter},{"sourceColorSweep",checks->colorSweep},{"sourceColorNeutral",checks->colorNeutral},{"sourceColorCrush",checks->colorCrush},{"sourceColorNoise",checks->colorNoise}}));
+                    {"sourceColorFilter",checks->colorFilter},{"sourceColorSweep",checks->colorSweep},{"sourceColorNeutral",checks->colorNeutral},{"sourceColorCrush",checks->colorCrush},{"sourceColorNoise",checks->colorNoise},{"sourceColorSpace",checks->colorSpace},{"sourceColorDubEcho",checks->colorDub}}));
                 if(!ok)setApplicationReturnValue(1);quit();
             };
             testTimer=std::make_unique<CallbackTimer>();
-            testTimer->action=[this,booth,wav,interrupted,recovered,began,checks,finish]{
+            testTimer->action=[this,booth,wav,interrupted,recovered,dub,began,checks,finish]{
                 const auto state=booth->engine.snapshot();
                 const auto phones=booth->engine.sourcePhonesPeak();
                 if((!state.error.isEmpty()&&checks->step<20)||Time::getMillisecondCounterHiRes()-began>12000){
@@ -1593,6 +1594,7 @@ public:
                             checks->recoveredRecording&=std::abs(audio.getSample(0,i)-.125f)<1e-6f
                                 &&std::abs(audio.getSample(1,i)+.0625f)<1e-6f;
                     }
+                    checks->recoveredReport=report;
                     if(!checks->recoveredRecording){finish(false,"Recovered recording differs from dry programme");return;}
                     booth->channels[0].cue.setToggleState(true,dontSendNotification);
                     booth->channels[0].cue.onClick();
@@ -1628,7 +1630,33 @@ public:
                     booth->fx.color.parameter.setValue(0,sendNotificationSync);
                     checks->step=30;
                 }else if(checks->step==30&&std::abs(state.programmePeak-.125)<1e-6&&std::abs(phones-.125)<1e-6){
-                    finish(true,"Desktop source playback, recovery and Sound Color FX verified");
+                    booth->fx.color.select[0].onClick();
+                    booth->fx.color.parameter.setValue(.5,sendNotificationSync);
+                    booth->channels[0].filter.setValue(0,sendNotificationSync);
+                    checks->step=31;
+                }else if(checks->step==31&&std::abs(state.programmePeak-.125)>.002&&std::abs(state.programmePeak-phones)<1e-6){
+                    checks->colorSpace=true;
+                    booth->channels[0].filter.setValue(.5,sendNotificationSync);
+                    booth->fx.color.select[1].onClick();
+                    booth->startRecording(dub);
+                    checks->step=32;
+                }else if(checks->step==32&&booth->recording&&booth->engine.recorder.framesAccepted()>=960){
+                    booth->channels[0].filter.setValue(1,sendNotificationSync);
+                    checks->step=33;
+                }else if(checks->step==33&&booth->engine.recorder.framesAccepted()>=14400){
+                    checks->colorDub=std::abs(phones-.125)<1e-6&&state.mainsPeak==0;
+                    booth->recordButton.onClick();
+                    checks->step=34;
+                }else if(checks->step==34&&!booth->recording&&!booth->recordFinalizing){
+                    WavAudioFormat format;
+                    std::unique_ptr<AudioFormatReader> reader(format.createReaderFor(new FileInputStream(dub),true));
+                    const auto report=booth->lastRecordingReport;
+                    if(!reader||reader->numChannels!=2||reader->lengthInSamples!=static_cast<int64>(report["writtenFrames"])
+                       ||report["status"].toString()!="PASS"){finish(false,"Dub programme WAV incomplete");return;}
+                    AudioBuffer<float> audio(2,static_cast<int>(reader->lengthInSamples));
+                    checks->colorDub&=reader->read(&audio,0,audio.getNumSamples(),0,true,true)
+                        &&audio.getMagnitude(0,0,audio.getNumSamples())>.18f;
+                    finish(checks->colorDub,"Desktop source playback, recovery and all Sound Color FX verified");
                 }
             };
             testTimer->startTimer(10);return;

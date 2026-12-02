@@ -39,7 +39,10 @@ public:
     explicit ProgrammeRenderStage(DeckRenderHost& host,bool liveFx=false):owner(&host),rate(host.sampleRate()){
         if(liveFx)delay=std::make_unique<BeatDelay>(rate);
         if(!programmeLimiter.reset(rate)||!phonesLimiter.reset(rate))throw std::invalid_argument("Invalid programme sample rate");
-        for(auto& strip:strips)strip.reset(rate);
+        for(auto& strip:strips){
+            if(liveFx)strip.enableAmbience(rate);
+            strip.reset(rate);
+        }
     }
     ProgrammeRenderStage(const ProgrammeRenderStage&)=delete;
     template<class BuildPlan>
