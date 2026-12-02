@@ -388,7 +388,13 @@ private:
             else if(name=="eqMidHi")strip.mid=value;
             else if(name=="eqHi")strip.high=value;
             else if(name=="fader")strip.fader=value;
-            else return;
+            else if(name=="color")strip.colorAmount=value;
+            else if(name=="colorParam")strip.colorParameter=value;
+            else if(name=="colorOn")strip.colorOn=value>=.5;
+            else if(name=="colorType"){
+                using Color=experimental::ThreeBandChannelStrip::Color;
+                strip.color=value==5?Color::filter:value==3?Color::sweep:Color::off;
+            }else return;
             if(!source->channel(i,strip))throw std::runtime_error("Source mixer queue rejected a control");
         }else if(name=="gain"){
             if(node=="monitorGain")sourceMonitor.master=value;

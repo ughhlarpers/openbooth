@@ -54,7 +54,7 @@ public:
             const auto x=reinterpret_cast<std::uintptr_t>(outputs[i].data()),y=reinterpret_cast<std::uintptr_t>(outputs[j].data());
             if(x<=y?y-x<count*sizeof(float):x-y<count*sizeof(float)){quiet();return false;}
         }
-        for(const auto& p:shared.channels)for(double v:{p.trim,p.low,p.mid,p.high,p.fader,p.curve})if(!std::isfinite(v)||v<0||v>1){quiet();return false;}
+        for(const auto& p:shared.channels)if(!p.valid()){quiet();return false;}
         for(double v:{local.master,local.phones,local.mix})if(!std::isfinite(v)||v<0||v>1){quiet();return false;}
         std::array<DeckRenderHost::Output,4> deckOutputs;
         for(std::size_t d=0;d<4;++d)deckOutputs[d]={raw[d][0],raw[d][1]};

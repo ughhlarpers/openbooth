@@ -66,6 +66,49 @@ public:
     }
 };
 
+void colorEffects() {
+    using Color=ThreeBandChannelStrip::Color;
+    struct Reference {Color mode;double amount;std::array<float,4> response;};
+    // Settled 48 kHz impulses from the pinned channel processor at PARAM .5.
+    const std::array cases{
+        Reference{Color::filter,.25,{.001644457f,.006436341f,.012449580f,.017903114f}},
+        Reference{Color::filter,.75,{.958625317f,-.082478426f,-.081687801f,-.080422670f}},
+        Reference{Color::sweep,.49,{.998368204f,-.003208142f,-.003077113f,-.002907053f}},
+        Reference{Color::sweep,.51,{.851779282f,.021674450f,.018058799f,.014746452f}}
+    };
+    for(const auto& reference:cases){
+        SourcePlayback engine(48000,trackFrames*4*sizeof(float));
+        auto pcm=track(1,0,0);
+        pcm->sampleRate=48000;
+        pcm->left[0]=pcm->left[256]=.5f;
+        const auto epoch=engine.load(0,std::move(pcm));
+        SourcePlayback::Strip strip;
+        strip.color=reference.mode;
+        strip.colorAmount=reference.amount;
+        strip.fader=1;
+        SourcePlayback::Monitor monitor;
+        monitor.master=0;
+        monitor.cue[0]=true;
+        SourcePlayback::Transport play;
+        play.playing=true;
+        require(epoch&&engine.channel(0,strip)&&engine.monitor(monitor)&&engine.transport(0,epoch,play),"Color setup");
+        Sink sink(engine);
+        sink.request(128);
+        require(sink.result==ProgrammeCallbackAdapter::Result::ok,"Color impulse processed");
+        for(std::size_t i=0;i<reference.response.size();++i)
+            sink.expect(i,i+1,{reference.response[i]*.5f,0,0,0,reference.response[i]*.5f,0});
+        require(engine.channel(0,SourcePlayback::Strip{}),"close fader before next impulse");
+        sink.request(128);
+        strip.fader=0;
+        require(engine.channel(0,strip),"restore Color FX with closed fader");
+        sink.request(128);
+        for(std::size_t i=0;i<reference.response.size();++i)
+            sink.expect(i,i+1,{0,0,0,0,reference.response[i]*.5f,0});
+        strip.colorParameter=std::numeric_limits<double>::infinity();
+        require(!engine.channel(0,strip),"reject invalid Color parameter");
+    }
+}
+
 void outputRouting() {
     for(double rate : {44100.,48000.,96000.}) for(int channels : {2,4}) {
         SourcePlayback engine(rate, trackFrames * 4 * sizeof(float));
@@ -429,8 +472,9 @@ int main() {
         liveMasterTempo();
         liveJogControl();
         beatEffects();
+        colorEffects();
         sourceDeadlines();
-        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; timed transport, loop, cancellation and replacement");
+        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; Filter and Sweep impulses on programme and private cue; timed transport, loop, cancellation and replacement");
         return 0;
     } catch(const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

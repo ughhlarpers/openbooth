@@ -118,9 +118,7 @@ public:
         return submit(command);
     }
     bool channel(std::size_t deck, Strip value) noexcept {
-        if(deck >= DeckRenderHost::deckCount) return false;
-        for(auto v : {value.trim, value.low, value.mid, value.high, value.fader, value.curve})
-            if(!normalized(v)) return false;
+        if(deck >= DeckRenderHost::deckCount || !value.valid()) return false;
         Control command;
         command.kind = Kind::channel;
         command.deck = deck;

@@ -1427,7 +1427,7 @@ public:
                 double pausedPosition=0;
                 int64 pauseDeadline=0;
                 var interruptedRecording;
-                bool recoveredRecording=false;
+                bool recoveredRecording=false,colorFilter=false,colorSweep=false,colorNeutral=false;
             };
             auto checks=std::make_shared<Checks>();
             const auto began=Time::getMillisecondCounterHiRes();
@@ -1440,7 +1440,8 @@ public:
                     {"privateCueSeparated",checks->privateCue},{"seekApplied",checks->seek},
                     {"recordedProgrammeOnly",checks->recorded},{"liveLoopEdit",checks->loop},{"liveMasterTempo",checks->tempo},{"liveNudge",checks->nudge},
                     {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"sourcePingPong",checks->pingPong},{"sourceSpiral",checks->spiral},{"timedWait",checks->waited},{"timedPause",checks->timed},{"wavFrames",checks->frames},{"recording",recording},
-                    {"interruptedRecording",checks->interruptedRecording},{"recoveredRecording",checks->recoveredRecording}}));
+                    {"interruptedRecording",checks->interruptedRecording},{"recoveredRecording",checks->recoveredRecording},
+                    {"sourceColorFilter",checks->colorFilter},{"sourceColorSweep",checks->colorSweep},{"sourceColorNeutral",checks->colorNeutral}}));
                 if(!ok)setApplicationReturnValue(1);quit();
             };
             testTimer=std::make_unique<CallbackTimer>();
@@ -1592,7 +1593,28 @@ public:
                             checks->recoveredRecording&=std::abs(audio.getSample(0,i)-.125f)<1e-6f
                                 &&std::abs(audio.getSample(1,i)+.0625f)<1e-6f;
                     }
-                    finish(checks->recoveredRecording,"Desktop source playback, deadlines and output recovery verified");
+                    if(!checks->recoveredRecording){finish(false,"Recovered recording differs from dry programme");return;}
+                    booth->channels[0].cue.setToggleState(true,dontSendNotification);
+                    booth->channels[0].cue.onClick();
+                    booth->fx.color.applyControl("scfx.type",5);
+                    booth->applySoundColorFx();
+                    booth->channels[0].filter.setValue(1,sendNotificationSync);
+                    checks->step=24;
+                }else if(checks->step==24&&state.decks[0].playing&&state.programmePeak<.001&&phones<.001){
+                    checks->colorFilter=true;
+                    booth->fx.color.select[3].onClick();
+                    booth->channels[0].filter.setValue(0,sendNotificationSync);
+                    checks->step=25;
+                }else if(checks->step==25&&state.programmePeak>.11&&phones>.11){
+                    booth->channels[0].filter.setValue(1,sendNotificationSync);
+                    checks->step=26;
+                }else if(checks->step==26&&state.programmePeak<.001&&phones<.001){
+                    checks->colorSweep=true;
+                    booth->channels[0].filter.setValue(.5,sendNotificationSync);
+                    checks->step=27;
+                }else if(checks->step==27&&std::abs(state.programmePeak-.125)<1e-6&&std::abs(phones-.125)<1e-6&&state.mainsPeak==0){
+                    checks->colorNeutral=true;
+                    finish(true,"Desktop source playback, recovery and Sound Color FX verified");
                 }
             };
             testTimer->startTimer(10);return;

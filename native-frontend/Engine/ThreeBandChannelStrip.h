@@ -7,16 +7,29 @@
 #include <span>
 
 namespace syzygy::experimental {
-// The current software mixer's three-band EQ/trim/fader kernel only. Color FX,
-// isolator mode, alternate mixer models and output routing are separate stages.
+// Trim, three-band EQ and Sound Color processing precede the private cue tap.
+// Channel fader and output routing follow that tap.
 class ThreeBandChannelStrip {
 public:
-    struct Parameters {double trim=.5,low=.5,mid=.5,high=.5,fader=0,curve=0;};
+    enum class Color { off, sweep, filter };
+    struct Parameters {
+        double trim=.5,low=.5,mid=.5,high=.5,fader=0,curve=0;
+        Color color = Color::off;
+        double colorAmount=.5,colorParameter=.5;
+        bool colorOn=true;
+
+        bool valid() const noexcept {
+            for(double value:{trim,low,mid,high,fader,curve,colorAmount,colorParameter})
+                if(!std::isfinite(value)||value<0||value>1)return false;
+            return true;
+        }
+    };
     struct Input {std::span<const float> left,right;};
     struct Output {std::span<float> left,right;};
     bool reset(double sampleRate)noexcept{
         if(!std::isfinite(sampleRate)||sampleRate<8000||sampleRate>192000)return false;
-        rate=sampleRate;filters={};initialized=false;previousTrim=previousFader=-1;return true;
+        rate=sampleRate;filters={};colorFilters={};colorMode=Color::off;colorMix=0;
+        initialized=false;previousTrim=previousFader=-1;return true;
     }
     bool process(Input input,Output programme,Output preFader,const Parameters& p)noexcept{
         const auto count=input.left.size();
@@ -35,7 +48,7 @@ public:
             // before writing a frame. Shifted overlap can destroy future PCM.
             for(const auto source:{input.left,input.right})if(!source.empty()&&overlaps(outputs[i],source)&&outputs[i].data()!=source.data()){quiet();return false;}
         }
-        for(const double value:{p.trim,p.low,p.mid,p.high,p.fader,p.curve})if(!std::isfinite(value)||value<0||value>1){quiet();return false;}
+        if(!p.valid()){quiet();return false;}
         const auto right=input.right.empty()?input.left:input.right;
         for(std::size_t i=0;i<count;++i)if(!std::isfinite(input.left[i])||!std::isfinite(right[i])){reset(rate);quiet();return false;}
         if(!initialized){smooth={p.low,p.mid,p.high};smoothAlpha=1-std::exp(-static_cast<double>(count)/(.012*rate));initialized=true;}
@@ -43,6 +56,7 @@ public:
         std::array<double,3> db;
         for(std::size_t band=0;band<3;++band){double next=smooth[band]+(target[band]-smooth[band])*smoothAlpha;if(std::abs(next-target[band])<1e-4)next=target[band];smooth[band]=next;db[band]=next>=.5?(next-.5)/.5*6:(1-next/.5)*-26;}
         for(std::size_t channel=0;channel<2;++channel){filters[0][channel].shelf(180,db[0],rate,false);filters[1][channel].peak(1000,.7,db[1],rate);filters[2][channel].shelf(5000,db[2],rate,true);}
+        prepareColor(p);
         const double trim=p.trim<=.001?0:p.trim>=.5?std::pow(10,(p.trim-.5)*18/20):std::pow(10,-70*std::pow(1-p.trim/.5,2)/20);
         const double fade=p.fader<=0?0:std::pow(p.fader,1.9-p.curve*1.45);
         if(previousTrim<0){previousTrim=trim;previousFader=fade;}
@@ -54,6 +68,10 @@ public:
             for(std::size_t channel=0;channel<2;++channel){
                 double value=source[channel]*(oldTrim+trimStep*static_cast<double>(i+1));
                 for(std::size_t band=0;band<3;++band){const double filtered=filters[band][channel].run(value);if(db[band]!=0)value=filtered;}
+                if(colorMix>0){
+                    const double filtered=colorFilters[channel].run(value);
+                    value+=(filtered-value)*colorMix;
+                }
                 if(!std::isfinite(value)||std::abs(value)>std::numeric_limits<float>::max()){reset(rate);quiet();return false;}
                 (channel?preFader.right:preFader.left)[i]=static_cast<float>(value);
                 value*=oldFade+fadeStep*static_cast<double>(i+1);
@@ -76,7 +94,49 @@ private:
             else{const double d=gain+1+(gain-1)*c+beta;b0=gain*(gain+1-(gain-1)*c+beta)/d;b1=2*gain*(gain-1-(gain+1)*c)/d;b2=gain*(gain+1-(gain-1)*c-beta)/d;a1=-2*(gain-1+(gain+1)*c)/d;a2=(gain+1+(gain-1)*c-beta)/d;}
         }
     };
+    void prepareColor(const Parameters& p) noexcept {
+        const bool positive=p.colorAmount>.5;
+        const double strength=std::abs(2*p.colorAmount-1);
+        const auto mode=p.colorOn&&strength>.0021?p.color:Color::off;
+        if(mode!=colorMode||positive!=colorPositive)colorFilters={};
+        else if(p.colorAmount==colorAmount&&p.colorParameter==colorParameter)return;
+        colorMode=mode;
+        colorPositive=positive;
+        colorAmount=p.colorAmount;
+        colorParameter=p.colorParameter;
+        colorMix=0;
+        if(mode==Color::off)return;
+
+        // Settled r45 strip responses are biquads. The filter sweeps from
+        // 20 Hz through 20 kHz on either side, with PARAM setting resonance.
+        const bool sweep=mode==Color::sweep;
+        const double hz=sweep?80*std::pow(125.,colorParameter):
+            (positive?20.:20000.)*std::pow(1000.,positive?strength:-strength);
+        const double q=sweep?(positive?.7*std::pow(8/.7,strength):.35*std::pow(6/.35,1-strength)):
+            .707+1.543*std::pow(colorParameter,2.4);
+        const double angle=6.283185307179586*std::min(hz,rate*.49)/rate;
+        const double c=std::cos(angle),alpha=std::sin(angle)/(2*q),norm=1/(1+alpha);
+        const double edge=(1+(positive?c:-c))*.5;
+        for(auto& biquad:colorFilters){
+            biquad.a1=-2*c*norm;
+            biquad.a2=(1-alpha)*norm;
+            if(sweep){
+                biquad.b0=(positive?alpha:1)*norm;
+                biquad.b1=(positive?0:-2*c)*norm;
+                biquad.b2=(positive?-alpha:1)*norm;
+            }else{
+                biquad.b0=biquad.b2=edge*norm;
+                biquad.b1=(positive?-2:2)*biquad.b0;
+            }
+        }
+        colorMix=sweep?std::min(1.,8*strength):1.;
+    }
+
     std::array<std::array<Biquad,2>,3> filters;
+    std::array<Biquad,2> colorFilters;
+    Color colorMode=Color::off;
+    double colorAmount=.5,colorParameter=.5,colorMix=0;
+    bool colorPositive=false;
     std::array<double,3> smooth{.5,.5,.5};
     double rate=48000,smoothAlpha=0,previousTrim=-1,previousFader=-1;
     bool initialized=false;
