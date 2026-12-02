@@ -66,7 +66,7 @@ def fixture(path, seconds=16):
     return {"identity": hashlib.sha256(path.read_bytes()).hexdigest(), "bytes": path.stat().st_size}
 
 
-def wav_evidence(path, report):
+def wav_evidence(path, report, continuous_span=None):
     with path.open("rb") as wav:
         header = wav.read(12)
         assert header[:4] == b"RIFF" and header[8:] == b"WAVE"
@@ -89,7 +89,18 @@ def wav_evidence(path, report):
     assert math.isfinite(rms) and rms > 0.0001
     assert report["status"] == "PASS" and report["droppedFrames"] == 0
     assert report["acceptedFrames"] == report["writtenFrames"] == frames
-    return {"frames": frames, "rate": rate, "rms": rms, "droppedFrames": 0}
+    results = {"frames": frames, "rate": rate, "rms": rms, "droppedFrames": 0}
+    if continuous_span:
+        start, end = continuous_span
+        assert 0 <= start < end <= frames
+        window = rate // 5
+        minimum_rms = min(
+            math.sqrt(sum(v * v for v in samples[2 * at:2 * (at + window)]) / (2 * window))
+            for at in range(start, end - window + 1, window)
+        )
+        assert minimum_rms > 0.0001, "Silent 200 ms programme window across automatic succession"
+        results["continuousSpan"] = {"frames": end - start, "minimumWindowRms": minimum_rms}
+    return results
 
 
 def app_probe(args):
@@ -99,7 +110,8 @@ def app_probe(args):
     direct = args.path == "direct"
     source = out / "synthetic-track.wav"
     rendezvous = {} if host else read(args.rendezvous)
-    track = fixture(source, 24 if args.recover else 16) if host else rendezvous["track"]
+    seconds = 48 if args.succession else 24 if args.recover else 16
+    track = fixture(source, seconds) if host else rendezvous["track"]
     guest_peer = secrets.token_hex(4) if host else rendezvous["guestPeer"]
     config = {
         "service": args.service, "mode": "host" if host else "join",
@@ -180,6 +192,29 @@ def app_probe(args):
         return {"reconnectMs": reconnect_ms, "guestIsAuthority": True, "sharedFader": 0.91,
                 "samples": playback_samples("playback after authority handoff")}
 
+    def test_automatic_succession(host_peer):
+        if not host:
+            observe("remaining DJ ready for authority departure", lambda s: has_fader(s, 0.77, host_peer))
+            issue(t="disconnect")
+            observe("current authority disconnected", lambda s: s["session"]["phase"] == "offline")
+            return {"authorityDisconnected": True}, None
+
+        before = observe("programme before losing authority", lambda s: s["recording"] and
+                         s["session"]["authority"] == guest_peer and s["decks"][0]["nativePlaying"])
+        issue(t="ui-control", path="ch3.fader", value=0.77)
+        started = time.monotonic()
+        promoted = observe("remaining DJ automatically became authority",
+                           lambda s: s["session"]["authority"] == host_peer and s["session"]["peers"] == 0
+                           and s["session"]["clockSynced"] and s["decks"][0]["nativePlaying"], 30)
+        promotion_ms = (time.monotonic() - started) * 1000
+        assert promoted["decks"][0]["identity"] == track["identity"] and not promoted["privateCue"][0]
+        issue(t="ui-control", path="ch3.fader", value=0.56)
+        after = observe("new authority playback and mixer still respond", lambda s:
+                        s["decks"][0]["nativePlaying"] and s["decks"][0]["position"] >= promoted["decks"][0]["position"] + 1
+                        and has_fader(s, 0.56, host_peer))
+        span = (before["recordingReport"]["acceptedFrames"], after["recordingReport"]["acceptedFrames"])
+        return {"automaticPromotionMs": promotion_ms, "isolatedAuthority": True}, span
+
     try:
         process = subprocess.Popen(
             [str(args.exe), "--shared-mixer-probe", str(out / "config.json"), str(state_path)],
@@ -229,6 +264,7 @@ def app_probe(args):
             elif "relay" in (links[0].get("localType"), links[0].get("remoteType")):
                 carrier_issues.append("selected relay candidate")
         recovery = recover_room(host_peer) if args.recover else None
+        succession, continuous_span = test_automatic_succession(host_peer) if args.succession else (None, None)
         stage = "final programme"
         assert process.wait(timeout=65) == 0
         final = read(state_path)
@@ -243,9 +279,10 @@ def app_probe(args):
             "analysisHash": deck["analysisHash"], "gridBpm": deck["gridBpm"],
             "gridOrigin": deck["gridOrigin"], "privateCue": not host,
             "servoSnaps": sum(servo["snaps"] for servo in final["servo"]),
-            "programme": wav_evidence(out / "capture.wav", final["recordingReport"]),
+            "programme": wav_evidence(out / "capture.wav", final["recordingReport"], continuous_span),
             "samples": samples,
             "recovery": recovery,
+            "succession": succession,
         }
         write(out / "result.json", result)
     except Exception as error:
@@ -275,7 +312,7 @@ def alignment_differences(host_samples, guest_samples):
     return differences
 
 
-def compare(host_path, guest_path, out, expect_recovery=False):
+def compare(host_path, guest_path, out, expect_recovery=False, expect_succession=False):
     host, guest = read(host_path), read(guest_path)
     for key in ("track", "analysisHash", "gridBpm", "gridOrigin", "path"):
         assert host[key] == guest[key], key
@@ -289,6 +326,10 @@ def compare(host_path, guest_path, out, expect_recovery=False):
         recovered = alignment_differences(h["samples"], g["samples"])
         recovery = {"reconnectMs": g["reconnectMs"], "matchedSamples": len(recovered),
                     "maxNativeDifferenceMs": max(recovered), "differencesMs": recovered}
+    succession = None
+    if expect_succession or host.get("succession") or guest.get("succession"):
+        assert host["succession"]["isolatedAuthority"] and guest["succession"]["authorityDisconnected"]
+        succession = {**host["succession"], "programme": host["programme"]["continuousSpan"]}
     carrier_issues = {role: report.get("carrierIssues", []) for role, report in (("host", host), ("guest", guest))}
     alignment_passed = max(differences) <= 50 and (recovery is None or recovery["maxNativeDifferenceMs"] <= 50)
     carrier_passed = not any(carrier_issues.values())
@@ -299,6 +340,7 @@ def compare(host_path, guest_path, out, expect_recovery=False):
         "matchedSamples": len(differences), "maxNativeDifferenceMs": max(differences),
         "differencesMs": differences,
         "recovery": recovery,
+        "succession": succession,
     }
     write(out, result)
     assert result["status"] == "PASS", result
@@ -314,14 +356,17 @@ def main():
         mode.add_argument("--service", dest="service", default=PUBLIC_SERVICE)
         mode.add_argument("--path", choices=("direct", "relay"), default="relay")
         mode.add_argument("--recover", action="store_true", help="Reconnect the guest and hand off authority during playback")
+        mode.add_argument("--succession", action="store_true", help="Also disconnect the new authority during playback")
     summary = modes.add_parser("compare")
     for arg in ("host", "guest", "out"):
         summary.add_argument(f"--{arg}", type=Path, required=True)
     summary.add_argument("--expect-recovery", action="store_true")
+    summary.add_argument("--expect-succession", action="store_true")
     args = parser.parse_args()
     if args.role == "compare":
-        compare(args.host, args.guest, args.out, args.expect_recovery)
+        compare(args.host, args.guest, args.out, args.expect_recovery or args.expect_succession, args.expect_succession)
     else:
+        args.recover |= args.succession
         app_probe(args)
 
 
