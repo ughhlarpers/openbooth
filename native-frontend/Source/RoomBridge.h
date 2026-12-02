@@ -11,6 +11,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif JUCE_MAC || JUCE_LINUX
+#include "PosixRoomProcess.h"
 #endif
 
 namespace syzygy {
@@ -28,6 +30,8 @@ class RoomBridge final : private juce::AsyncUpdater {
    #if JUCE_WINDOWS
     HANDLE process=nullptr,job=nullptr,inputWrite=nullptr,outputRead=nullptr;
     static void close(HANDLE& h){if(h){CloseHandle(h);h=nullptr;}}
+   #elif JUCE_MAC || JUCE_LINUX
+    PosixRoomProcess process;
    #endif
 public:
     std::function<void(const juce::var&)> onMessage;
@@ -48,37 +52,54 @@ public:
         process=info.hProcess;job=CreateJobObjectW(nullptr,nullptr);JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         if(!job||!SetInformationJobObject(job,JobObjectExtendedLimitInformation,&limits,sizeof(limits))||!AssignProcessToJobObject(job,process)){
             TerminateProcess(process,1);CloseHandle(info.hThread);close(process);close(job);close(inputWrite);close(outputRead);throw std::runtime_error("Cannot supervise room helper");}
-        ResumeThread(info.hThread);CloseHandle(info.hThread);active=true;
-        try{writer=std::thread([this]{writeLoop();});reader=std::thread([this]{readLoop();});}catch(...){stop();throw;}
+        ResumeThread(info.hThread);CloseHandle(info.hThread);
+       #elif JUCE_MAC || JUCE_LINUX
+        process.start(node.getFullPathName().toStdString(),script.getFullPathName().toStdString());
        #else
-        juce::ignoreUnused(node,script);throw std::runtime_error("Room helper process adapter currently requires Windows");
+        juce::ignoreUnused(node,script);throw std::runtime_error("Room helper process adapter is unavailable on this platform");
        #endif
+        active=true;
+        try{writer=std::thread([this]{writeLoop();});reader=std::thread([this]{readLoop();});}catch(...){stop();throw;}
     }
     bool send(const juce::var& message){
         const auto text=juce::JSON::toString(message,true)+"\n";const auto bytes=static_cast<size_t>(text.getNumBytesAsUTF8());
-        if(!active||bytes>maxBytes)return false;
-        {std::scoped_lock lock(sendMutex);if(outgoing.size()>=256||outgoingBytes+bytes>maxBytes)return false;outgoing.emplace_back(text.toRawUTF8(),bytes);outgoingBytes+=bytes;}
+        if(bytes>maxBytes)return false;
+        {std::scoped_lock lock(sendMutex);if(!active||outgoing.size()>=256||outgoingBytes+bytes>maxBytes)return false;outgoing.emplace_back(text.toRawUTF8(),bytes);outgoingBytes+=bytes;}
         wake.notify_one();return true;
     }
     void stop(){
         stopping=true;
        #if JUCE_WINDOWS
         if(active){send(object({{"t","quit"}}));if(process)WaitForSingleObject(process,300);}
-        active=false;wake.notify_all();if(process&&WaitForSingleObject(process,0)==WAIT_TIMEOUT)TerminateProcess(process,1);
+        deactivate();
+        if(process&&WaitForSingleObject(process,0)==WAIT_TIMEOUT)TerminateProcess(process,1);
+       #elif JUCE_MAC || JUCE_LINUX
+        if(active&&send(object({{"t","quit"}})))process.waitForExit(std::chrono::milliseconds(300));
+        deactivate();
+        process.interrupt();
+        process.terminate();
        #else
-        active=false;wake.notify_all();
+        deactivate();
        #endif
         if(writer.joinable())writer.join();if(reader.joinable())reader.join();
        #if JUCE_WINDOWS
         close(inputWrite);close(outputRead);close(process);close(job);
+       #elif JUCE_MAC || JUCE_LINUX
+        process.closeSocket();
        #endif
         cancelPendingUpdate();{std::scoped_lock lock(sendMutex);outgoing.clear();outgoingBytes=0;}{std::scoped_lock lock(receiveMutex);incoming.clear();incomingBytes=0;}
     }
 private:
-    void failure(const juce::String& message){if(stopping)return;active=false;wake.notify_all();{
+    void deactivate(){
+        {std::scoped_lock lock(sendMutex);active=false;}
+        wake.notify_all();
+    }
+    void failure(const juce::String& message){if(stopping)return;deactivate();{
             std::scoped_lock lock(receiveMutex);incoming.clear();incoming.push_back(object({{"t","error"},{"message",message}}));incomingBytes=message.getNumBytesAsUTF8()+64;}
        #if JUCE_WINDOWS
         if(process)TerminateProcess(process,1);
+       #elif JUCE_MAC || JUCE_LINUX
+        process.interrupt();
        #endif
         triggerAsyncUpdate();
     }
@@ -90,26 +111,42 @@ private:
         std::deque<juce::var> messages;{std::scoped_lock lock(receiveMutex);messages.swap(incoming);incomingBytes=0;}
         for(const auto& message:messages)if(onMessage)onMessage(message);
     }
-    void writeLoop(){
+    size_t writeSome(const char* data,size_t bytes){
        #if JUCE_WINDOWS
-        while(active){std::string packet;{
-            std::unique_lock lock(sendMutex);wake.wait(lock,[this]{return !active||!outgoing.empty();});if(!active)break;packet=std::move(outgoing.front());outgoing.pop_front();}
-            const char* bytes=packet.data();size_t left=packet.size();while(left&&active){DWORD count=0;if(!WriteFile(inputWrite,bytes,static_cast<DWORD>(std::min<size_t>(left,65536)),&count,nullptr)||!count){failure("Room helper input closed");return;}left-=count;bytes+=count;}
-            {std::scoped_lock lock(sendMutex);outgoingBytes-=packet.size();}
-        }
+        DWORD count=0;
+        return WriteFile(inputWrite,data,static_cast<DWORD>(bytes),&count,nullptr)?count:0;
+       #elif JUCE_MAC || JUCE_LINUX
+        return process.writeSome(data,bytes);
+       #else
+        juce::ignoreUnused(data,bytes);return 0;
        #endif
     }
-    void readLoop(){
+    size_t readSome(char* data,size_t bytes){
        #if JUCE_WINDOWS
+        DWORD count=0;
+        return ReadFile(outputRead,data,static_cast<DWORD>(bytes),&count,nullptr)?count:0;
+       #elif JUCE_MAC || JUCE_LINUX
+        return process.readSome(data,bytes);
+       #else
+        juce::ignoreUnused(data,bytes);return 0;
+       #endif
+    }
+    void writeLoop(){
+        while(active){std::string packet;{
+            std::unique_lock lock(sendMutex);wake.wait(lock,[this]{return !active||!outgoing.empty();});if(!active)break;packet=std::move(outgoing.front());outgoing.pop_front();}
+            const char* bytes=packet.data();size_t left=packet.size();while(left&&active){const auto count=writeSome(bytes,std::min<size_t>(left,65536));if(!count){failure("Room helper input closed");return;}left-=count;bytes+=count;}
+            {std::scoped_lock lock(sendMutex);outgoingBytes-=packet.size();}
+        }
+    }
+    void readLoop(){
         std::string pending;char block[32768];
-        while(active){DWORD count=0;if(!ReadFile(outputRead,block,sizeof(block),&count,nullptr)||!count){failure("Room helper stopped");return;}pending.append(block,count);
+        while(active){const auto count=readSome(block,sizeof(block));if(!count){failure("Room helper stopped");return;}pending.append(block,count);
             if(pending.size()>maxBytes){failure("Room helper response exceeds limit");return;}size_t at;
             while((at=pending.find('\n'))!=std::string::npos){juce::var message;const auto parsed=juce::JSON::parse(juce::String::fromUTF8(pending.data(),static_cast<int>(at)),message);
                 if(parsed.failed()||!message.isObject()){failure("Invalid room helper response");return;}
                 if(!receive(message,at+1)){failure("Room receive queue is full");return;}pending.erase(0,at+1);
             }
         }
-       #endif
     }
 };
 }
