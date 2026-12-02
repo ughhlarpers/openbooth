@@ -2,6 +2,7 @@
 #include "DeckRenderHost.h"
 #include "ThreeBandChannelStrip.h"
 #include "StereoMasterLimiter.h"
+#include "BeatDelay.h"
 #include <limits>
 
 namespace syzygy::experimental {
@@ -11,7 +12,7 @@ namespace syzygy::experimental {
 class ProgrammeRenderStage {
 public:
     static constexpr std::size_t quantum=128;
-    struct SharedMix {std::array<ThreeBandChannelStrip::Parameters,4> channels;};
+    struct SharedMix {std::array<ThreeBandChannelStrip::Parameters,4> channels;BeatDelay::Settings fx;};
     struct PrivateMonitor {std::array<bool,4> cue{};double master=1,phones=1,mix=0;};
     struct Output {std::span<float> left,right;};
     struct Buses {Output programme,mains,phones;};
@@ -19,7 +20,9 @@ private:
     using Block=std::array<float,quantum>;
     std::array<std::array<Block,2>,4> raw;
     Block channelL,channelR,preL,preR,sumL,sumR,cueL,cueR,phoneL,phoneR;
+    Block sendL,sendR;
     std::array<ThreeBandChannelStrip,4> strips;
+    std::unique_ptr<BeatDelay> delay;
     std::array<std::uint64_t,4> epochs{},identities{};
     StereoMasterLimiter programmeLimiter,phonesLimiter;
     DeckRenderHost* const owner;
@@ -32,7 +35,8 @@ private:
     }
 public:
     // The bound host must outlive this stage. Reconstruct both on backend restart.
-    explicit ProgrammeRenderStage(DeckRenderHost& host):owner(&host),rate(host.sampleRate()){
+    explicit ProgrammeRenderStage(DeckRenderHost& host,bool liveFx=false):owner(&host),rate(host.sampleRate()){
+        if(liveFx)delay=std::make_unique<BeatDelay>(rate);
         if(!programmeLimiter.reset(rate)||!phonesLimiter.reset(rate))throw std::invalid_argument("Invalid programme sample rate");
         for(auto& strip:strips)strip.reset(rate);
     }
@@ -66,6 +70,8 @@ public:
         });
         if(!rendered){quiet();return false;}
         sumL.fill(0);sumR.fill(0);cueL.fill(0);cueR.fill(0);
+        const bool effects=delay&&delay->prepare(shared.fx);
+        if(effects){sendL.fill(0);sendR.fill(0);}
         for(std::size_t d=0;d<4;++d){
             if(!scoped[d])continue;
             // A valid paused plan supplies zero raw PCM, not an EQ reset.
@@ -74,10 +80,16 @@ public:
             for(std::size_t i=0;i<count;++i){
                 if(!add(sumL[i],channelL[i])||!add(sumR[i],channelR[i])
                     ||(local.cue[d]&&(!add(cueL[i],preL[i])||!add(cueR[i],preR[i])))){quiet();return false;}
+                if(effects){
+                    const auto gain=delay->channelSend(d);
+                    sendL[i]+=static_cast<float>(channelL[i]*gain);
+                    sendR[i]+=static_cast<float>(channelR[i]*gain);
+                }
             }
         }
         const double cueBlend=std::cos(local.mix*1.5707963267948966),masterBlend=std::sin(local.mix*1.5707963267948966);
         for(std::size_t i=0;i<count;++i){
+            if(effects)delay->addReturn(sumL[i],sumR[i],sendL[i],sendR[i]);
             // Graph order matters: phones master is BEFORE the programme
             // limiter/local speaker gain. Both limiters have separate state.
             const float cL=static_cast<float>(cueL[i]*cueBlend),cR=static_cast<float>(cueR[i]*cueBlend);

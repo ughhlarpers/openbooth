@@ -228,6 +228,49 @@ void liveJogControl() {
     sink.expect(0,128,{});
 }
 
+void beatEffects() {
+    using Mode=BeatDelay::Mode;
+    constexpr std::size_t distance=1024, observed=2304;
+    for(auto mode:{Mode::delay,Mode::echo})for(unsigned assignment:{1u,16u,2u}){
+        SourcePlayback engine(sampleRate,trackFrames*6*sizeof(float));
+        auto first=track(1,0,0),second=track(2,0,0);
+        first->left[0]=.25f;first->right[0]=-.125f;
+        second->left[0]=.125f;second->right[0]=.0625f;
+        const auto a=engine.load(0,std::move(first)),b=engine.load(1,std::move(second));
+        SourcePlayback::Strip open;
+        open.fader=1;
+        SourcePlayback::Monitor local;
+        local.master=0;local.cue[0]=true;
+        SourcePlayback::Fx fx;
+        fx.mode=mode;fx.on=true;fx.assignments=assignment;fx.beats=.0625;
+        require(a&&b&&engine.channel(0,open)&&engine.channel(1,open)&&engine.monitor(local)&&engine.effect(fx),"FX fixture");
+        Sink sink(engine);
+        for(int i=0;i<128;++i)sink.request(128); // Settle wet gate and route weights.
+        SourcePlayback::Transport play;
+        play.playing=true;
+        require(engine.transport(0,a,play)&&engine.transport(1,b,play),"start two stereo impulses");
+        std::array<float,observed> left{},right{};
+        for(std::size_t start=0;start<observed;start+=128){
+            sink.request(128);
+            require(sink.result==ProgrammeCallbackAdapter::Result::ok,"effect render");
+            std::copy_n(sink.lanes[0].begin(),128,left.begin()+start);
+            std::copy_n(sink.lanes[1].begin(),128,right.begin()+start);
+            for(std::size_t i=0;i<128;++i){
+                require(sink.lanes[2][i]==0&&sink.lanes[3][i]==0,"local master mute remains private");
+                require(sink.lanes[4][i]==(start+i==0?.25f:0.f)&&sink.lanes[5][i]==(start+i==0?-.125f:0.f),"private cue stays dry");
+            }
+        }
+        const auto close=[](float a,float b){return std::abs(a-b)<1e-6f;};
+        const auto sentL=assignment==1?.25f:assignment==2?.125f:.375f;
+        const auto sentR=assignment==1?-.125f:assignment==2?.0625f:-.0625f;
+        require(left[0]==.375f&&right[0]==-.0625f,"dry programme unchanged");
+        require(left[distance-1]==0&&right[distance-1]==0,"no early wet sample");
+        require(close(left[distance],sentL*.5f)&&close(right[distance],sentR*.5f),"wet sample at beat offset");
+        const auto feedback=mode==Mode::echo?.35f*.6f:0.f;
+        require(close(left[distance*2],sentL*.5f*feedback)&&close(right[distance*2],sentR*.5f*feedback),"Echo feedback only");
+    }
+}
+
 void exercise() {
     constexpr std::size_t trackBytes = trackFrames * 2 * sizeof(float);
     SourcePlayback engine(sampleRate, trackBytes * 6);
@@ -319,7 +362,8 @@ int main() {
         liveLoopControl();
         liveMasterTempo();
         liveJogControl();
-        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue");
+        beatEffects();
+        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay/Echo sends and dry cue");
         return 0;
     } catch(const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

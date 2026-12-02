@@ -170,6 +170,7 @@ private:
         sourceTracks = {};
         sourceStrips = {};
         sourceMonitor = {};
+        sourceFx = {};
         intentionalStop = false;
         active = true;
         try {
@@ -275,6 +276,7 @@ private:
     std::array<std::uint64_t,4> sourceTracks;
     std::array<experimental::SourcePlayback::Strip,4> sourceStrips;
     experimental::SourcePlayback::Monitor sourceMonitor;
+    experimental::SourcePlayback::Fx sourceFx;
     double phonesPeak = 0; // stateMutex
     std::array<bool,4> sourceClassic{},sourceJog{}; // stateMutex
 
@@ -309,6 +311,14 @@ private:
 
     void sourceCommand(const juce::var& m) {
         const auto kind = m["t"].toString();
+        if(kind=="grid"){
+            const double bps=m["bps"];
+            if(std::isfinite(bps)&&bps>0){
+                sourceFx.beatSeconds=std::clamp(1/bps,.15,3.);
+                submitSourceFx();
+            }
+            return;
+        }
         const int deck = m.hasProperty("deck") ? static_cast<int>(m["deck"]) : -1;
         if(deck>=0 && deck<4){
             const auto i = static_cast<std::size_t>(deck);
@@ -341,7 +351,22 @@ private:
         if(kind!="param")return;
         const auto node = m["node"].toString(), name = m["name"].toString();
         const double value = m["value"];
-        if(node.length()==6 && node.startsWith("strip") && node[5]>='0' && node[5]<='3'){
+        if(node=="fx"){
+            using Mode=experimental::BeatDelay::Mode;
+            if(name=="fx")sourceFx.mode=value==0?Mode::delay:value==1?Mode::echo:Mode::bypass;
+            else if(name=="on")sourceFx.on=value>=.5;
+            else if(name=="beats")sourceFx.beats=value;
+            else if(name=="depth")sourceFx.depth=value;
+            else if(name=="timeMul")sourceFx.time=value;
+            else if(name=="fLow"||name=="fMid"||name=="fHi")
+                setSourceFxBit(sourceFx.bands,name=="fLow"?0:name=="fMid"?1:2,value>=.5);
+            else return;
+            submitSourceFx();
+        }else if(name=="gain"&&(node=="masterFxSend"||
+                    (node.length()==7&&node.startsWith("fxSend")&&node[6]>='0'&&node[6]<='3'))){
+            setSourceFxBit(sourceFx.assignments,node=="masterFxSend"?4:node[6]-'0',value>=.5);
+            submitSourceFx();
+        }else if(node.length()==6 && node.startsWith("strip") && node[5]>='0' && node[5]<='3'){
             const auto i = static_cast<std::size_t>(node[5]-'0');
             auto& strip = sourceStrips[i];
             if(name=="trim")strip.trim=value;
@@ -360,6 +385,14 @@ private:
             else return;
             if(!source->monitor(sourceMonitor))throw std::runtime_error("Source monitoring queue rejected a control");
         }
+    }
+
+    static void setSourceFxBit(unsigned& bits,int bit,bool enabled) noexcept {
+        const auto mask=1u<<bit;
+        if(enabled)bits|=mask;else bits&=~mask;
+    }
+    void submitSourceFx(){
+        if(!source->effect(sourceFx))throw std::runtime_error("Source FX queue rejected a control");
     }
 
     void sourceLoop(bool software) {

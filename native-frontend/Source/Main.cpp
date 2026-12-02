@@ -1420,7 +1420,7 @@ public:
             booth->decks[0].play.onClick();
             struct Checks {
                 int step=0;
-                bool recorded=false,privateCue=false,seek=false,loop=false,tempo=false,nudge=false,scratch=false;
+                bool recorded=false,privateCue=false,seek=false,loop=false,tempo=false,nudge=false,scratch=false,echo=false;
                 int64 frames=0;
                 double pausedPosition=0;
             };
@@ -1434,7 +1434,7 @@ public:
                     {"step",checks->step},{"audioDeviceOpened",false},{"legacyEngineLaunched",false},
                     {"privateCueSeparated",checks->privateCue},{"seekApplied",checks->seek},
                     {"recordedProgrammeOnly",checks->recorded},{"liveLoopEdit",checks->loop},{"liveMasterTempo",checks->tempo},{"liveNudge",checks->nudge},
-                    {"pausedReverseScratch",checks->scratch},{"wavFrames",checks->frames},{"recording",recording}}));
+                    {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"wavFrames",checks->frames},{"recording",recording}}));
                 if(!ok)setApplicationReturnValue(1);quit();
             };
             testTimer=std::make_unique<CallbackTimer>();
@@ -1514,7 +1514,17 @@ public:
                     booth->decks[1].unload.onClick();
                     checks->step=13;
                 }else if(checks->step==13&&!booth->decks[1].track&&phones==0){
-                    finish(true,"Desktop source playback and stereo WAV verified");
+                    auto& fx=booth->fx;
+                    fx.effect.setSelectedId(2,dontSendNotification);
+                    fx.beats.setSelectedId(1,dontSendNotification);
+                    fx.depth.setValue(.8,dontSendNotification);
+                    fx.on.setToggleState(true,dontSendNotification);
+                    fx.on.onClick();
+                    booth->decks[0].play.onClick();
+                    checks->step=14;
+                }else if(checks->step==14&&state.decks[0].playing&&state.programmePeak>.19&&state.mainsPeak==0&&phones==0){
+                    checks->echo=true;
+                    finish(true,"Desktop source playback, stereo WAV and Echo verified");
                 }
             };
             testTimer->startTimer(10);return;

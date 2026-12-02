@@ -11,13 +11,14 @@ public:
     using Strip = ThreeBandChannelStrip::Parameters;
     using Monitor = ProgrammeRenderStage::PrivateMonitor;
     using Buses = ProgrammeRenderStage::Buses;
+    using Fx = BeatDelay::Settings;
     struct Transport {
         double position = 0, rate = 1;
         bool playing = false;
     };
 
     SourcePlayback(double rate, std::size_t pcmBudget)
-        : host(pcmBudget, rate), stage(host), outputRate(rate) {}
+        : host(pcmBudget, rate), stage(host,true), outputRate(rate) {}
 
     std::uint64_t load(std::size_t deck, std::unique_ptr<const PreparedDeckPcm> pcm) {
         if(deck >= DeckRenderHost::deckCount || !pcm || stopping.load()) return 0;
@@ -106,6 +107,15 @@ public:
         command.strip = value;
         return submit(command);
     }
+    bool effect(Fx value) noexcept {
+        if(!normalized(value.depth)||!normalized(value.time)||value.assignments>31||value.bands>7||
+           !std::isfinite(value.beatSeconds)||value.beatSeconds<.15||value.beatSeconds>3||
+           !std::isfinite(value.beats)||value.beats<.0625||value.beats>16)return false;
+        Control command;
+        command.kind=Kind::effect;
+        command.fx=value;
+        return submit(command);
+    }
     bool monitor(Monitor value) noexcept {
         if(!normalized(value.master) || !normalized(value.phones) || !normalized(value.mix)) return false;
         Control command;
@@ -142,7 +152,7 @@ public:
     }
 
 private:
-    enum class Kind { transport, loop, masterTempo, jog, jogMode, channel, monitor };
+    enum class Kind { transport, loop, masterTempo, jog, jogMode, channel, monitor, effect };
     struct Control {
         Kind kind{};
         std::size_t deck = 0;
@@ -153,6 +163,7 @@ private:
         bool masterTempo = false, active = false, scratch = false, deadStop = false, cdj = false;
         Strip strip;
         Monitor local;
+        Fx fx;
     };
     struct Motion {
         Transport transport;
@@ -194,6 +205,7 @@ private:
                     break;
                 case Kind::channel: mix.channels[command.deck] = command.strip; break;
                 case Kind::monitor: local = command.local; break;
+                case Kind::effect: mix.fx = command.fx; break;
             }
         }
     }
