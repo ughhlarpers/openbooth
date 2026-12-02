@@ -54,7 +54,26 @@ public:
         trackIndexById.reserve(static_cast<size_t>(tracks->size()));
         for(int i=0;i<tracks->size();++i)trackIndexById[static_cast<int>((*tracks)[i]["id"])]=i;
         trackIndexValid=true;}
-    void setCatalog(juce::var data,bool preserve=false){juce::String selectedPlaylist,selectedTrack;const int oldList=playlists.getSelectedId()-2;const int oldRow=table.getSelectedRow();if(preserve){if(auto* lists=catalog["playlists"].getArray())if(oldList>=0&&oldList<lists->size())selectedPlaylist=(*lists)[oldList]["contentId"].toString();if(auto* tracks=catalog["tracks"].getArray())if(oldRow>=0&&oldRow<getNumRows())selectedTrack=(*tracks)[visible[static_cast<size_t>(oldRow)]]["contentId"].toString();}catalog=std::move(data);searchIndexValid=false;trackIndexValid=false;playlists.clear(juce::dontSendNotification);playlists.addItem("ALL TRACKS",1);
+    size_t indexBytes()const{
+        size_t bytes=searchIndex.capacity()*sizeof(juce::String);
+        for(const auto& value:searchIndex)bytes+=value.getNumBytesAsUTF8();
+        bytes+=trackIndexById.bucket_count()*sizeof(void*);
+        bytes+=trackIndexById.size()*(sizeof(std::pair<const int,int>)+sizeof(void*));
+        return bytes;
+    }
+    size_t searchIndexEntries()const{return searchIndex.size();}
+    size_t trackIndexEntries()const{return trackIndexById.size();}
+    void setCatalog(juce::var data,bool preserve=false){juce::String selectedPlaylist,selectedTrack;const int oldList=playlists.getSelectedId()-2;const int oldRow=table.getSelectedRow();if(preserve){if(auto* lists=catalog["playlists"].getArray())if(oldList>=0&&oldList<lists->size())selectedPlaylist=(*lists)[oldList]["contentId"].toString();if(auto* tracks=catalog["tracks"].getArray())if(oldRow>=0&&oldRow<getNumRows())selectedTrack=(*tracks)[visible[static_cast<size_t>(oldRow)]]["contentId"].toString();}
+        const bool sameCatalog=data.isObject()&&data.getDynamicObject()==catalog.getDynamicObject();
+        catalog=std::move(data);
+        if(!sameCatalog){
+            // A different catalogue must not keep the previous search strings
+            // or id map alive, even when no filter is active to rebuild them.
+            std::vector<juce::String>().swap(searchIndex);
+            std::unordered_map<int,int>().swap(trackIndexById);
+            searchIndexValid=false;trackIndexValid=false;
+        }
+        playlists.clear(juce::dontSendNotification);playlists.addItem("ALL TRACKS",1);
         if(auto* rows=catalog["playlists"].getArray())for(int i=0;i<rows->size();++i)if(!static_cast<bool>((*rows)[i]["isFolder"])){
             auto name=(*rows)[i]["name"].toString();int parent=(*rows)[i]["parentId"];
             for(int depth=0;parent&&depth<32;++depth){bool found=false;for(const auto& folder:*rows)if(static_cast<int>(folder["id"])==parent){name=folder["name"].toString()+" / "+name;parent=folder["parentId"];found=true;break;}if(!found)break;}
