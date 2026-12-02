@@ -808,7 +808,13 @@ public:
         refreshAudioSummary();applyMonitoring();render.setTooltip("Eight-second deck-only file test; excludes live mixer EQ and headphone routing");
         addAndMakeVisible(programmeButton);programmeButton.onClick=[this]{showProgrammeOutput();};
         addAndMakeVisible(recordButton);recordButton.setEnabled(false);recordButton.setTooltip("Record the programme to stereo Float32 WAV; excludes local master and private CUE");recordButton.onClick=[this]{if(recording)finishRecording();else startRecording();};
-        addChildComponent(render);render.onClick=[this]{renderProgramme();};addAndMakeVisible(performanceButton);performanceButton.onClick=[this]{showPerformance();};addAndMakeVisible(roomButton);addAndMakeVisible(roomState);roomButton.onClick=[this]{showRoom();};roomState.setText("Offline Solo",dontSendNotification);setSize(1440,900);beginMidiPick(false);refreshSyncControls();
+        addChildComponent(render);
+        if constexpr(syzygy::EngineFileHost::sourceOnly){
+            render.setButtonText("RENDER 8s");
+            render.setTooltip("Render the loaded decks to a file using Classic Master Tempo. Live audio is unavailable in this build.");
+            render.setVisible(true);
+        }
+        render.onClick=[this]{renderProgramme();};addAndMakeVisible(performanceButton);performanceButton.onClick=[this]{showPerformance();};addAndMakeVisible(roomButton);addAndMakeVisible(roomState);roomButton.onClick=[this]{showRoom();};roomState.setText("Offline Solo",dontSendNotification);setSize(1440,900);beginMidiPick(false);refreshSyncControls();
     }
     ~Booth() override {
         libraryWatch.stopTimer();
@@ -1198,7 +1204,7 @@ public:
             const auto add=[&](var command){events.add(syzygy::object({{"frame",0},{"cmd",command}}));};
             add(syzygy::object({{"t","alloc"},{"deck",deck},{"id",id},{"frames",t->frames},{"rate",t->sampleRate}}));
             add(syzygy::object({{"t","gain"},{"deck",deck},{"value",channels[i].fader.getValue()}}));
-            add(syzygy::object({{"t","mt"},{"deck",deck},{"on",mt[i].getToggleState()},{"studio",true}}));
+            add(syzygy::object({{"t","mt"},{"deck",deck},{"on",mt[i].getToggleState()},{"studio",!syzygy::EngineFileHost::sourceOnly}}));
             add(syzygy::object({{"t","transport"},{"deck",deck},{"pos",decks[i].cue.getValue()},
                 {"rate",rate[i].getValue()},{"playing",true},{"at_ns",0}}));
         }
@@ -1208,7 +1214,8 @@ public:
         const auto destination=File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("Syzygy Native Renders");
         if(requestedOutput==File{})destination.createDirectory();
         const auto output=requestedOutput==File{}?destination.getNonexistentChildFile("programme", ".f32"):requestedOutput;
-        render.setEnabled(false);status.setText("Rendering through preserved Rust engine...",dontSendNotification);
+        render.setEnabled(false);status.setText(syzygy::EngineFileHost::sourceOnly
+            ?"Rendering with the source-built deck engine...":"Rendering through native engine...",dontSendNotification);
         preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),input,output,retained=std::move(retained)] {
             String message;bool success=false;
             try {syzygy::EngineFileHost host(engineFile());host.render("offline",input,output);success=true;message="Rendered stereo Float32 48 kHz: "+output.getFullPathName();}
@@ -1224,7 +1231,10 @@ public:
         audioSummary.setBounds(top.reduced(16,2));
         auto monitor=area.removeFromTop(42);performanceButton.setBounds(monitor.removeFromRight(66).reduced(2,7));roomButton.setBounds(monitor.removeFromRight(75).reduced(2,7));roomState.setBounds(monitor.removeFromRight(190).reduced(3,8));masterLabel.setBounds(monitor.removeFromLeft(60));master.setBounds(monitor.removeFromLeft(42));phonesLabel.setBounds(monitor.removeFromLeft(78));phonesLevel.setBounds(monitor.removeFromLeft(42));mixLabel.setBounds(monitor.removeFromLeft(78));phonesMix.setBounds(monitor.removeFromLeft(42));masterMeter.setBounds(monitor.reduced(10,13));
         if(fxOpen){fx.setBounds(area.removeFromTop(72));area.removeFromTop(4);}
-        status.setBounds(area.removeFromBottom(26));const bool gridEditing=std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});const bool collapseLibrary=fxOpen&&gridEditing&&!singleDeck&&getHeight()<850;library.setVisible(libraryOpen&&!collapseLibrary);updateLibraryWatch();if(libraryOpen&&!collapseLibrary){const int libraryHeight=(gridEditing||fxOpen)&&!singleDeck&&getHeight()<850?120:210;library.setBounds(area.removeFromBottom(jmin(libraryHeight,area.getHeight()/3)));}
+        auto footer=area.removeFromBottom(26);
+        if constexpr(syzygy::EngineFileHost::sourceOnly)
+            render.setBounds(footer.removeFromRight(100).reduced(2));
+        status.setBounds(footer);const bool gridEditing=std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});const bool collapseLibrary=fxOpen&&gridEditing&&!singleDeck&&getHeight()<850;library.setVisible(libraryOpen&&!collapseLibrary);updateLibraryWatch();if(libraryOpen&&!collapseLibrary){const int libraryHeight=(gridEditing||fxOpen)&&!singleDeck&&getHeight()<850?120:210;library.setBounds(area.removeFromBottom(jmin(libraryHeight,area.getHeight()/3)));}
         const auto place=[this](size_t i,juce::Rectangle<int> bounds){auto footer=bounds.removeFromBottom(27);mt[i].setBounds(footer.removeFromLeft(juce::jmin(135,bounds.getWidth()/4)).reduced(2));
             tempoRange[i].setBounds(footer.removeFromRight(54).reduced(2));
             tempoReset[i].setBounds(footer.removeFromRight(59).reduced(2));

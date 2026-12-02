@@ -1,3 +1,4 @@
+#include "FiniteRenderer.h"
 #include "DeckRenderHost.h"
 #include "../Source/EngineFileHost.h"
 #include <filesystem>
@@ -261,26 +262,10 @@ void render(const RenderJob& job,const File& destination) {
 }
 }
 
-#if JUCE_WINDOWS
-int wmain(int argc,wchar_t** argv) {
-    juce::StringArray args;
-    for(int i=1;i<argc;++i)args.add(juce::String(argv[i]));
-#else
-int main(int argc,char** argv) {
-    juce::StringArray args;
-    for(int i=1;i<argc;++i)args.add(juce::String::fromUTF8(argv[i]));
-#endif
-    if(args.size()!=3||args[0]!="--offline"){
-        std::fputs("Usage: SyzygySourceRenderer --offline input.json output.f32\n",stderr);
-        return 2;
-    }
-    try{
-        const juce::File config(args[1]),output(args[2]);
-        if(config.getSize()<=0||config.getSize()>4*1024*1024)throw std::runtime_error("Invalid finite config file size");
-        render(RenderJob(syzygy::readJson(config)),output);
-        return 0;
-    }catch(const std::exception& e){
-        std::fprintf(stderr,"%s\n",e.what());
-        return 1;
-    }
+namespace syzygy {
+void renderFiniteFile(const juce::File& config,const juce::File& output) {
+    if(config.getSize()<=0||config.getSize()>4*1024*1024)
+        throw std::runtime_error("Invalid finite config file size");
+    render(RenderJob(readJson(config)),output);
+}
 }

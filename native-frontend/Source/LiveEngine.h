@@ -48,7 +48,12 @@ public:
         stop();state={};servoQueue.clear();anchorQueue.clear();frameAnchor={};for(auto& id:expectedTracks)id=0;offsetNs=0;offsets.clear();for(auto& p:probeSent)p=0;
         ++protocolEpoch;
         // A test stub can only be selected explicitly by the bounded CLI tests.
-        if(!simulation){EngineFileHost verified(engine);}
+        if(!simulation){
+            if constexpr(EngineFileHost::sourceOnly)
+                throw std::runtime_error("This source-only build supports file rendering. Live audio is unavailable.");
+            else
+                EngineFileHost verified(engine);
+        }
        #if JUCE_WINDOWS
         SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES),nullptr,TRUE};HANDLE inputRead=nullptr,outputWrite=nullptr;
         if(!CreatePipe(&inputRead,&inputWrite,&security,0)||!CreatePipe(&outputRead,&outputWrite,&security,0)){
