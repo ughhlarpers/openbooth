@@ -44,6 +44,33 @@ def launch(name,mode,code=None):
  config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':name*4,'name':name,'durationMs':40000,'sharedTracks':True,**({'sourceSoftware':True} if source_software else {})}));commands[name]=[]
  clients[name]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(name+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))},creationflags=subprocess.CREATE_NO_WINDOW)
  wait(lambda:report(name).get('audioReady') and report(name).get('recording') and state(name)['phase']=='joined')
+def brake_capture_marks():
+ marks={}
+ for name in clients:
+  info=report(name)
+  assert info['recording'] and info['decks'][0]['nativePlaying']
+  marks[name]={'frame':info['recordingReport']['acceptedFrames'],'position':info['decks'][0]['position']}
+ return marks
+def verify_shared_brake():
+ def set_fx(author,path,value):
+  command(author,{'t':'fx-control','path':path,'value':value})
+  wait(lambda:all(report(n)['fxControls'][path]==value for n in clients))
+ set_fx('a','fx.select',13)
+ set_fx('a','fx.beats',.25)
+ set_fx('a','fx.time',.5)
+ set_fx('a','fx.on',1)
+ time.sleep(.4)
+ braked_begin=brake_capture_marks()
+ time.sleep(.55)
+ braked_end=brake_capture_marks()
+ set_fx('b','fx.on',0)
+ time.sleep(.25)
+ released_begin=brake_capture_marks()
+ time.sleep(.55)
+ released_end=brake_capture_marks()
+ for name in clients:
+  assert braked_end[name]['position']-braked_begin[name]['position']>.2, 'Vinyl Brake paused a shared deck'
+ return {'braked':(braked_begin,braked_end),'released':(released_begin,released_end)}
 def sample_alignment(label,seconds=1):
  rows=[];until=time.monotonic()+seconds
  while time.monotonic()<until:
@@ -60,6 +87,7 @@ try:
  assert a['analysisHash']==b['analysisHash'] and a['waveBytes']==b['waveBytes']>0 and a['gridBpm']==b['gridBpm']>0 and a['gridOrigin']==b['gridOrigin'] and b['gridBpm']!=90,(a,b)
  evidence['prepared']={n:deck(n) for n in clients}
  command('a',{'t':'play','deck':0});wait(lambda:all(deck(n)['nativePlaying'] for n in clients));time.sleep(.5);difference=sample_alignment('steady',1.2)
+ if source_software:evidence['vinylBrakeWindows']=verify_shared_brake()
  command('b',{'t':'play','deck':0});wait(lambda:all(not deck(n)['nativePlaying'] for n in clients));time.sleep(.2);assert abs(deck('a')['position']-deck('b')['position'])<.01
  command('a',{'t':'seek','deck':0,'position':5.5});wait(lambda:all(abs(deck(n)['position']-5.5)<.005 for n in clients))
  command('b',{'t':'play','deck':0});wait(lambda:all(deck(n)['nativePlaying'] for n in clients));command('a',{'t':'rate','deck':0,'value':1.05});wait(lambda:all(abs(deck(n)['rate']-1.05)<1e-8 for n in clients));time.sleep(.5);difference=max(difference,sample_alignment('pitch',1))
@@ -102,9 +130,19 @@ try:
   samples=array.array('f');samples.frombytes(chunks[b'data']);assert all(math.isfinite(v) for v in samples);rms=math.sqrt(sum(v*v for v in samples)/len(samples));assert rms>1e-4
   assert r['recordingReport']['droppedFrames']==0 and r['recordingReport']['acceptedFrames']==r['recordingReport']['writtenFrames']==len(samples)//2
   audio[name]={'rms':rms,'frames':len(samples)//2,'messageLoop':r['messageLoop']}
+  if source_software:
+   brake={}
+   for mode,(starts,ends) in evidence['vinylBrakeWindows'].items():
+    start,end=starts[name]['frame'],ends[name]['frame']
+    segment=samples[2*start:2*end]
+    assert end-start>=9600 and len(segment)==2*(end-start),(mode,name,start,end)
+    brake[mode]={'frames':len(segment)//2,'peak':max(abs(v) for v in segment)}
+   assert brake['braked']['peak']<1e-5 and brake['released']['peak']>.01,brake
+   audio[name]['vinylBrake']=brake
  raw_difference=max(abs(row['rawDifferenceMs']) for rows in evidence.values() if isinstance(rows,list) for row in rows if isinstance(row,dict) and 'rawDifferenceMs' in row)
  assert raw_difference<25,('Raw native alignment difference',raw_difference)
  result={'maximumRawNativeDifferenceMs':raw_difference,'status':'PASS','maximumNativeDifferenceMs':difference,'audio':audio,'checks':['actual local fallback analysis','automatic encoded audio + analysis transfer','receiver bypasses analysis worker and local grid override','decoded native upload readiness','both DJs transport and paused seek','shared pitch state and native motion','shared placement waits for actual native render frames','reconnect during playback','local audio restart rejoins unchanged shared timeline','shared unload','prepared cue labels/colors and resolved trigger','same-file personal analysis cannot overwrite shared bank','rapid replacement ignores obsolete load','four shared prepared decks','same-bundle cache reuse preserves another playing deck','independent actual programme recordings'],'scope':('Two source-only desktops / isolated loopback relay / real DSP with software output; local render telemetry mapped to session time' if source_software else 'Two actual native clients on one Windows PC / isolated relay, hold=0/mainOut=0; native telemetry mapped to session time, no recording-start alignment correction'),'servoAttached':all(sum(s['samples'] for s in report(n)['servo'])>0 for n in clients),'WANTested':False,'physicalListeningTested':False}
+ if source_software:result['checks'].append('both authors control Vinyl Brake, stereo programme stops and resumes while transport advances')
  (out/'events.json').write_text(json.dumps(evidence,indent=2))
  (out/'result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
 except Exception as e:

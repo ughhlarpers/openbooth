@@ -1433,6 +1433,7 @@ public:
                 var interruptedRecording;
                 bool recoveredRecording=false,colorFilter=false,colorSweep=false,colorNeutral=false,colorCrush=false,colorNoise=false,colorSpace=false,colorDub=false,beatTrans=false;
                 unsigned beatRepeats=0,beatModulations=0;
+                bool beatBrake=false;
                 int64 repeatStart=0;
                 var recoveredReport;
             };
@@ -1447,7 +1448,7 @@ public:
                     {"recordedProgrammeOnly",checks->recorded},{"liveLoopEdit",checks->loop},{"liveMasterTempo",checks->tempo},{"liveNudge",checks->nudge},
                     {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"sourcePingPong",checks->pingPong},{"sourceSpiral",checks->spiral},{"timedWait",checks->waited},{"timedPause",checks->timed},{"wavFrames",checks->frames},{"recording",checks->recoveredReport},
                     {"interruptedRecording",checks->interruptedRecording},{"recoveredRecording",checks->recoveredRecording},
-                    {"sourceColorFilter",checks->colorFilter},{"sourceColorSweep",checks->colorSweep},{"sourceColorNeutral",checks->colorNeutral},{"sourceColorCrush",checks->colorCrush},{"sourceColorNoise",checks->colorNoise},{"sourceColorSpace",checks->colorSpace},{"sourceColorDubEcho",checks->colorDub},{"sourceBeatTrans",checks->beatTrans},{"sourceBeatRepeats",static_cast<int>(checks->beatRepeats)},{"sourceBeatModulations",static_cast<int>(checks->beatModulations)}}));
+                    {"sourceColorFilter",checks->colorFilter},{"sourceColorSweep",checks->colorSweep},{"sourceColorNeutral",checks->colorNeutral},{"sourceColorCrush",checks->colorCrush},{"sourceColorNoise",checks->colorNoise},{"sourceColorSpace",checks->colorSpace},{"sourceColorDubEcho",checks->colorDub},{"sourceBeatTrans",checks->beatTrans},{"sourceBeatRepeats",static_cast<int>(checks->beatRepeats)},{"sourceBeatModulations",static_cast<int>(checks->beatModulations)},{"sourceBeatBrake",checks->beatBrake}}));
                 if(!ok)setApplicationReturnValue(1);quit();
             };
             testTimer=std::make_unique<CallbackTimer>();
@@ -1723,6 +1724,22 @@ public:
                     checks->step=44;
                 }else if(checks->step==44&&std::abs(state.programmePeak-.125)<1e-6
                          &&std::abs(phones-.125)<1e-6&&state.mainsPeak==0){
+                    booth->fx.effect.setSelectedId(14,sendNotificationSync);
+                    booth->fx.beats.setSelectedId(3,sendNotificationSync);
+                    booth->fx.time.setValue(.5,sendNotificationSync);
+                    booth->fx.depth.setValue(.15,sendNotificationSync);
+                    booth->fx.on.setToggleState(true,dontSendNotification);
+                    booth->fx.on.onClick();
+                    checks->step=45;
+                }else if(checks->step==45&&state.decks[0].playing&&state.programmePeak<1e-5
+                         &&std::abs(phones-.125)<1e-6&&state.mainsPeak==0){
+                    checks->pausedPosition=state.decks[0].pos;
+                    booth->fx.on.setToggleState(false,dontSendNotification);
+                    booth->fx.on.onClick();
+                    checks->step=46;
+                }else if(checks->step==46&&state.decks[0].playing&&state.decks[0].pos>checks->pausedPosition
+                         &&std::abs(state.programmePeak-.125)<1e-6&&std::abs(phones-.125)<1e-6&&state.mainsPeak==0){
+                    checks->beatBrake=true;
                     finish(true,"Desktop source playback, recovery, Color FX and Beat effects verified");
                 }
             };

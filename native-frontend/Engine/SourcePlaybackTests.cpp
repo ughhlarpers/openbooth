@@ -336,6 +336,43 @@ void modulationBeatEffects() {
     }
 }
 
+void vinylBrake() {
+    using Mode=BeatDelay::Mode;
+    BeatDelay effect(48000);
+    BeatDelay::Settings settings;
+    settings.mode=Mode::vinylBrake;
+    settings.assignments=1;
+    settings.beats=.25;
+    settings.depth=.5;
+    settings.on=true;
+    constexpr std::array<unsigned,6> points{0,2400,4800,5998,6000,7000};
+    constexpr std::array<float,6> expected{.040959999f,.045758553f,.048156999f,.000323042f,0,0};
+    std::size_t point=0;
+    for(unsigned frame=0;frame<=points.back();++frame){
+        if(frame%128==0)require(effect.prepare(settings,frame),"Prepare Vinyl Brake");
+        const float dry=static_cast<float>((16384+frame)/400000.);
+        float left=dry,right=-.5f*dry;
+        effect.addReturn(left,right,left,right);
+        if(frame==points[point]){
+            require(std::abs(left-expected[point])<1e-7f&&std::abs(right+.5f*expected[point])<1e-7f,
+                    "Vinyl Brake follows the measured stereo slowdown and stop");
+            ++point;
+        }
+    }
+    settings.on=false;
+    require(!effect.prepare(settings),"Release Vinyl Brake to dry programme");
+    settings.on=true;
+    require(effect.prepare(settings),"Re-engage Vinyl Brake");
+    float left=-.25f,right=.125f;
+    effect.addReturn(left,right,left,right);
+    require(left==-.25f&&right==.125f,"Re-engagement captures the new signal");
+    settings.bands=0;
+    require(!effect.prepare(settings),"No selected bands bypass Vinyl Brake");
+    settings.bands=7;
+    settings.assignments=0;
+    require(!effect.prepare(settings),"An unassigned Vinyl Brake bypasses programme");
+}
+
 void outputRouting() {
     for(double rate : {44100.,48000.,96000.}) for(int channels : {2,4}) {
         SourcePlayback engine(rate, trackFrames * 4 * sizeof(float));
@@ -705,8 +742,9 @@ int main() {
         phaseBeatEffects();
         repeatBeatEffects();
         modulationBeatEffects();
+        vinylBrake();
         sourceDeadlines();
-        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; all six Sound Color modes and their programme/CUE routing; grid-locked Trans and Filters; Roll, Triplet Roll and Helix capture/release; Flanger and Phaser impulse responses; timed transport, loop, cancellation and replacement");
+        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; all six Sound Color modes and their programme/CUE routing; grid-locked Trans and Filters; Roll, Triplet Roll and Helix capture/release; Flanger and Phaser impulse responses; Vinyl Brake slowdown and routing; timed transport, loop, cancellation and replacement");
         return 0;
     } catch(const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

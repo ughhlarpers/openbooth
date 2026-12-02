@@ -11,7 +11,7 @@ namespace syzygy::experimental {
 // smoothing and feedback follow the retained beat effect reference.
 class BeatDelay {
 public:
-    enum class Mode { bypass, delay, echo, pingPong, spiral, helix, flanger, phaser, filter, trans, roll, tripletFilter, tripletRoll };
+    enum class Mode { bypass, delay, echo, pingPong, spiral, helix, flanger, phaser, filter, trans, roll, vinylBrake, tripletFilter, tripletRoll };
     struct Settings {
         Mode mode = Mode::bypass;
         bool on = false;
@@ -36,6 +36,7 @@ public:
     bool prepare(Settings next,std::uint64_t firstFrame=0) noexcept {
         const bool modeChanged=next.mode!=settings.mode;
         const bool engaged=next.on&&!settings.on;
+        const bool routeChanged=next.assignments!=settings.assignments||next.bands!=settings.bands;
         if(modeChanged){
             history=0;
             lowFeedback={};
@@ -47,7 +48,12 @@ public:
             for(auto& filter:modulationFilter)filter.reset();
             for(auto& channel:split)for(auto& filter:channel)filter.reset();
         }
+        if(!modeChanged&&next.mode==Mode::vinylBrake&&settings.on&&!next.on)
+            brakeOffFrame=firstFrame;
         settings=next;
+        const bool braking=settings.mode==Mode::vinylBrake;
+        if(braking&&(modeChanged||routeChanged))brakeGate=0;
+        if(braking&&(!settings.on||settings.assignments==0||settings.bands==0))return false;
         const bool repeating=repeatEffect();
         if(repeating&&(engaged||modeChanged)){
             cursor=history=repeatCaptured=0;
@@ -56,11 +62,23 @@ public:
             heldPosition=0;
             // At capture start the programme is still dry. Seed the current
             // route so capture does not fade in from an uninitialized send.
-            for(std::size_t bus=0;bus<sends.size();++bus)
-                sends[bus]=(settings.assignments&(1u<<bus))?1.:0.;
+            seedSends();
         }
         if(settings.mode==Mode::bypass||(!settings.on&&((phaseEffect()||repeating)?gate<1e-6:history==0)))return false;
         const double seconds=settings.beatSeconds*settings.beats*std::exp2((settings.time-.5)*2);
+        if(braking){
+            if(engaged||modeChanged||routeChanged){
+                brakeCaptured=0;
+                brakeSpeed=1;
+                brakePosition=0;
+                // The bypass is dry, but the attack state decays while off.
+                if(engaged&&!modeChanged&&!routeChanged&&firstFrame>=brakeOffFrame)
+                    brakeGate*=std::exp(-static_cast<double>(firstFrame-brakeOffFrame)/(.005*rate));
+                seedSends();
+            }
+            brakeStep=1/(std::clamp(seconds,.001,4.)*rate);
+            return true;
+        }
         if(repeating){
             const auto triplets=settings.mode==Mode::tripletRoll?2./3:1.;
             repeatLength=static_cast<std::size_t>(std::clamp(seconds*triplets,.001,4.)*rate);
@@ -86,8 +104,14 @@ public:
     void addReturn(float& left,float& right,float sentLeft,float sentRight) noexcept {
         const double master=route(4);
         const std::array<double,2> sent{sentLeft+master*left,sentRight+master*right};
-        gate+=((settings.on?1.:0.)-gate)*onStep;
         const std::array<double,2> selected{bandInput(0,sent[0]),bandInput(1,sent[1])};
+        if(settings.mode==Mode::vinylBrake){
+            const auto correction=brake(selected);
+            left+=static_cast<float>(correction[0]);
+            right+=static_cast<float>(correction[1]);
+            return;
+        }
+        gate+=((settings.on?1.:0.)-gate)*onStep;
         if(phaseEffect()){
             const auto correction=modulate(selected);
             left+=static_cast<float>(correction[0]);
@@ -180,6 +204,35 @@ private:
     std::uint64_t repeatElapsed=0;
     std::size_t repeatCaptured=0,repeatLength=1,heldLength=0;
     double heldPosition=0;
+    std::size_t brakeCaptured=0;
+    std::uint64_t brakeOffFrame=0;
+    double brakeSpeed=0,brakePosition=0,brakeStep=0,brakeGate=0;
+
+    void seedSends() noexcept {
+        for(std::size_t bus=0;bus<sends.size();++bus)
+            sends[bus]=(settings.assignments&(1u<<bus))?1.:0.;
+    }
+
+    std::array<double,2> brake(const std::array<double,2>& input) noexcept {
+        std::array<double,2> wet{};
+        if(brakeSpeed>0&&brakeCaptured<ringSize){
+            for(std::size_t side=0;side<2;++side)
+                delayLines[side][brakeCaptured]=static_cast<float>(input[side]);
+            brakeSpeed=std::max(0.,brakeSpeed-brakeStep);
+            brakePosition+=brakeSpeed;
+            const auto position=std::max(0.,brakePosition-1);
+            const auto first=std::min(brakeCaptured,static_cast<std::size_t>(position));
+            const auto next=std::min(brakeCaptured,first+1);
+            // Fade the final 2.5% of speed to silence without freezing DC.
+            const auto level=std::min(1.,brakeSpeed/.025);
+            for(std::size_t side=0;side<2;++side)
+                wet[side]=level*std::lerp(static_cast<double>(delayLines[side][first]),
+                                         static_cast<double>(delayLines[side][next]),position-first);
+            ++brakeCaptured;
+        }
+        brakeGate+=(1-brakeGate)*onStep;
+        return {(wet[0]-input[0])*brakeGate,(wet[1]-input[1])*brakeGate};
+    }
 
     bool repeatEffect() const noexcept {
         return settings.mode==Mode::helix||settings.mode==Mode::roll||settings.mode==Mode::tripletRoll;

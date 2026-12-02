@@ -372,7 +372,7 @@ private:
             if(name=="fx"){
                 constexpr std::array available{Mode::delay,Mode::echo,Mode::pingPong,Mode::spiral,
                     Mode::helix,Mode::bypass,Mode::bypass,Mode::flanger,Mode::phaser,Mode::filter,
-                    Mode::trans,Mode::roll,Mode::bypass,Mode::bypass,Mode::tripletFilter,Mode::tripletRoll};
+                    Mode::trans,Mode::roll,Mode::bypass,Mode::vinylBrake,Mode::tripletFilter,Mode::tripletRoll};
                 sourceFx.mode=value>=0&&value<available.size()&&std::floor(value)==value
                     ?available[static_cast<std::size_t>(value)]:Mode::bypass;
             }
