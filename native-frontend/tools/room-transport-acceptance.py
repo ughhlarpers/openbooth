@@ -33,7 +33,7 @@ def command(name,message):
             if time.monotonic()>end:raise
             time.sleep(.025)
 def launch(name,mode,code=None):
-    config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'name':name,'peer':name*4,'durationMs':20000}),encoding='utf-8')
+    config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'name':name,'peer':name*4,'durationMs':20000,'direct':False,'iceServers':[]}),encoding='utf-8')
     commands[name]=[];env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))}
     proc=subprocess.Popen([str(exe),'--room-transport-probe',str(config),str(out/(name+'.json'))],env=env,creationflags=process_flags);clients[name]=proc
     wait(lambda:state(name,lambda s:s['phase']=='joined'));return proc
@@ -70,6 +70,7 @@ try:
     for name in ('a','b'):assert clients[name].wait(timeout=25)==0 and report(name)['status']=='CAPTURED'
     for name in clients:
         r=report(name);assert not r['audioDeviceOpened'] and not r['midiDeviceOpened'] and not r['chromium'] and not r['errorObserved'],(name,r)
+        assert all(e.get('path')=='relay' for e in r['events'] if e.get('phase')=='joined')
         assert all(not any(k in e for k in ('secret','creator','pkey')) for e in r['events'])
     result={'status':'PASS','protocol':21,'nativeProcesses':3,'transport':'Authenticated WebSocket application relay; not TURN or direct P2P',
             'checks':['host/join by code','membership and names','authenticated sender / forwarded-author payload preserved','200003 binary bytes exact','identity-preserving reconnect','explicit authority handoff','new join after handoff','authority succession after disconnect','helper exits on native parent crash','service survives DJ clients'],
