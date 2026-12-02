@@ -1435,7 +1435,7 @@ public:
             struct Checks {
                 int step=0;
                 bool recorded=false,privateCue=false,seek=false,loop=false,tempo=false,nudge=false,scratch=false,echo=false,pingPong=false,spiral=false,waited=false,timed=false;
-                int64 frames=0;
+                int64 frames=0,interruptedWavFrames=0,recoveredWavFrames=0;
                 double pausedPosition=0;
                 int64 pauseDeadline=0;
                 var interruptedRecording;
@@ -1454,7 +1454,7 @@ public:
                     {"step",checks->step},{"audioDeviceOpened",false},{"legacyEngineLaunched",false},
                     {"privateCueSeparated",checks->privateCue},{"seekApplied",checks->seek},
                     {"recordedProgrammeOnly",checks->recorded},{"liveLoopEdit",checks->loop},{"liveMasterTempo",checks->tempo},{"liveNudge",checks->nudge},
-                    {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"sourcePingPong",checks->pingPong},{"sourceSpiral",checks->spiral},{"timedWait",checks->waited},{"timedPause",checks->timed},{"wavFrames",checks->frames},{"recording",checks->recoveredReport},
+                    {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"sourcePingPong",checks->pingPong},{"sourceSpiral",checks->spiral},{"timedWait",checks->waited},{"timedPause",checks->timed},{"wavFrames",checks->frames},{"interruptedWavFrames",checks->interruptedWavFrames},{"recoveredWavFrames",checks->recoveredWavFrames},{"recording",checks->recoveredReport},
                     {"interruptedRecording",checks->interruptedRecording},{"recoveredRecording",checks->recoveredRecording},
                     {"sourceColorFilter",checks->colorFilter},{"sourceColorSweep",checks->colorSweep},{"sourceColorNeutral",checks->colorNeutral},{"sourceColorCrush",checks->colorCrush},{"sourceColorNoise",checks->colorNoise},{"sourceColorSpace",checks->colorSpace},{"sourceColorDubEcho",checks->colorDub},{"sourceBeatTrans",checks->beatTrans},{"sourceBeatRepeats",static_cast<int>(checks->beatRepeats)},{"sourceBeatModulations",static_cast<int>(checks->beatModulations)},{"sourceBeatBrake",checks->beatBrake},{"sourceBeatReverb",checks->beatReverb},{"sourceBeatShimmer",checks->beatShimmer},{"sourceBeatMobius",checks->beatMobius}}));
                 if(!ok)setApplicationReturnValue(1);quit();
@@ -1580,10 +1580,17 @@ public:
                 }else if(checks->step==20&&!booth->engine.running()&&!booth->recording&&!booth->recordFinalizing){
                     checks->interruptedRecording=booth->lastRecordingReport;
                     const auto& report=checks->interruptedRecording;
-                    if(report["status"].toString()!="FAIL"||!static_cast<bool>(report["sourceInterrupted"])
-                       ||static_cast<int64>(report["writtenFrames"])<4800||!booth->decks[0].track
-                       ||booth->decks[0].playing||!booth->routing.isEnabled()){
-                        finish(false,"Output interruption did not finalize an incomplete take and leave the deck ready to retry");return;
+                    const auto actualBool=[&](const char* key,bool expected){const auto value=report[key];return value.isBool()&&static_cast<bool>(value)==expected;};
+                    const auto writtenFrames=static_cast<int64>(report["writtenFrames"]);
+                    WavAudioFormat interruptedFormat;
+                    std::unique_ptr<AudioFormatReader> interruptedReader(interruptedFormat.createReaderFor(new FileInputStream(interrupted),true));
+                    checks->interruptedWavFrames=interruptedReader?interruptedReader->lengthInSamples:0;
+                    if(report["status"].toString()!="FAIL"||!actualBool("sourceInterrupted",true)
+                       ||!actualBool("takeIncomplete",true)||!actualBool("lossCountKnown",false)
+                       ||writtenFrames<4800||!interruptedReader||interruptedReader->numChannels!=2
+                       ||interruptedReader->sampleRate!=48000||interruptedReader->lengthInSamples!=writtenFrames
+                       ||!booth->decks[0].track||booth->decks[0].playing||!booth->routing.isEnabled()){
+                        finish(false,"Output interruption did not finalize an incomplete take with unknown loss, matching WAV frames, and a ready deck");return;
                     }
                     booth->decks[0].play.onClick();
                     checks->step=21;
@@ -1598,9 +1605,14 @@ public:
                     WavAudioFormat format;
                     std::unique_ptr<AudioFormatReader> reader(format.createReaderFor(new FileInputStream(recovered),true));
                     const auto report=booth->lastRecordingReport;
+                    const auto actualBool=[&](const char* key,bool expected){const auto value=report[key];return value.isBool()&&static_cast<bool>(value)==expected;};
+                    checks->recoveredWavFrames=reader?reader->lengthInSamples:0;
                     checks->recoveredRecording=reader&&reader->numChannels==2&&reader->sampleRate==48000
                         &&reader->lengthInSamples>=4800&&reader->lengthInSamples==static_cast<int64>(report["writtenFrames"])
-                        &&report["status"].toString()=="PASS"&&static_cast<int64>(report["droppedFrames"])==0;
+                        &&report["status"].toString()=="PASS"&&report["error"].toString().isEmpty()
+                        &&actualBool("sourceInterrupted",false)&&actualBool("takeIncomplete",false)&&actualBool("lossCountKnown",true)
+                        &&static_cast<int64>(report["acceptedFrames"])==static_cast<int64>(report["writtenFrames"])
+                        &&static_cast<int64>(report["droppedFrames"])==0&&static_cast<int64>(report["rejectedFrames"])==0;
                     if(checks->recoveredRecording){
                         AudioBuffer<float> audio(2,static_cast<int>(reader->lengthInSamples));
                         checks->recoveredRecording=reader->read(&audio,0,audio.getNumSamples(),0,true,true);
