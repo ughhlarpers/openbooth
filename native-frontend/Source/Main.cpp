@@ -1153,6 +1153,7 @@ public:
         else if(key=="fx.freqHi")applySwitch(fx.frequency[0]);
         else if(key=="fx.freqMid")applySwitch(fx.frequency[1]);
         else if(key=="fx.freqLow")applySwitch(fx.frequency[2]);
+        else if(key=="fx.onoff")applySwitch(fx.on);
         else if(down&&key.startsWith("fx.effect.")){
             fx.effect.setSelectedId(1+key.fromLastOccurrenceOf(".",false,false).getIntValue(),sendNotificationSync);
         }else if(down&&key.startsWith("fx.route.")){
@@ -1162,7 +1163,7 @@ public:
                 fx.assign[static_cast<size_t>(channel)].onClick();
             }
         }
-        else if(down){if(key=="fx.onoff")toggle(fx.on);else if(key=="fx.beatl")fx.earlier.onClick();else if(key=="fx.beatr")fx.later.onClick();else if(key=="fx.tap")fx.tap.onClick();else if(key=="fx.autotap")toggle(fx.automatic);else if(key.startsWith("fx.ch")){const int i=key.substring(5).getIntValue();if(i>=0&&i<4)toggle(fx.assign[static_cast<size_t>(i)]);}else if(key=="fx.mst")toggle(fx.assign[4]);}
+        else if(down){if(key=="fx.beatl")fx.earlier.onClick();else if(key=="fx.beatr")fx.later.onClick();else if(key=="fx.tap")fx.tap.onClick();else if(key=="fx.autotap")toggle(fx.automatic);else if(key.startsWith("fx.ch")){const int i=key.substring(5).getIntValue();if(i>=0&&i<4)toggle(fx.assign[static_cast<size_t>(i)]);}else if(key=="fx.mst")toggle(fx.assign[4]);}
     }
     void scanOutputs(){if(scanningOutputs)return;scanningOutputs=true;refreshDevice.setEnabled(false);refreshDevice.setButtonText("Refreshing...");jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this)]{
       #if defined(SYZYGY_SOURCE_ONLY)

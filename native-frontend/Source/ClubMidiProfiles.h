@@ -82,6 +82,8 @@ inline int addDjmA9Mappings(MidiRouter& candidate,const juce::String& inputId,in
     static constexpr int colorNotes[]{0x55,0x69,0x6a,0x6b,0x56,0x57};
     for(size_t i=0;i<std::size(colors);++i)add("scfx."+juce::String(colors[i]),0,colorNotes[i],"state");
     add("fx.depth",1,0x5b,"absolute");
+    // DJM-A9 MIDI message list R29 gives explicit ON and OFF values.
+    add("fx.onoff",1,0x72,"state");
     add("fx.freqHi",1,0x66,"state");
     add("fx.freqMid",1,0x67,"state");
     add("fx.freqLow",1,0x68,"state");

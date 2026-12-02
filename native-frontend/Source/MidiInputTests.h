@@ -40,7 +40,7 @@ struct MidiInputTests {
         preset(2,2,2);
         check("Second CDJ adds mappings to deck B on channel 2",panel.router.bindings.size()==128);
         preset(3,5,1);
-        check("A9 strip, cue, FX and master mappings",panel.router.bindings.size()==193);
+        check("A9 strip, cue, FX and master mappings",panel.router.bindings.size()==194);
         const auto saved=juce::JSON::toString(panel.router.save());
         preset(3,5,1);
         check("Repeat preset installation is idempotent",juce::JSON::toString(panel.router.save())==saved);
@@ -234,6 +234,27 @@ struct MidiInputTests {
         check("A9 frequency band follows OFF from startup",!booth.fx.frequency[0].getToggleState());
         send("mixer",{1,0,0x66,127});
         check("A9 frequency band follows ON",booth.fx.frequency[0].getToggleState());
+        send("left",{1,0,0x72,127});
+        send("mixer",{1,1,0x72,127});
+        check("Beat FX switch ignores other inputs and channels",!booth.fx.on.getToggleState());
+        send("mixer",{1,0,0x72,127});
+        const bool switchedOn=booth.fx.controlValues().at("fx.on")==1.;
+        send("mixer",{1,0,0x72,127});
+        check("Beat FX switch follows repeated ON state",switchedOn&&booth.fx.on.getToggleState());
+        send("mixer",{1,0,0x72,0});
+        check("Beat FX switch OFF clears the published control",booth.fx.controlValues().at("fx.on")==0.);
+        MidiRouter manualMixer;
+        MidiBinding customFxSwitch;
+        customFxSwitch.target="mx@djm-a9:fx.onoff";
+        customFxSwitch.inputId="mixer";
+        customFxSwitch.source={0,0,100,0};
+        manualMixer.bind(customFxSwitch);
+        addDjmA9Mappings(manualMixer,"mixer",0);
+        check("A9 preset preserves a custom Beat FX switch",
+              manualMixer.bindings.front().source==customFxSwitch.source&&
+              std::count_if(manualMixer.bindings.begin(),manualMixer.bindings.end(),[&](const auto& b){
+                  return b.target==customFxSwitch.target;
+              })==1);
         send("mixer",{1,0,0x39,127});
         check("Beat FX selector chooses Phaser",booth.fx.effect.getSelectedId()==9);
         note("mixer",0,2);note("mixer",0,3);
