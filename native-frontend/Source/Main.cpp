@@ -991,7 +991,15 @@ public:
     bool openAudio(){
         if(engine.running())return true;
         try{if(audioStarter){if(audioStarter()){refreshAudioSummary();return true;}status.setText("Audio could not be opened. Check the selected output and press PLAY to retry.",dontSendNotification);return false;}
-            ++audioEpoch;engine.start(engineFile(),false,{},outputDevice.getSelectedId()>1?outputDevice.getText():String{});audioStarted=Time::getMillisecondCounterHiRes();refreshAudioSummary();startTimerHz(60);status.setText("Opening audio...",dontSendNotification);return true;
+            ++audioEpoch;
+            const auto selected=outputDevice.getSelectedId()>1?outputDevice.getText():String{};
+           #if defined(SYZYGY_SOURCE_ONLY)
+            if(sharedTrackMode())throw std::runtime_error("Source audio device preview is available in Offline Solo");
+            engine.startSourceDevice(selected,routing.getSelectedId()==2?4:2);
+           #else
+            engine.start(engineFile(),false,{},selected);
+           #endif
+            audioStarted=Time::getMillisecondCounterHiRes();refreshAudioSummary();startTimerHz(60);status.setText("Opening audio...",dontSendNotification);return true;
         }catch(const std::exception& e){status.setText("Audio could not be opened: "+String(e.what()),dontSendNotification);return false;}
     }
     void tickAudioPlays(){
@@ -1154,7 +1162,13 @@ public:
         }
         else if(down){if(key=="fx.onoff")toggle(fx.on);else if(key=="fx.beatl")fx.earlier.onClick();else if(key=="fx.beatr")fx.later.onClick();else if(key=="fx.tap")fx.tap.onClick();else if(key=="fx.autotap")toggle(fx.automatic);else if(key.startsWith("fx.ch")){const int i=key.substring(5).getIntValue();if(i>=0&&i<4)toggle(fx.assign[static_cast<size_t>(i)]);}else if(key=="fx.mst")toggle(fx.assign[4]);}
     }
-    void scanOutputs(){if(scanningOutputs)return;scanningOutputs=true;refreshDevice.setEnabled(false);refreshDevice.setButtonText("Refreshing...");jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this)]{const auto names=syzygy::outputDevices();MessageManager::callAsync([safe,names]{if(!safe)return;
+    void scanOutputs(){if(scanningOutputs)return;scanningOutputs=true;refreshDevice.setEnabled(false);refreshDevice.setButtonText("Refreshing...");jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this)]{
+      #if defined(SYZYGY_SOURCE_ONLY)
+        const auto names=syzygy::LiveEngine::sourceDeviceNames();
+      #else
+        const auto names=syzygy::outputDevices();
+      #endif
+        MessageManager::callAsync([safe,names]{if(!safe)return;
         const auto selected=safe->outputDevice.getText();safe->outputDevice.clear(dontSendNotification);safe->outputDevice.addItem("Default system output",1);int id=2,selectedId=1;
         for(const auto& name:names){safe->outputDevice.addItem(name,id);if(name==selected)selectedId=id;++id;}safe->outputDevice.setSelectedId(selectedId,dontSendNotification);safe->scanningOutputs=false;safe->refreshDevice.setButtonText("Refresh devices");safe->refreshAudioSummary();});}),true);}
    #if defined(SYZYGY_SOURCE_ONLY)

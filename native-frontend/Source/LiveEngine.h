@@ -5,7 +5,7 @@
 #include "ProgrammeRecorder.h"
 #include "NativeTiming.h"
 #if defined(SYZYGY_SOURCE_ONLY)
-#include "../Engine/SourcePlayback.h"
+#include "SourceDeviceCallback.h"
 #endif
 #include <atomic>
 #include <condition_variable>
@@ -85,12 +85,66 @@ public:
    #if defined(SYZYGY_SOURCE_ONLY)
     void startSourceSoftware() {
         stop();
+        startSourceGraph("Source engine / software output",4,48000);
+    }
+
+    void startSourceDevice(juce::String name,int channels) {
+        stop();
+        try {
+            sourceType=sourceAudioDeviceType();
+            if(!sourceType)throw std::runtime_error("No JUCE source output backend for this platform");
+            sourceType->scanForDevices();
+            const auto names=sourceType->getDeviceNames(false);
+            if(name.isEmpty())name=names[sourceType->getDefaultDeviceIndex(false)];
+            if(name.isEmpty()||!names.contains(name))throw std::runtime_error("Selected audio output is unavailable");
+            sourceDevice.reset(sourceType->createDevice(name,{}));
+            if(!sourceDevice)throw std::runtime_error("Cannot create selected JUCE audio output");
+            if(sourceDevice->getOutputChannelNames().size()<channels)
+                throw std::runtime_error(channels==4?"Private CUE needs a four-channel output":"Stereo output needs two channels");
+            juce::BigInteger mask;
+            mask.setRange(0,channels,true);
+            const auto error=sourceDevice->open({},mask,0,0);
+            if(error.isNotEmpty())throw std::runtime_error(error.toStdString());
+            const auto rate=sourceDevice->getCurrentSampleRate();
+            if(sourceDevice->getActiveOutputChannels()!=mask || !std::isfinite(rate) || rate<8000 || rate>192000)
+                throw std::runtime_error("The device did not provide the requested channels and a supported sample rate");
+            startSourceGraph(name,channels,rate);
+            sourceDevice->start(sourceCallback.get());
+            if(!sourceDevice->isPlaying()||sourceCallback->faulted())
+                throw std::runtime_error("The selected audio device did not start");
+        } catch(...) {
+            stop();
+            throw;
+        }
+    }
+
+    static juce::StringArray sourceDeviceNames() {
+       #if JUCE_WINDOWS
+        struct COMScope {
+            HRESULT result=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+            ~COMScope(){if(SUCCEEDED(result))CoUninitialize();}
+        } com;
+       #endif
+        auto type=sourceAudioDeviceType();
+        if(!type)return {};
+        type->scanForDevices();
+        return type->getDeviceNames(false);
+    }
+
+    double sourcePhonesPeak() {
+        std::scoped_lock lock(stateMutex);
+        return phonesPeak;
+    }
+
+private:
+    void startSourceGraph(const juce::String& name,int channels,double rate) {
         {
             std::scoped_lock lock(stateMutex);
             state = {};
             state.ready = true;
-            state.device = "Source engine / software output";
-            state.channels = 4;
+            state.device = name;
+            state.channels = channels;
+            state.rate = rate;
             phonesPeak = 0;
             frameAnchor = {};
             servoQueue.clear();
@@ -99,7 +153,8 @@ public:
         for(auto& id : expectedTracks) id = 0;
         ++protocolEpoch;
         offsetNs = 0;
-        source = std::make_unique<experimental::SourcePlayback>(48000, sourcePcmBudget);
+        source = std::make_unique<experimental::SourcePlayback>(rate, sourcePcmBudget);
+        sourceCallback = std::make_unique<SourceDeviceCallback>(*source,channels,rate,recorder,programmeOutput);
         sourceTracks = {};
         sourceStrips = {};
         sourceMonitor = {};
@@ -107,16 +162,13 @@ public:
         active = true;
         try {
             writer = std::thread([this]{writeLoop();});
-            reader = std::thread([this]{sourceLoop();});
+            reader = std::thread([this]{sourceLoop(sourceDevice==nullptr);});
         } catch(...) {
             stop();
             throw;
         }
     }
-    double sourcePhonesPeak() {
-        std::scoped_lock lock(stateMutex);
-        return phonesPeak;
-    }
+public:
    #endif
     void send(juce::var message){enqueue([this,message=std::move(message)]{writeJson(message);});}
     void command(juce::var message,double delaySec=0){
@@ -133,14 +185,23 @@ public:
     void stop(){
         intentionalStop=true;
        #if defined(SYZYGY_SOURCE_ONLY)
-        if(source){
+        if(source||sourceDevice||sourceType){
             active = false;
             wake.notify_all();
+            if(sourceDevice){
+                sourceDevice->stop();
+                sourceDevice->close();
+            }
             if(writer.joinable()) writer.join();
-            source->requestStop();
             if(reader.joinable()) reader.join();
-            source->finishStop();
-            source.reset();
+            sourceCallback.reset();
+            if(source){
+                source->requestStop();
+                source->finishStop();
+                source.reset();
+            }
+            sourceDevice.reset();
+            sourceType.reset();
         }
        #endif
         programmeOutput.stop();
@@ -200,6 +261,9 @@ private:
         bool masterTempo = false;
         experimental::LoopSampleWindow loop;
     };
+    std::unique_ptr<juce::AudioIODeviceType> sourceType;
+    std::unique_ptr<juce::AudioIODevice> sourceDevice;
+    std::unique_ptr<SourceDeviceCallback> sourceCallback;
     std::unique_ptr<experimental::SourcePlayback> source;
     std::array<SourceTrack,4> sourceTracks;
     std::array<experimental::SourcePlayback::Strip,4> sourceStrips;
@@ -283,39 +347,33 @@ private:
         }
     }
 
-    void sourceLoop() {
+    void sourceLoop(bool software) {
         constexpr int frames = 480;
-        std::array<std::array<float,frames>,6> lanes{};
-        const experimental::SourcePlayback::Buses output{{lanes[0],lanes[1]},{lanes[2],lanes[3]},{lanes[4],lanes[5]}};
+        std::array<std::array<float,frames>,4> lanes{};
+        float* output[]{lanes[0].data(),lanes[1].data(),lanes[2].data(),lanes[3].data()};
         auto deadline = std::chrono::steady_clock::now();
-        const auto peak=[](const auto& l,const auto& r){
-            double peak=0;
-            for(std::size_t i=0;i<l.size();++i)peak=std::max({peak,static_cast<double>(std::abs(l[i])),static_cast<double>(std::abs(r[i]))});
-            return peak;
-        };
         while(active){
-            const auto result=source->process(frames,output);
-            if(result!=experimental::ProgrammeCallbackAdapter::Result::ok){
-                if(active)fail("Source software output failed");
+            if(software)sourceCallback->audioDeviceIOCallbackWithContext(nullptr,0,output,4,frames,{});
+            if(sourceCallback->faulted()){
+                if(active)fail(software?"Source software output failed":"Source audio device stopped or its format changed");
                 break;
             }
-            recorder.push(lanes[0].data(),lanes[1].data(),frames);
-            programmeOutput.push(lanes[0].data(),lanes[1].data(),frames);
-            const auto timing = source->snapshot();
-            const auto& positions = source->generatedPositions();
-            const auto stamp = monoNs() + static_cast<juce::int64>(timing.bufferedFrames)*1000000000/48000;
-            {
+            SourceDeviceCallback::Report report;
+            bool fresh=false;
+            while(sourceCallback->pop(report))fresh=true;
+            if(fresh){
                 std::scoped_lock lock(stateMutex);
-                state.peak = peak(lanes[0],lanes[1]);
-                state.programmePeak = state.peak;
-                state.mainsPeak = peak(lanes[2],lanes[3]);
-                phonesPeak = peak(lanes[4],lanes[5]);
-                state.programmeFrames += frames;
+                state.peak = state.programmePeak = report.programme;
+                state.mainsPeak = report.mains;
+                phonesPeak = report.phones;
+                state.programmeFrames = static_cast<juce::int64>(report.frames);
                 ++state.positionReports;
-                for(std::size_t i=0;i<positions.size();++i)
-                    state.decks[i]={positions[i].seconds,positions[i].playing,stamp,static_cast<int>(positions[i].identity)};
+                for(std::size_t i=0;i<report.positions.size();++i){
+                    const auto& p=report.positions[i];
+                    state.decks[i]={p.seconds,p.playing,report.stamp,static_cast<int>(p.identity)};
+                }
             }
-            deadline=std::max(deadline+std::chrono::milliseconds(10),std::chrono::steady_clock::now());
+            deadline=std::max(deadline+std::chrono::milliseconds(software?10:4),std::chrono::steady_clock::now());
             std::this_thread::sleep_until(deadline);
         }
     }

@@ -144,17 +144,17 @@ public:
         samples.setSize(2,capacity);fifo.reset();accepted=sent=discarded=connections=0;fault=0;++epoch;enabled=true;
         try{network=std::thread([this]{run();});}catch(...){stop();throw;}
     }
-    void push(const float* left,const float* right,int count){
+    void push(const float* left,const float* right,int count,bool signalConsumer=true){
         if(count<=0)return;const auto generation=epoch.load();if(!accepting)return;++producers;
         struct Release{std::atomic<unsigned>& value;~Release(){--value;}} release{producers};
         if(!accepting||generation!=epoch.load())return;
-        if(count>=capacity||fifo.getFreeSpace()<count){discarded+=count;fault=2;accepting=false;wake.signal();return;}
-        for(int i=0;i<count;++i)if(!std::isfinite(left[i])||!std::isfinite(right[i])){discarded+=count;fault=1;accepting=false;wake.signal();return;}
+        if(count>=capacity||fifo.getFreeSpace()<count){discarded+=count;fault=2;accepting=false;if(signalConsumer)wake.signal();return;}
+        for(int i=0;i<count;++i)if(!std::isfinite(left[i])||!std::isfinite(right[i])){discarded+=count;fault=1;accepting=false;if(signalConsumer)wake.signal();return;}
         int a=0,n=0,b=0,m=0;fifo.prepareToWrite(count,a,n,b,m);
         for(int channel=0;channel<2;++channel){const auto* source=channel?right:left;
             if(n)juce::FloatVectorOperations::copy(samples.getWritePointer(channel,a),source,n);
             if(m)juce::FloatVectorOperations::copy(samples.getWritePointer(channel,b),source+n,m);}
-        fifo.finishedWrite(n+m);accepted+=count;wake.signal();
+        fifo.finishedWrite(n+m);accepted+=count;if(signalConsumer)wake.signal();
     }
     void sourceFailed(){if(enabled){fault=3;enabled=false;accepting=false;wake.signal();}}
     void stop(){enabled=false;accepting=false;++epoch;wake.signal();if(network.joinable())network.join();

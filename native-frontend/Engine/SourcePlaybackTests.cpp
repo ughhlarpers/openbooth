@@ -1,4 +1,4 @@
-#include "SourcePlayback.h"
+#include "SourceOutputRouter.h"
 #include <barrier>
 #include <cstdio>
 #include <stdexcept>
@@ -64,6 +64,40 @@ public:
                 }
     }
 };
+
+void outputRouting() {
+    for(double rate : {44100.,48000.,96000.}) for(int channels : {2,4}) {
+        SourcePlayback engine(rate, trackFrames * 4 * sizeof(float));
+        const auto a=engine.load(0,track(1,.25f,-.125f));
+        SourcePlayback::Strip open;
+        open.fader=1;
+        SourcePlayback::Transport play;
+        play.playing=true;
+        SourcePlayback::Monitor local;
+        local.master=.5;
+        local.cue[0]=true;
+        require(a&&engine.channel(0,open)&&engine.monitor(local)&&engine.transport(0,a,play),"router setup");
+        SourceOutputRouter router(engine,channels);
+        std::array<std::array<float,480>,4> lanes;
+        float* outputs[]{lanes[0].data(),lanes[1].data(),lanes[2].data(),lanes[3].data()};
+        for(auto& lane : lanes)lane.fill(8);
+        require(!router.process(outputs,channels==2?4:2,127),"reject unexpected channel count");
+        require(engine.snapshot().deliveredFrame==0,"invalid device layout consumes no audio");
+        for(auto& lane : lanes)lane.fill(8);
+        require(router.process(outputs,channels,129),"non-quantum device request");
+        for(int i=0;i<129;++i){
+            require(router.programme(0)[i]==.25f&&router.programme(1)[i]==-.125f,"programme tap");
+            require(lanes[0][i]==.125f&&lanes[1][i]==-.0625f,"mains on 1-2");
+            require(lanes[2][i]==(channels==4?.25f:8.f)&&lanes[3][i]==(channels==4?-.125f:8.f),"CUE only on 3-4");
+        }
+        for(const auto& lane : lanes)require(lane[129]==8,"callback leaves samples past request untouched");
+        outputs[1]=nullptr;
+        require(!router.process(outputs,channels,127),"missing device pointer");
+        require(lanes[0][126]==0&&engine.snapshot().deliveredFrame==129,"missing route mutes without consuming");
+        outputs[1]=lanes[0].data();
+        require(!router.process(outputs,channels,127),"aliasing device pointers");
+    }
+}
 
 void exercise() {
     constexpr std::size_t trackBytes = trackFrames * 2 * sizeof(float);
@@ -152,7 +186,8 @@ void exercise() {
 int main() {
     try {
         exercise();
-        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop");
+        outputRouting();
+        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz");
         return 0;
     } catch(const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());
