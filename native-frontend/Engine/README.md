@@ -17,6 +17,12 @@ Run `SyzygySourceRenderer --offline input.json output.f32`. Use 1 or 2 channel p
 
 The desktop can use the same renderer in-process on its file-render worker. Use the usual Windows build command with `--source-only` in place of `--engine`, and choose a separate build directory. The build manifest identifies this mode and contains no legacy engine executable. Open the desktop, load a track from a file or library and use **RENDER 8s** in the footer. It writes a stereo Float32 file to `Documents/Syzygy Native Renders` at 48 kHz. This button uses Classic Master Tempo, the current channel trim/EQ/faders, and the standard stereo limiter. It shows the result path. In this build, PLAY reports that live audio is unavailable. Device playback, private CUE, live recording and live shared mixing use the standard build.
 
+## Continuous playback controller
+
+`SourcePlayback` consumes prepared PCM on a single control producer and renders on a separate consumer. Transport commands identify the deck's current load generation. Transport and mixer changes take effect at the next generated 128-frame quantum, after any audio already buffered for delivery. The programme, local mains and private headphone buses remain separate. The controller uses callback frames for sample timing and supports resolved play, pause, seek, rate, loop and Classic Master Tempo. A full command queue rejects new commands so the caller can retry.
+
+Build with `-DSYZYGY_BUILD_SOURCE_RENDERER=ON`, then build and run `SyzygySourcePlaybackTests`. Its software sink tests all three stereo buses during four-deck playback, replacement, seek, a closed fader, unload and stop. It does not open a device or implement room clock mapping, scheduled network actions, live jog, FX or Studio Master Tempo. The desktop still selects the pinned engine for its working live path.
+
 ## Verification and limits
 
 Fourteen finite comparisons match the pinned r43 engine byte for byte. They cover unity, gain, rate, reverse, loop, seek, overlapping mono/stereo at mixed rates, and Classic Master Tempo through EOF. The suite also checks sample-exact block splitting, track replacement, five invalid requests, and concurrent publication to the same Unicode path. Run the comparisons with `native-frontend/tools/source-renderer-acceptance.py` using the preserved native goldens and pinned engine.

@@ -97,6 +97,7 @@ public:
     void collect(){Asset asset;while(retired.pop(asset)){if(auto* slot=find(asset)){if(slot->leases)--slot->leases;else fault.store(3);reclaim(*slot);}}}
     std::size_t residentBytes()const noexcept{return resident;} // control thread only
     double sampleRate()const noexcept{return outputRate;}
+    std::uint64_t wantedEpoch(std::size_t deck)const noexcept{return deck<deckCount?wanted[deck].load(std::memory_order_acquire):0;}
     std::size_t residentAssets()const noexcept{std::size_t n=0;for(const auto& slot:assets)if(slot.pcm)++n;return n;}
     Stats stats()const noexcept{return{applied.load(),stale.load(),scopeMutes.load(),queueFull.load(),fault.load()};}
 
