@@ -1,0 +1,66 @@
+name: Native macOS development build
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/native-macos.yml'
+      - 'native-frontend/Source/PosixRoomProcess.h'
+      - 'native-frontend/Source/RoomBridge.h'
+      - 'native-frontend/tools/build.py'
+      - 'native-frontend/tools/network_runtime.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-macos-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  clean-source:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: juce-framework/JUCE
+          ref: 29396c22c93392d6738e021b83196283d6e4d850 # 8.0.12
+          path: ci-juce
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Build the source-only app bundle
+        run: |
+          uname -m
+          python3 native-frontend/tools/build.py --source-only --juce ci-juce --node "$(command -v node)" --build ci-native
+          contents="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents"
+          test -x "$contents/MacOS/Syzygy Native Preview"
+          test -x "$contents/MacOS/node"
+          test -f "$contents/Resources/Network/vendor/ws/wrapper.mjs"
+          test ! -e "$contents/Resources/Network/vendor/rtc"
+          shasum -a 256 "$contents/MacOS/Syzygy Native Preview"
+      - name: Launch the app and check loopback rooms
+        run: |
+          exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
+          python3 native-frontend/tools/room-transport-acceptance.py --exe "$exe" --out ci-evidence/room
+      - name: Check software-only playback and recording
+        run: |
+          exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
+          python3 - "$exe" <<'PY'
+          import json
+          import pathlib
+          import subprocess
+          import sys
+
+          path = pathlib.Path("ci-evidence/source-playback.json").resolve()
+          subprocess.run([str(pathlib.Path(sys.argv[1]).resolve()), "--source-playback-test", str(path)],
+                         timeout=60, check=True)
+          report = json.loads(path.read_text())
+          print(json.dumps(report, indent=2))
+          assert report["status"] == "PASS" and not report["audioDeviceOpened"]
+          PY
