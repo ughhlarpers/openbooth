@@ -44,11 +44,11 @@ def launch(name,mode,code=None):
  config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':name*4,'name':name,'durationMs':40000,'sharedTracks':True,**({'sourceSoftware':True} if source_software else {})}));commands[name]=[]
  clients[name]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(name+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))},creationflags=subprocess.CREATE_NO_WINDOW)
  wait(lambda:report(name).get('audioReady') and report(name).get('recording') and state(name)['phase']=='joined')
-def capture_marks():
+def capture_marks(playing=True):
  marks={}
  for name in clients:
   info=report(name)
-  assert info['recording'] and info['decks'][0]['nativePlaying']
+  assert info['recording'] and info['decks'][0]['nativePlaying']==playing
   marks[name]={'frame':info['recordingReport']['acceptedFrames'],'position':info['decks'][0]['position']}
  return marks
 def set_fx(author,path,value):
@@ -84,6 +84,22 @@ def verify_shared_brake():
  for name in clients:
   assert braked_end[name]['position']-braked_begin[name]['position']>.2, 'Vinyl Brake paused a shared deck'
  return {'braked':(braked_begin,braked_end),'released':(released_begin,released_end)}
+def verify_shared_mobius():
+ depth=report('a')['fxControls']['fx.depth']
+ set_fx('a','fx.select',16)
+ set_fx('a','fx.depth',.5)
+ set_fx('a','fx.on',1)
+ time.sleep(.2)
+ sweep=capture_marks(playing=False)
+ time.sleep(.3)
+ sweep_end=capture_marks(playing=False)
+ set_fx('b','fx.on',0)
+ time.sleep(.2)
+ quiet=capture_marks(playing=False)
+ time.sleep(.25)
+ quiet_end=capture_marks(playing=False)
+ set_fx('b','fx.depth',depth)
+ return {'sweep':(sweep,sweep_end),'quiet':(quiet,quiet_end)}
 def sample_alignment(label,seconds=1):
  rows=[];until=time.monotonic()+seconds
  while time.monotonic()<until:
@@ -104,6 +120,7 @@ try:
   evidence['pitchEffectWindow']=verify_shared_pitch_effect()
   evidence['vinylBrakeWindows']=verify_shared_brake()
  command('b',{'t':'play','deck':0});wait(lambda:all(not deck(n)['nativePlaying'] for n in clients));time.sleep(.2);assert abs(deck('a')['position']-deck('b')['position'])<.01
+ if source_software:evidence['mobiusWindows']=verify_shared_mobius()
  command('a',{'t':'seek','deck':0,'position':5.5});wait(lambda:all(abs(deck(n)['position']-5.5)<.005 for n in clients))
  command('b',{'t':'play','deck':0});wait(lambda:all(deck(n)['nativePlaying'] for n in clients));command('a',{'t':'rate','deck':0,'value':1.05});wait(lambda:all(abs(deck(n)['rate']-1.05)<1e-8 for n in clients));time.sleep(.5);difference=max(difference,sample_alignment('pitch',1))
  command('b',{'t':'reconnect'});wait(lambda:state('b')['phase']=='reconnecting');wait(lambda:state('b')['phase']=='joined' and state('b')['compatiblePeers']==1);time.sleep(.5);difference=max(difference,sample_alignment('reconnected',1))
@@ -162,6 +179,16 @@ try:
     assert shifted>.001 and shifted>3*original,(name,side,shifted,original)
     channels.append({'shiftedAmplitude':shifted,'originalAmplitude':original})
    audio[name]['pitchEffect']=dict(frames=24000,channels=channels)
+   mobius={}
+   for mode,(starts,ends) in evidence['mobiusWindows'].items():
+    start,end=starts[name]['frame'],ends[name]['frame']
+    segment=samples[2*start:2*end]
+    assert end-start>=7200 and len(segment)==2*(end-start),(mode,name,start,end)
+    left,right=segment[::2],segment[1::2]
+    assert left==right,(mode,name,'Mobius should add the same sweep on both channels')
+    mobius[mode]={'frames':len(left),'peak':max(map(abs,left))}
+   assert .05<mobius['sweep']['peak']<.4 and mobius['quiet']['peak']<1e-6,mobius
+   audio[name]['mobius']=mobius
    brake={}
    for mode,(starts,ends) in evidence['vinylBrakeWindows'].items():
     start,end=starts[name]['frame'],ends[name]['frame']
@@ -176,6 +203,7 @@ try:
  if source_software:
   result['checks'].append('both authors control Vinyl Brake, stereo programme stops and resumes while transport advances')
   result['checks'].append('both authors control Pitch, and both recordings contain shifted stereo tones')
+  result['checks'].append('Mobius generates a mono sweep in both programme recordings with paused decks and releases to silence')
  (out/'events.json').write_text(json.dumps(evidence,indent=2))
  (out/'result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
 except Exception as e:

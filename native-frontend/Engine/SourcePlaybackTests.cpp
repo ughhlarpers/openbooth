@@ -444,6 +444,37 @@ void pitchBeatEffect() {
     }
 }
 
+void mobiusBeatEffect() {
+    BeatDelay effect(48000);
+    BeatDelay::Settings settings;
+    settings.mode=BeatDelay::Mode::mobius;
+    settings.assignments=settings.bands=0;
+    settings.depth=1;
+    settings.on=true;
+    constexpr std::array<unsigned,6> points{0,128,23999,24000,24001,48128};
+    constexpr std::array<float,6> expected{-.000930644397f,-.03044678085f,
+        .04001102597f,.05129107460f,.06251200289f,-.03341900557f};
+    std::size_t point=0;
+    for(unsigned frame=0;frame<=points.back();++frame){
+        if(frame%128==0)require(effect.prepare(settings,frame),"Prepare Mobius without a send");
+        float left=0,right=0;
+        effect.addReturn(left,right,0,0);
+        require(std::isfinite(left)&&left==right&&std::abs(left)<.5f,"Bounded mono sweep on both outputs");
+        if(frame==points[point])require(std::abs(left-expected[point++])<1e-7f,
+                                        "Reference Mobius samples across two octave handoffs");
+    }
+
+    // Match an existing phase supplied relative to a different render origin.
+    BeatDelay shifted(48000);
+    settings.gridFrame=4096;
+    require(shifted.prepare(settings,4096),"Start Mobius on supplied grid");
+    float left=.25f,right=-.125f;
+    shifted.addReturn(left,right,1,-1);
+    require(std::abs(left-.25f-expected.front())<1e-7f&&
+            std::abs(right+.125f-expected.front())<1e-7f,
+            "Mobius adds its generated return without replacing dry input");
+}
+
 void vinylBrake() {
     using Mode=BeatDelay::Mode;
     BeatDelay effect(48000);
@@ -854,8 +885,9 @@ int main() {
         plateReverb();
         shimmerBeatEffect();
         pitchBeatEffect();
+        mobiusBeatEffect();
         sourceDeadlines();
-        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; all six Sound Color modes and their programme/CUE routing; grid-locked Trans and Filters; Roll, Triplet Roll and Helix capture/release; Flanger and Phaser impulse responses; Vinyl Brake slowdown and routing; Reverb stereo reflection and release; Shimmer octave feedback and bounded tail; Pitch taps and switching; timed transport, loop, cancellation and replacement");
+        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; all six Sound Color modes and their programme/CUE routing; grid-locked Trans and Filters; Roll, Triplet Roll and Helix capture/release; Flanger and Phaser impulse responses; Vinyl Brake slowdown and routing; Reverb stereo reflection and release; Shimmer octave feedback and bounded tail; Pitch taps and switching; Mobius sweep and octave handoff; timed transport, loop, cancellation and replacement");
         return 0;
     } catch(const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());
