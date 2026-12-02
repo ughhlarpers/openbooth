@@ -1,5 +1,6 @@
 #include "FiniteRenderer.h"
-#include "ProgrammeRenderStage.h"
+#include "ProgrammeCallbackAdapter.h"
+#include <exception>
 #include "../Source/EngineFileHost.h"
 #include <filesystem>
 #include <map>
@@ -52,7 +53,7 @@ bool flag(const var& value) {
 
 struct RenderJob {
     double rate=0;
-    std::size_t frames=0,block=0,bytes=0;
+    std::size_t frames=0,block=0,bytes=0,callbackFrames=480;
     bool programme=false;
     std::map<std::uint64_t,Source> sources;
     std::vector<Event> events;
@@ -66,6 +67,10 @@ struct RenderJob {
             if(json["mix"].toString()!="programme"||block!=ProgrammeRenderStage::quantum)
                 throw std::runtime_error("Programme rendering requires 128-frame blocks");
             programme=true;
+        }
+        if(!json["callbackFrames"].isVoid()){
+            if(!programme)throw std::runtime_error("Callback sizing requires programme rendering");
+            callbackFrames=integer(json["callbackFrames"],1,ProgrammeCallbackAdapter::maximumFrames);
         }
         const auto* records=json["records"].getArray();
         const auto* commands=json["events"].getArray();
@@ -184,19 +189,17 @@ void render(const RenderJob& job,const File& destination) {
     std::optional<ProgrammeRenderStage> stage;
     if(job.programme)stage.emplace(*host);
     ProgrammeRenderStage::SharedMix mix;
-    std::array<std::array<float,ProgrammeRenderStage::quantum>,6> buses;
-    const ProgrammeRenderStage::Buses busOutput{{buses[0],buses[1]},{buses[2],buses[3]},{buses[4],buses[5]}};
     std::array<std::vector<DeckSampleRenderer::Input>,DeckRenderHost::deckCount> plans;
     std::array<std::vector<float>,DeckRenderHost::deckCount*2> planes;
-    std::vector<float> interleaved(job.block*2);
+    std::vector<float> interleaved((stage?job.callbackFrames:job.block)*2);
     std::array<DeckRenderHost::Output,DeckRenderHost::deckCount> outputs;
     for(std::size_t d=0;d<decks.size();++d){
         plans[d].resize(job.block);
         planes[d*2].resize(job.block);planes[d*2+1].resize(job.block);
         outputs[d]={planes[d*2],planes[d*2+1]};
     }
-    std::size_t cursor=0,next=0;
-    while(cursor<job.frames){
+    std::size_t next=0;
+    const auto applyEvents=[&](std::size_t cursor){
         while(next<job.events.size()&&job.events[next].frame==cursor){
             const auto& event=job.events[next++];
             auto& deck=decks[event.deck];
@@ -219,9 +222,8 @@ void render(const RenderJob& job,const File& destination) {
                 case Action::key: deck.keyRatio=event.a;break;
             }
         }
-        const auto blockStart=cursor-cursor%job.block;
-        const auto end=std::min({job.frames,blockStart+job.block,next<job.events.size()?job.events[next].frame:job.frames});
-        const auto count=end-cursor;
+    };
+    const auto preparePlans=[&](std::size_t cursor,std::size_t blockStart,std::size_t count)noexcept{
         for(std::size_t d=0;d<decks.size();++d){
             auto& deck=decks[d];
             if(!deck.epoch||!deck.playing){deck.steady=false;continue;}
@@ -258,18 +260,54 @@ void render(const RenderJob& job,const File& destination) {
                 plan.steady=stretch;plan.loop=deck.loop;
             }
         }
-        const auto applyPlans=[&](const auto&,auto& supplied)noexcept{
-            for(std::size_t d=0;d<decks.size();++d)
-                supplied[d]={decks[d].epoch,plans[d],decks[d].playing};
+    };
+    const auto applyPlans=[&](const auto&,auto& supplied)noexcept{
+        for(std::size_t d=0;d<decks.size();++d)
+            supplied[d]={decks[d].epoch,plans[d],decks[d].playing};
+    };
+    const auto writeFrames=[&](std::size_t count){
+        if(!output->write(interleaved.data(),count*2*sizeof(float)))throw std::runtime_error("Cannot write programme");
+    };
+    if(stage){
+        ProgrammeCallbackAdapter callback(0,job.callbackFrames);
+        std::array<std::vector<float>,6> lanes;
+        for(auto& lane:lanes)lane.resize(job.callbackFrames);
+        const ProgrammeRenderStage::Buses out{{lanes[0],lanes[1]},{lanes[2],lanes[3]},{lanes[4],lanes[5]}};
+        std::exception_ptr eventFailure;
+        const auto produce=[&](std::uint64_t frame,ProgrammeRenderStage::Buses block)noexcept{
+            const auto at=static_cast<std::size_t>(frame);
+            try{applyEvents(at);}
+            catch(...){eventFailure=std::current_exception();return false;}
+            const auto count=std::min(job.block,job.frames-at);
+            preparePlans(at,at,count);
+            if(!stage->render(*host,mix,{},block,applyPlans,count))return false;
+            // Fill unused callback lanes without advancing transport or DSP
+            // beyond the end of the finite source job.
+            for(auto stream:{block.programme.left,block.programme.right,block.mains.left,
+                            block.mains.right,block.phones.left,block.phones.right})
+                std::fill(stream.begin()+static_cast<std::ptrdiff_t>(count),stream.end(),0.f);
+            return true;
         };
-        if(stage){
-            if(!stage->render(*host,mix,{},busOutput,applyPlans,count))
-                throw std::runtime_error("Programme stage rejected render");
-            for(std::size_t i=0;i<count;++i){
-                interleaved[i*2]=buses[0][i];
-                interleaved[i*2+1]=buses[1][i];
+        for(std::size_t cursor=0;cursor<job.frames;){
+            const auto count=std::min(job.callbackFrames,job.frames-cursor);
+            if(callback.process(count,out,produce)!=ProgrammeCallbackAdapter::Result::ok){
+                if(eventFailure)std::rethrow_exception(eventFailure);
+                throw std::runtime_error("Programme callback rejected render");
             }
-        }else{
+            for(std::size_t i=0;i<count;++i){
+                interleaved[i*2]=lanes[0][i];
+                interleaved[i*2+1]=lanes[1][i];
+            }
+            writeFrames(count);
+            cursor+=count;
+        }
+    }else{
+        for(std::size_t cursor=0;cursor<job.frames;){
+            applyEvents(cursor);
+            const auto blockStart=cursor-cursor%job.block;
+            const auto end=std::min({job.frames,blockStart+job.block,next<job.events.size()?job.events[next].frame:job.frames});
+            const auto count=end-cursor;
+            preparePlans(cursor,blockStart,count);
             if(!host->render(count,outputs,applyPlans))throw std::runtime_error("Source host rejected render");
             for(std::size_t i=0;i<count;++i)for(std::size_t side=0;side<2;++side){
                 float sample=0;
@@ -278,9 +316,9 @@ void render(const RenderJob& job,const File& destination) {
                 if(!std::isfinite(sample))throw std::runtime_error("Non-finite programme sample");
                 interleaved[i*2+side]=sample;
             }
+            writeFrames(count);
+            cursor=end;
         }
-        if(!output->write(interleaved.data(),count*2*sizeof(float)))throw std::runtime_error("Cannot write programme");
-        cursor=end;
     }
     output->flush();
     if(output->getStatus().failed())throw std::runtime_error("Cannot flush programme");

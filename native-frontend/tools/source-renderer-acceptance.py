@@ -239,9 +239,18 @@ assert mix_comparison["maxError"] <= 1e-6 and max(map(abs, floats(limited))) <= 
 tail = out / "stage-tail.f32"
 run(candidate, config_file("stage-tail", mix_config | {"frames": mix_frames - 27}), tail)
 assert tail.read_bytes() == (out / "stage-programme-candidate.f32").read_bytes()[:(mix_frames - 27) * 8]
+# Vary callback requests independently of the 128-frame render quanta.
+# The fixture changes controls inside requests and ends mid-quantum.
+callback_sizes = (1, 127, 128, 129, 480, 960, 8192)
+for count in callback_sizes:
+    path = out / f"stage-callback-{count}.f32"
+    options = mix_config | {"frames": mix_frames - 27, "callbackFrames": count}
+    run(candidate, config_file(f"stage-callback-{count}", options), path)
+    assert path.read_bytes() == tail.read_bytes(), count
 for label, cfg, expected in [
     ("stage-misaligned", mix_config | {"events": mix_events+[event(0, "strip", frame=1025)]},
      "block boundary"),
+    ("stage-invalid-callback", mix_config | {"callbackFrames": 8193}, "finite render limits"),
     ("stage-invalid-fader", mix_config | {"events": mix_events+[event(0, "strip", frame=1152,
        trim=.5, low=.5, mid=.5, high=.5, fader=1.01, curve=0)]}, "finite render limits"),
 ]:
@@ -254,7 +263,7 @@ status = "PASS" if all(row["byteExact"] for row in [*rows, *classic]) else "FAIL
 pitch_status = "PASS" if all(row["byteExact"] for row in classic) else "FAIL"
 report = dict(status=status, comparisons=rows, classicPitchParity=pitch_status,
               classicPitchObservations=classic, rejected=failures, sampleExactSplit=True,
-              exclusivePublication=True, programme=mix_comparison, programmeTailFrames=mix_frames - 27,
+              exclusivePublication=True, programme=mix_comparison, programmeTailFrames=mix_frames - 27, callbackSizes=callback_sizes,
               nativeSHA256=expected_native, candidateSHA256=hashlib.sha256(candidate.read_bytes()).hexdigest(),
               scope="Finite offline render. No device callback, live studio pitch or network validation.")
 (out / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
