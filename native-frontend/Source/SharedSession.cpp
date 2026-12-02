@@ -96,6 +96,7 @@ void SharedSession::wire(const juce::String& from,const juce::var& data){
     }
 void SharedSession::message(const juce::var& event){
         if(!enabled)return;const auto kind=event["t"].toString();if(kind=="ready"){helperProcessId=event["processId"];return;}if(kind=="error"){error(event["message"].toString());return;}
+        if(kind=="transport-evidence"){transportEvidence=event;return;}
         if(kind=="binary"){++binaryFallbackMessages;return;}
         if(kind.startsWith("track-")){if(kind!="track-offer"||(connected&&compatible.contains(event["from"].toString())))if(trackEvent)trackEvent(event);return;}
         if(kind=="relay"){const auto from=event["from"].toString();if(connected&&peers.contains(from))wire(from,event["data"]);return;}
@@ -131,6 +132,7 @@ void SharedSession::start(const juce::File& node,const juce::File& script,const 
 void SharedSession::stop(){followTimer.stopTimer();stopTimer();enabled=false;connected=false;memberNames=juce::var{};cursors.clear();cursorSequence=0;bridge.stop();journal.clear();timelines.clear();cues.clear();jogs.clear();grids.clear();follows.clear();followAppliedCount=followDeferredCount=0;peers.clear();compatible.clear();jogModePeers.clear();boots.clear();authority.clear();seeded=false;sequence=0;phase="offline";receivedControls=lateControls=farFutureDrops=binaryFallbackMessages=0;lateControlMaxMs=0;roundTrips.clear();freshControlLateness.clear();}
 void SharedSession::disconnect(){followTimer.stopTimer();connected=false;enabled=false;cursors.clear();stopTimer();phase="offline";peers.clear();compatible.clear();jogModePeers.clear();clock.peerCount=0;bridge.send(object({{"t","quit"}}));notify();}
 void SharedSession::reconnect(){bridge.send(object({{"t","reconnect"}}));}
+void SharedSession::requestTransportEvidence(){transportEvidence=juce::var{};bridge.send(object({{"t","transport-evidence"}}));}
 void SharedSession::handoff(const juce::String& peer){bridge.send(object({{"t","handoff"},{"peer",peer}}));}
 void SharedSession::control(const juce::String& path,double value,std::optional<double> at){
         if(!enabled||!validSharedControlValue(path,value))return;

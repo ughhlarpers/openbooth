@@ -1,9 +1,36 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {RoomClient} from './room-client.mjs';
+import {NativePeer} from './native-peer.mjs';
 import {startPrivateService} from '../../services/private/server.mjs';
 const wait=async check=>{const end=Date.now()+12000;while(!check()){if(Date.now()>end)throw Error('Direct room timeout');await new Promise(r=>setTimeout(r,10));}};
 const config={iceServers:[]};
+test('a buffered native binary send is accepted, while refusal and queue limits still allow fallback',()=>{
+  const payload=Buffer.alloc(65536);
+  let buffered=100,result=false,connected=true,open=true,calls=0;
+  const channel={
+    isOpen:()=>open,
+    maxMessageSize:()=>payload.length,
+    bufferedAmount:()=>buffered,
+    // A successful queued send can drain in the time between JS calls.
+    sendMessageBinary:()=>{++calls;return result;},
+  };
+  const peer={channels:new Map([[1,channel]]),closed:false,pc:{state:()=>connected?'connected':'disconnected'}};
+  const send=(packet=payload)=>NativePeer.prototype.send.call(peer,1,packet);
+  assert.equal(send(),true);
+  connected=false;
+  assert.equal(send(),false);
+  connected=true;
+  result=true;
+  assert.equal(send(),true);
+  buffered=4*1024*1024;
+  assert.equal(send(),false);
+  buffered=0;
+  assert.equal(send(Buffer.alloc(payload.length+1)),false);
+  open=false;
+  assert.equal(send(),false);
+  assert.equal(calls,3);
+});
 test('real service and native peers: direct payloads, in-flight replay, relay fallback, reconnect and succession',async()=>{
   const service=await startPrivateService({graceMs:1000});const events=[[],[]];
   const [a,b]=events.map(out=>new RoomClient(e=>out.push(e)));
@@ -17,6 +44,8 @@ test('real service and native peers: direct payloads, in-flight replay, relay fa
     await wait(()=>events[1].some(e=>e.t==='relay')&&events[0].some(e=>e.t==='binary'));
     assert.deepEqual(events[1].find(e=>e.t==='relay').data,original);
     assert.deepEqual(Buffer.from(events[0].find(e=>e.t==='binary').data,'base64'),bytes);
+    assert.ok(b.transportEvidence().bulk.directBytes>=bytes.length);
+    assert.equal(b.transportEvidence().bulk.relayBytes,0);
     assert.equal(service.metrics().traffic.controlRelayBytes,before,'musical control must bypass service');
     await wait(()=>[a,b].every(c=>[...c.directPeers.values()].every(r=>r.lanes.every(l=>l.pending.size===0))));
     const ar=a.directPeers.get('bbbb'),oldId=ar.lanes[0].identity.toString('hex');
@@ -25,10 +54,13 @@ test('real service and native peers: direct payloads, in-flight replay, relay fa
     a.relay('bbbb',{t:'pause',seq:18});a.sendBinary('bbbb',Buffer.from('in-flight chunk'));ar.pc.send=saved;ar.pc.close();
     await wait(()=>events[1].some(e=>e.data?.seq===18)&&events[1].some(e=>e.t==='binary'));
     assert.equal(a.directPath(),'relay');
+    assert.ok(a.transportEvidence().bulk.relayBytes>0);
     for(const packet of lost)for(const lane of b.directPeers.get('aaaa').lanes)lane.receive(packet);
     assert.equal(events[1].filter(e=>e.data?.seq===18).length,1);
     b.relay('aaaa',{t:'after-fallback',seq:19});await wait(()=>events[0].some(e=>e.data?.seq===19));
+    const replayBytes=a.transportEvidence().bulk.relayBytes;
     a.reconnect();await wait(()=>a.phase==='reconnecting');await wait(()=>a.phase==='joined'&&a.directPath()==='direct'&&b.directPath()==='direct');
+    assert.ok(a.transportEvidence().bulk.relayBytes>=replayBytes);
     assert.notEqual(a.directPeers.get('bbbb').lanes[0].identity.toString('hex'),oldId,'reconnect gets a fresh carrier generation');
     a.handoff('bbbb');await wait(()=>a.host==='bbbb'&&b.host==='bbbb');
     a.stop();await wait(()=>!b.peers.has('aaaa'));assert.equal(b.directPeers.size,0);assert.equal(b.host,'bbbb');
@@ -42,6 +74,9 @@ test('missing native library and relay-only peer remain usable',async()=>{
     await a.start({...config,service:service.url,mode:'host',peer:'aaaa'});await wait(()=>a.phase==='joined');
     await b.start({...config,service:service.url,mode:'join',code:a.room,peer:'bbbb'});await wait(()=>b.phase==='joined'&&a.peers.has('bbbb'));
     a.relay('bbbb',{t:'still-works'});await wait(()=>events.some(e=>e.data?.t==='still-works'));assert.equal(a.directPath(),'relay');
+    const bytes=Buffer.from('relayed track bytes');
+    a.sendBinary('bbbb',bytes);await wait(()=>events.some(e=>e.t==='binary'));
+    assert.deepEqual(a.transportEvidence().bulk,{directBytes:0,relayBytes:bytes.length});
   }finally{a.stop(false);b.stop(false);await service.close();}
 });
 test('native-capable client does not start a connection for a relay-only peer',async()=>{

@@ -46,7 +46,11 @@ export class NativePeer {
   send(index,packet){
     const channel=this.channels.get(index);
     if(this.closed||!channel?.isOpen()||packet.length>channel.maxMessageSize()||channel.bufferedAmount()+packet.length>4*1024*1024)return false;
-    return channel.sendMessageBinary(packet);
+    if(channel.sendMessageBinary(packet))return true;
+    // A connected libdatachannel transport returns false for queued sends.
+    // The queue can drain before JS observes it. Keep the packet pending;
+    // a concurrent disconnect still replays it through the relay.
+    return channel.isOpen()&&this.pc?.state()==='connected';
   }
   report(){
     if(!this.isOpen())return {path:'relay'};
