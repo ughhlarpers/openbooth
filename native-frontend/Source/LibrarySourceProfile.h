@@ -169,8 +169,11 @@ class LibrarySourceProfile final : private Timer {
             for(auto& deck:booth.decks)if(!deck.playing)deck.play.onClick();
             processes.setActive(true);
             booth.libraryOpen=true;library.setVisible(true);booth.resized();
-            library.roots={largeSource};library.drives.clear(juce::dontSendNotification);
-            library.drives.addItem("LARGE",1);library.drives.setSelectedId(1,juce::dontSendNotification);
+            library.roots={largeSource,smallSource};
+            library.drives.clear(juce::dontSendNotification);
+            library.drives.addItem("LARGE",1);
+            library.drives.addItem("SMALL",2);
+            library.drives.setSelectedId(1,juce::dontSendNotification);
             started=true;warmupBegan=now();phase=5;return;
         }
         if(phase==5){
@@ -197,7 +200,9 @@ class LibrarySourceProfile final : private Timer {
             row.getDynamicObject()->setProperty("selectionPreserved",selection);
             results.add(row);profilePass&=selection;
             library.search.setText({},false);library.playlists.setSelectedId(1,juce::dontSendNotification);library.filter();
-            smallBegan=now();booth.openUsb(smallSource);phase=4;return;
+            smallBegan=now();
+            library.drives.setSelectedId(2,juce::sendNotificationSync);
+            phase=4;return;
         }
         if(phase==4){
             if(current-smallBegan>30000){fail("Small collection did not publish");return;}
@@ -218,6 +223,33 @@ class LibrarySourceProfile final : private Timer {
             results.add(syzygy::object({{"operation","panel-close-reopen"},{"rows",library.getNumRows()},
                 {"pass",reopened}}));
             profilePass&=reopened;
+
+            // Queue both reads in one message callback, then edit the query
+            // while the earlier catalogue is queued behind the same worker.
+            library.drives.setSelectedId(1,juce::sendNotificationSync);
+            library.drives.setSelectedId(2,juce::sendNotificationSync);
+            library.search.setText("Track 049999",false);library.filter();
+            library.search.setText("Track 000001",false);library.filter();
+            booth.libraryButton.onClick();
+            phaseAt=now();phase=6;return;
+        }
+        if(phase==6){
+            if(current-phaseAt>30000){fail("Latest catalogue generation did not publish");return;}
+            if(booth.libraryReadPending){
+                if(library.getNumRows()!=0){fail("Obsolete catalogue published while loading the latest generation");return;}
+                return;
+            }
+            booth.libraryButton.onClick();
+            const bool indexed=library.searchIndexEntries()==100&&library.trackIndexEntries()==100;
+            const bool latest=library.getNumRows()==1&&contentIdAt(library,0).isNotEmpty()&&
+                library.drives.getSelectedId()==2&&library.isVisible();
+            juce::SparseSet<int> selected;selected.addRange({0,1});
+            const auto payload=library.getDragSourceDescription(selected);
+            const bool sourceMatches=syzygy::isUsbTrackDrag(payload)&&
+                payload["root"].toString()==smallSource.getFullPathName();
+            results.add(syzygy::object({{"operation","stale-generation"},{"rows",library.getNumRows()},
+                {"indexMatches",indexed},{"sourceMatches",sourceMatches},{"pass",latest&&indexed&&sourceMatches}}));
+            profilePass&=latest&&indexed&&sourceMatches;
             syzygy::writeJson(output,syzygy::object({{"status",profilePass?"PASS":"FAIL"},
                 {"simulation",true},{"audioDeviceOpened",false},{"engineDevice",state.device},
                 {"backingScale",booth.getPeer()?booth.getPeer()->getPlatformScaleFactor():0.},

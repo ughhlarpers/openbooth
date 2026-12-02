@@ -55,6 +55,6 @@ worker=(NATIVE/'Library/analysis-worker.cjs').read_text(encoding='utf-8')
  'juceCommit':subprocess.check_output(['git','-C',str(a.juce),'rev-parse','HEAD'],text=True).strip(),
  'engineMode':'source-only' if a.source_only else 'pinned-live','engineSHA256':engine_hash,'analysisWorkerSHA256':hashlib.sha256(worker.encode()).hexdigest(),
  'sourceFiles':sources,'sourceIdentity':source_identity,
- 'stage':'source-built desktop finite rendering without live audio' if a.source_only else 'native audio diagnostics checkpoint 0.10.1: fixed-size engine starvation/lost-time/stretch counters and explicit stereo quality evidence; native syncui-18/service 21, runtime DSP/clock/servo unchanged. Known held-scratch DC and stereo nudge quality remain open',
+ 'stage':'native desktop with the source-built audio engine and JUCE device output; physical audio acceptance pending' if a.source_only else 'native audio diagnostics checkpoint 0.10.1: fixed-size engine starvation/lost-time/stretch counters and explicit stereo quality evidence; native syncui-18/service 21, runtime DSP/clock/servo unchanged. Known held-scratch DC and stereo nudge quality remain open',
  'files':{f.relative_to(output).as_posix():hashlib.sha256(f.read_bytes()).hexdigest() for f in output.rglob('*') if f.is_file() and f.name!='build-evidence.json'}},indent=2),encoding='utf-8')
 print(output)
