@@ -8,6 +8,8 @@ on:
       - 'native-frontend/Source/RoomBridge.h'
       - 'native-frontend/tools/build.py'
       - 'native-frontend/tools/network_runtime.py'
+      - 'native-frontend/tools/onelibrary-acceptance.py'
+      - 'native-frontend/Library/**'
   workflow_dispatch:
 
 permissions:
@@ -71,6 +73,21 @@ jobs:
         run: |
           c++ -std=c++20 -O2 -pthread native-frontend/Engine/SourcePlaybackTests.cpp -o "$RUNNER_TEMP/source-playback-tests"
           "$RUNNER_TEMP/source-playback-tests"
+      - name: Load and render prepared tracks from both library formats
+        run: |
+          exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
+          python3 native-frontend/tools/onelibrary-acceptance.py --exe "$exe" --out ci-evidence/library --plain-only --collection
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: native-library-${{ matrix.arch }}
+          path: |
+            ci-evidence/library/result.json
+            ci-evidence/library/one.json
+            ci-evidence/library/one.png
+            ci-evidence/library/collection-render.json
+            ci-evidence/library/collection-render.png
+          retention-days: 7
       - name: Check software-only playback and recording
         run: |
           exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
