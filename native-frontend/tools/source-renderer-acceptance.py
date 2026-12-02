@@ -77,7 +77,7 @@ for name in ("unity", "half-gain", "half-rate", "rate-1.1", "reverse", "loop",
 
 records = [
     dict(id=1, rate=48000, frames=4096, channels=2,
-         pcm=pcm("crÃƒÂ©neau-stereo.f32", [.375]*4096, [-.25]*4096)),
+         pcm=pcm("crÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â©neau-stereo.f32", [.375]*4096, [-.25]*4096)),
     dict(id=2, rate=24000, frames=4096, channels=1,
          pcm=pcm("mono.f32", [.25]*4096)),
 ]
@@ -133,7 +133,7 @@ failures.append("existing-output")
 
 # Same-name jobs must publish exactly one complete result. Exercise a
 # Unicode command-line path and compare it to the already verified PCM.
-shared = out / "concurrent-créneau.f32"
+shared = out / "concurrent-crÃƒÂ©neau.f32"
 children = [subprocess.Popen([str(candidate), "--offline", str(four), str(shared)],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(2)]
 try:
@@ -148,20 +148,44 @@ finally:
             child.wait(timeout=5)
 
 
-# Classic pitch is usable for research and its known differences are kept as
-# explicit partial reference results, outside the admitted exact comparisons.
+# Cover classic stretch and semitone shifts through the end of the source,
+# separately from the direct path.
 classic = []
 for name in ("mt-classic", "key-seven"):
     item = compare(name, (args.goldens / (name+".json")).resolve(), args.goldens / (name+".f32"))
-    assert item["firstDifferenceFrame"] is None or item["firstDifferenceFrame"] >= 28000, item
     classic.append(item)
     print(item, flush=True)
-status = "PASS" if all(row["byteExact"] for row in rows) else "FAIL"
-pitch_status = "PASS" if all(row["byteExact"] for row in classic) else "PARTIAL"
+# Independently render additional source-end cases through the native entry.
+for source_hz, speed, semis, loop in (
+    (24000, 1.2, 0, False), (44100, .82, 0, False),
+    (48000, 1., -5, False), (48000, 1.15, 4, True),
+):
+    name = f"classic-{source_hz}-{speed}-{semis}-{int(loop)}"
+    count = round(.32*source_hz)
+    stereo = pcm(name+"-input.f32",
+                 [.21*math.sin(2*math.pi*290*(-.0007+i/source_hz)) for i in range(count)],
+                 [.13*math.cos(2*math.pi*471*(.0002+i/source_hz)) for i in range(count)])
+    commands = [event(0, "alloc", id=1, frames=count, rate=source_hz),
+                event(0, "mt", on=True, studio=False),
+                event(0, "key", semis=semis),
+                event(0, "transport", pos=0, rate=speed, playing=True, at_ns=0)]
+    if loop:
+        commands.insert(2, event(0, "loop", active=True, startSec=.19, endSec=.32))
+    cfg=config_file(name, dict(rate=48000, channels=2, frames=24576, block=128,
+                     records=[dict(id=1, rate=source_hz, frames=count, channels=2, pcm=stereo)],
+                     events=commands))
+    ground=out/(name+"-reference.f32")
+    run(native, cfg, ground)
+    item=compare(name, cfg, ground)
+    classic.append(item)
+    print(item, flush=True)
+
+status = "PASS" if all(row["byteExact"] for row in [*rows, *classic]) else "FAIL"
+pitch_status = "PASS" if all(row["byteExact"] for row in classic) else "FAIL"
 report = dict(status=status, comparisons=rows, classicPitchParity=pitch_status,
               classicPitchObservations=classic, rejected=failures, sampleExactSplit=True,
               exclusivePublication=True,
               nativeSHA256=expected_native, candidateSHA256=hashlib.sha256(candidate.read_bytes()).hexdigest(),
               scope="Finite offline render. No device callback, live studio pitch or network validation.")
 (out / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-assert status == "PASS", rows
+assert status == "PASS", [row for row in [*rows, *classic] if not row["byteExact"]]

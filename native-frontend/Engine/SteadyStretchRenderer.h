@@ -41,14 +41,19 @@ public:
         }
         const auto right=query.right.empty()?query.left:query.right;
         const double position=read*query.trackRate;
+        // Grain read heads can run ahead of transport. Preserve the final PCM
+        // value inside the stretch path until the host stops the deck.
+        const auto readEndpoint=[](std::span<const float> samples,double location){
+            return cubicTrackSample(samples,std::min(location,static_cast<double>(samples.size()-1)));
+        };
         if(remaining>0){
             const double weight=.5-.5*std::cos(3.141592653589793*static_cast<double>(length-remaining)/static_cast<double>(length));
             const double previous=old*query.trackRate;
-            output.left=cubicTrackSample(query.left,previous)*(1-weight)+cubicTrackSample(query.left,position)*weight;
-            output.right=cubicTrackSample(right,previous)*(1-weight)+cubicTrackSample(right,position)*weight;
+            output.left=readEndpoint(query.left,previous)*(1-weight)+readEndpoint(query.left,position)*weight;
+            output.right=readEndpoint(right,previous)*(1-weight)+readEndpoint(right,position)*weight;
             old+=(1/query.outputRate)*pitchRate;--remaining;
         }else{
-            output.left=cubicTrackSample(query.left,position);output.right=cubicTrackSample(right,position);
+            output.left=readEndpoint(query.left,position);output.right=readEndpoint(right,position);
         }
         read+=(1/query.outputRate)*pitchRate;
         return output;

@@ -207,6 +207,16 @@ void render(const RenderJob& job,const File& destination) {
             if(!deck.epoch||!deck.playing){deck.steady=false;continue;}
             const double difference=std::abs(deck.speed-1);
             const bool stretch=deck.masterTempo&&!deck.studio&&(deck.keyRatio!=1||difference>(deck.steady?.0025:.005));
+            // The finite engine tests the raw forward transport at a block
+            // boundary. A grain can hit the end earlier than this position.
+            if(stretch&&!deck.loop.enabled&&deck.speed>0){
+                const double raw=deck.positionOffset+static_cast<double>(cursor)/job.rate*deck.speed;
+                if(raw*deck.sourceRate>=deck.lastSourceFrame+1){
+                    deck.playing=false;
+                    deck.steady=false;
+                    continue;
+                }
+            }
             deck.steady=stretch;deck.loop.nominalRate=deck.speed;
             for(std::size_t i=0;i<count;++i){
                 // Native finite render positions are offsets on the file clock.
