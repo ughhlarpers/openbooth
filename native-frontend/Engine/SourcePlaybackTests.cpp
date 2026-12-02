@@ -109,6 +109,47 @@ void colorEffects() {
     }
 }
 
+void crushAndNoise() {
+    using Color=ThreeBandChannelStrip::Color;
+    using Strip=ThreeBandChannelStrip;
+    std::array<float,128> left,right{},outL,outR,cueL,cueR;
+    for(std::size_t i=0;i<left.size();++i)left[i]=.0007f*static_cast<float>(i)-.03f;
+    Strip strip;
+    require(strip.reset(48000),"Crush reset");
+    Strip::Parameters p;
+    p.fader=1;
+    p.color=Color::crush;
+    p.colorAmount=.25;
+    p.colorParameter=0;
+    require(strip.process({left,right},{outL,outR},{cueL,cueR},p),"Crush strip");
+    for(std::size_t i=0;i<left.size();++i){
+        const auto expected=std::round(left[i-i%5]*8192)/8192;
+        require(outL[i]==expected&&cueL[i]==expected&&outR[i]==0&&cueR[i]==0,"Crush holds and quantizes each side before fader");
+    }
+    p.colorAmount=.5;
+    require(strip.process({left,right},{outL,outR},{cueL,cueR},p)&&outL==left,"Crush center restores exact dry");
+    left.fill(0);
+    p.fader=0;
+    p.color=Color::noise;
+    p.colorAmount=.75;
+    p.colorParameter=.5;
+    double power=0,stereoDelta=0;
+    for(int block=0;block<64;++block){
+        require(strip.process({left,right},{outL,outR},{cueL,cueR},p),"Noise strip");
+        if(block<32)continue;
+        for(std::size_t i=0;i<left.size();++i){
+            require(outL[i]==0&&outR[i]==0&&std::abs(cueL[i])<.4f&&std::abs(cueR[i])<.4f,
+                    "Noise remains bounded and obeys the programme fader");
+            power+=cueL[i]*cueL[i];
+            stereoDelta+=std::abs(cueL[i]-cueR[i]);
+        }
+    }
+    const auto rms=std::sqrt(power/4096);
+    require(rms>.045&&rms<.09&&stereoDelta>100,"Noise level and separate stereo sources");
+    p.colorParameter=0;
+    require(strip.process({left,right},{outL,outR},{cueL,cueR},p)&&cueL==left&&cueR==right,"Noise PARAM zero is dry");
+}
+
 void outputRouting() {
     for(double rate : {44100.,48000.,96000.}) for(int channels : {2,4}) {
         SourcePlayback engine(rate, trackFrames * 4 * sizeof(float));
@@ -473,8 +514,9 @@ int main() {
         liveJogControl();
         beatEffects();
         colorEffects();
+        crushAndNoise();
         sourceDeadlines();
-        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; Filter and Sweep impulses on programme and private cue; timed transport, loop, cancellation and replacement");
+        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; Filter, Sweep, Crush and Noise on programme and private cue; timed transport, loop, cancellation and replacement");
         return 0;
     } catch(const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

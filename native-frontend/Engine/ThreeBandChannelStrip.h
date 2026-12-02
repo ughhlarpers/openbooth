@@ -11,7 +11,7 @@ namespace syzygy::experimental {
 // Channel fader and output routing follow that tap.
 class ThreeBandChannelStrip {
 public:
-    enum class Color { off, sweep, filter };
+    enum class Color { off, crush, sweep, noise, filter };
     struct Parameters {
         double trim=.5,low=.5,mid=.5,high=.5,fader=0,curve=0;
         Color color = Color::off;
@@ -24,11 +24,12 @@ public:
             return true;
         }
     };
+    explicit ThreeBandChannelStrip(std::uint32_t deckSeed=0) noexcept : salt(deckSeed) {}
     struct Input {std::span<const float> left,right;};
     struct Output {std::span<float> left,right;};
     bool reset(double sampleRate)noexcept{
         if(!std::isfinite(sampleRate)||sampleRate<8000||sampleRate>192000)return false;
-        rate=sampleRate;filters={};colorFilters={};colorMode=Color::off;colorMix=0;
+        rate=sampleRate;filters={};resetColor();colorMode=Color::off;colorMix=0;
         initialized=false;previousTrim=previousFader=-1;return true;
     }
     bool process(Input input,Output programme,Output preFader,const Parameters& p)noexcept{
@@ -68,15 +69,14 @@ public:
             for(std::size_t channel=0;channel<2;++channel){
                 double value=source[channel]*(oldTrim+trimStep*static_cast<double>(i+1));
                 for(std::size_t band=0;band<3;++band){const double filtered=filters[band][channel].run(value);if(db[band]!=0)value=filtered;}
-                if(colorMix>0){
-                    const double filtered=colorFilters[channel].run(value);
-                    value+=(filtered-value)*colorMix;
-                }
+                if(colorMix>0)value=applyColor(channel,value);
                 if(!std::isfinite(value)||std::abs(value)>std::numeric_limits<float>::max()){reset(rate);quiet();return false;}
                 (channel?preFader.right:preFader.left)[i]=static_cast<float>(value);
                 value*=oldFade+fadeStep*static_cast<double>(i+1);
                 (channel?programme.right:programme.left)[i]=static_cast<float>(std::clamp(value,-1.5,1.5));
             }
+            if(colorMode==Color::crush&&++crushPhase>=crushPeriod)crushPhase=0;
+            if(colorMode==Color::noise)noiseFade+=(1-noiseFade)*noiseFadeStep;
         }
         return true;
     }
@@ -94,11 +94,36 @@ private:
             else{const double d=gain+1+(gain-1)*c+beta;b0=gain*(gain+1-(gain-1)*c+beta)/d;b1=2*gain*(gain-1-(gain+1)*c)/d;b2=gain*(gain+1-(gain-1)*c-beta)/d;a1=-2*(gain-1+(gain+1)*c)/d;a2=(gain+1+(gain-1)*c-beta)/d;}
         }
     };
+    void resetColor() noexcept {
+        colorFilters={};
+        held={};
+        crushPhase=0;
+        noiseFade=0;
+        noiseState={0x9e3779b9u+salt*67u,0x85ebca6bu+salt*101u};
+    }
+
+    double applyColor(std::size_t channel,double value) noexcept {
+        auto& filter=colorFilters[channel];
+        if(colorMode==Color::crush){
+            if(crushPhase==0)held[channel]=std::round(value*quantization)/quantization;
+            return colorPositive?filter.run(held[channel]):held[channel];
+        }
+        if(colorMode==Color::noise){
+            auto& state=noiseState[channel];
+            state^=state<<13;
+            state^=state>>17;
+            state^=state<<5;
+            const double white=static_cast<double>(state)/2147483648.-1;
+            return value+filter.run(white)*colorMix*noiseFade;
+        }
+        return value+(filter.run(value)-value)*colorMix;
+    }
+
     void prepareColor(const Parameters& p) noexcept {
         const bool positive=p.colorAmount>.5;
         const double strength=std::abs(2*p.colorAmount-1);
         const auto mode=p.colorOn&&strength>.0021?p.color:Color::off;
-        if(mode!=colorMode||positive!=colorPositive)colorFilters={};
+        if(mode!=colorMode||positive!=colorPositive)resetColor();
         else if(p.colorAmount==colorAmount&&p.colorParameter==colorParameter)return;
         colorMode=mode;
         colorPositive=positive;
@@ -107,13 +132,40 @@ private:
         colorMix=0;
         if(mode==Color::off)return;
 
-        // Settled r45 strip responses are biquads. The filter sweeps from
-        // 20 Hz through 20 kHz on either side, with PARAM setting resonance.
+        // Crush uses a sample hold and a quantizer on both sides, with a
+        // high-pass on the clockwise side for the thinner digital sound.
+        if(mode==Color::crush){
+            // Keep decimal knob steps at their intended integer hold boundaries.
+            crushPeriod=1+static_cast<unsigned>(strength*(8+32*colorParameter)+1e-9);
+            const int lostBits=static_cast<int>(std::round(strength*(3+std::floor(7*colorParameter))));
+            quantization=static_cast<double>(1u<<(15-lostBits));
+            colorMix=1;
+            if(!positive)return;
+        }
+
         const bool sweep=mode==Color::sweep;
-        const double hz=sweep?80*std::pow(125.,colorParameter):
-            (positive?20.:20000.)*std::pow(1000.,positive?strength:-strength);
-        const double q=sweep?(positive?.7*std::pow(8/.7,strength):.35*std::pow(6/.35,1-strength)):
-            .707+1.543*std::pow(colorParameter,2.4);
+        double hz=0,q=.707;
+        switch(mode){
+            case Color::filter:
+                hz=(positive?20.:20000.)*std::pow(1000.,positive?strength:-strength);
+                q+=1.543*std::pow(colorParameter,2.4);
+                colorMix=1;
+                break;
+            case Color::sweep:
+                hz=80*std::pow(125.,colorParameter);
+                q=positive?.7*std::pow(8/.7,strength):.35*std::pow(6/.35,1-strength);
+                colorMix=std::min(1.,8*strength);
+                break;
+            case Color::crush:
+                hz=100*std::pow(120.,strength);
+                break;
+            case Color::noise:
+                hz=positive?90+19910*strength*strength*strength:40*std::pow(60.,1-strength);
+                colorMix=(positive?.5:.38)*strength*colorParameter;
+                noiseFadeStep=1-std::exp(-1/(.012*rate));
+                break;
+            default:return;
+        }
         const double angle=6.283185307179586*std::min(hz,rate*.49)/rate;
         const double c=std::cos(angle),alpha=std::sin(angle)/(2*q),norm=1/(1+alpha);
         const double edge=(1+(positive?c:-c))*.5;
@@ -129,7 +181,7 @@ private:
                 biquad.b1=(positive?-2:2)*biquad.b0;
             }
         }
-        colorMix=sweep?std::min(1.,8*strength):1.;
+
     }
 
     std::array<std::array<Biquad,2>,3> filters;
@@ -137,6 +189,11 @@ private:
     Color colorMode=Color::off;
     double colorAmount=.5,colorParameter=.5,colorMix=0;
     bool colorPositive=false;
+    const std::uint32_t salt;
+    std::array<std::uint32_t,2> noiseState{};
+    std::array<double,2> held{};
+    unsigned crushPhase=0,crushPeriod=1;
+    double quantization=32768,noiseFade=0,noiseFadeStep=0;
     std::array<double,3> smooth{.5,.5,.5};
     double rate=48000,smoothAlpha=0,previousTrim=-1,previousFader=-1;
     bool initialized=false;

@@ -21,7 +21,8 @@ private:
     std::array<std::array<Block,2>,4> raw;
     Block channelL,channelR,preL,preR,sumL,sumR,cueL,cueR,phoneL,phoneR;
     Block sendL,sendR;
-    std::array<ThreeBandChannelStrip,4> strips;
+    std::array<ThreeBandChannelStrip,4> strips{
+        ThreeBandChannelStrip{0},ThreeBandChannelStrip{1},ThreeBandChannelStrip{2},ThreeBandChannelStrip{3}};
     std::unique_ptr<BeatDelay> delay;
     std::array<std::uint64_t,4> epochs{},identities{};
     StereoMasterLimiter programmeLimiter,phonesLimiter;

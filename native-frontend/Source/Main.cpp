@@ -1427,7 +1427,7 @@ public:
                 double pausedPosition=0;
                 int64 pauseDeadline=0;
                 var interruptedRecording;
-                bool recoveredRecording=false,colorFilter=false,colorSweep=false,colorNeutral=false;
+                bool recoveredRecording=false,colorFilter=false,colorSweep=false,colorNeutral=false,colorCrush=false,colorNoise=false;
             };
             auto checks=std::make_shared<Checks>();
             const auto began=Time::getMillisecondCounterHiRes();
@@ -1441,7 +1441,7 @@ public:
                     {"recordedProgrammeOnly",checks->recorded},{"liveLoopEdit",checks->loop},{"liveMasterTempo",checks->tempo},{"liveNudge",checks->nudge},
                     {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"sourcePingPong",checks->pingPong},{"sourceSpiral",checks->spiral},{"timedWait",checks->waited},{"timedPause",checks->timed},{"wavFrames",checks->frames},{"recording",recording},
                     {"interruptedRecording",checks->interruptedRecording},{"recoveredRecording",checks->recoveredRecording},
-                    {"sourceColorFilter",checks->colorFilter},{"sourceColorSweep",checks->colorSweep},{"sourceColorNeutral",checks->colorNeutral}}));
+                    {"sourceColorFilter",checks->colorFilter},{"sourceColorSweep",checks->colorSweep},{"sourceColorNeutral",checks->colorNeutral},{"sourceColorCrush",checks->colorCrush},{"sourceColorNoise",checks->colorNoise}}));
                 if(!ok)setApplicationReturnValue(1);quit();
             };
             testTimer=std::make_unique<CallbackTimer>();
@@ -1614,6 +1614,20 @@ public:
                     checks->step=27;
                 }else if(checks->step==27&&std::abs(state.programmePeak-.125)<1e-6&&std::abs(phones-.125)<1e-6&&state.mainsPeak==0){
                     checks->colorNeutral=true;
+                    booth->fx.color.select[2].onClick();
+                    booth->channels[0].filter.setValue(1,sendNotificationSync);
+                    checks->step=28;
+                }else if(checks->step==28&&state.decks[0].playing&&state.programmePeak<.001&&phones<.001){
+                    checks->colorCrush=true;
+                    booth->fx.color.select[4].onClick();
+                    booth->fx.color.parameter.setValue(.5,sendNotificationSync);
+                    booth->channels[0].filter.setValue(.75,sendNotificationSync);
+                    checks->step=29;
+                }else if(checks->step==29&&state.programmePeak>.16&&phones>.16&&state.mainsPeak==0){
+                    checks->colorNoise=true;
+                    booth->fx.color.parameter.setValue(0,sendNotificationSync);
+                    checks->step=30;
+                }else if(checks->step==30&&std::abs(state.programmePeak-.125)<1e-6&&std::abs(phones-.125)<1e-6){
                     finish(true,"Desktop source playback, recovery and Sound Color FX verified");
                 }
             };

@@ -393,7 +393,9 @@ private:
             else if(name=="colorOn")strip.colorOn=value>=.5;
             else if(name=="colorType"){
                 using Color=experimental::ThreeBandChannelStrip::Color;
-                strip.color=value==5?Color::filter:value==3?Color::sweep:Color::off;
+                constexpr std::array modes{Color::off,Color::off,Color::crush,Color::sweep,Color::noise,Color::filter};
+                strip.color=value>=0&&value<modes.size()&&std::floor(value)==value
+                    ?modes[static_cast<std::size_t>(value)]:Color::off;
             }else return;
             if(!source->channel(i,strip))throw std::runtime_error("Source mixer queue rejected a control");
         }else if(name=="gain"){
