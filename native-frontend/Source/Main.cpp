@@ -38,8 +38,15 @@
 
 using namespace juce;
 namespace {
-File resources() { return File::getSpecialLocation(File::currentExecutableFile).getParentDirectory(); }
-File nodeFile(){return resources().getChildFile(
+File executableDirectory() { return File::getSpecialLocation(File::currentExecutableFile).getParentDirectory(); }
+File resources() {
+   #if JUCE_MAC
+    return executableDirectory().getSiblingFile("Resources");
+   #else
+    return executableDirectory();
+   #endif
+}
+File nodeFile(){return executableDirectory().getChildFile(
    #if JUCE_WINDOWS
     "node.exe"
    #else
@@ -187,13 +194,7 @@ bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,con
         const auto temporary = tempRoot.getNonexistentChildFile("analysis", ".json");
         result->analysisWorkerInvoked=true;
         ChildProcess process;
-        const auto node = resources().getChildFile(
-           #if JUCE_WINDOWS
-            "node.exe"
-           #else
-            "node"
-           #endif
-        );
+        const auto node = nodeFile();
         if (!process.start(StringArray{node.getFullPathName(), resources().getChildFile("analyze.cjs").getFullPathName(),
                 result->pcm.getFullPathName(), String(result->sampleRate), String(result->frames),
                 String(result->channels), result->identity, temporary.getFullPathName(),result->prepared?"wave-only":"full"}, 0))

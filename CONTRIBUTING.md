@@ -37,6 +37,19 @@ node --test services/private/server.test.mjs services/private/public.test.mjs
 
 **Windows desktop changes** need Visual Studio 2022 Build Tools with C++ x64, CMake 3.22 or newer, JUCE 8.0.12, Python 3, and Node 24 with SQLite support. The development build also needs the verified engine runtime and identity policy from a maintainer. Run `python native-frontend/tools/build.py --help` for the exact dependency flags. The buildable engine is part of the work toward the public source release.
 
+**macOS desktop changes** need Xcode, CMake 3.22 or newer, JUCE 8.0.12, Python 3, a standalone Node 24 binary matching the target Mac, and the maintainer's source identity policy. Use a fresh build directory and pass `--source-only` to build the app with the source audio engine.
+
+```sh
+python3 native-frontend/tools/build.py --source-only --juce /path/to/JUCE \
+  --node /path/to/node/bin/node --source-policy /path/to/product-identity-policy.json \
+  --build builds/macos-native
+python3 native-frontend/tools/room-transport-acceptance.py \
+  --exe "builds/macos-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview" \
+  --out test-output/macos-room-transport
+```
+
+The builder prints the development app path. Node lives beside the app executable and the JavaScript workers live in the bundle's Resources directory. This macOS package uses the authenticated room relay. The direct peer add-on, Developer ID signing, notarization, and physical audio and MIDI checks remain separate from this build.
+
 Test with an isolated profile and synthetic audio. Report whether you used loopback, simulation, or physical devices. For performance changes, compare the baseline and candidate under the same load. Keep credentials, user profiles, real recordings, and private test evidence off GitHub.
 
 ## Send a change
