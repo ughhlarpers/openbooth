@@ -17,16 +17,27 @@ class ProgrammeRecorder {
     std::atomic<bool> active{false},stopping{false};
     std::atomic<unsigned> producers{0};
     std::atomic<uint64_t> epoch{0};
-    std::atomic<juce::int64> accepted{0},written{0},dropped{0};
+    std::atomic<juce::int64> accepted{0},written{0},dropped{0},rejected{0};
+    std::atomic<bool> inputClosed{false},lossKnown{false};
     std::atomic<int> fault{0};
-    void fail(int reason,juce::int64 count=0,bool signalConsumer=true){int expected=0;fault.compare_exchange_strong(expected,reason);dropped+=count;active=false;stopping=true;if(signalConsumer)wake.signal();}
+    void fail(int reason,juce::int64 count=0,bool signalConsumer=true){int expected=0;if(!fault.compare_exchange_strong(expected,reason))return;
+        if(reason==1||reason==3)rejected+=count;
+        lossKnown=inputClosed.load();
+        dropped+=count;active=false;stopping=true;if(signalConsumer)wake.signal();}
 public:
     ~ProgrammeRecorder(){stop();}
     bool running()const{return active.load();}
     bool failed()const{return fault.load()!=0;}
     juce::int64 framesAccepted()const{return accepted.load();}
     juce::var report()const{const int code=fault.load();const char* why=code==1?"Recording queue overflow":code==2?"Recording write or flush failed":code==3?"Invalid programme samples":code==4?"Programme source interrupted; recording incomplete":"";
-        return object({{"status",code?"FAIL":"PASS"},{"acceptedFrames",accepted.load()},{"writtenFrames",written.load()},{"droppedFrames",std::max(dropped.load(),accepted.load()-written.load())},{"error",why},{"sourceInterrupted",code==4},{"lossCountKnown",code!=4}});}
+        // droppedFrames is kept for existing readers: admission rejections plus
+        // accepted-but-unwritten frames, whichever is larger. It is not total
+        // take loss; frames offered after admission closes are not observed.
+        // New readers use rejectedFrames, takeIncomplete and lossCountKnown.
+        return object({{"status",code?"FAIL":"PASS"},{"acceptedFrames",accepted.load()},{"writtenFrames",written.load()},
+            {"rejectedFrames",rejected.load()},{"droppedFrames",std::max(dropped.load(),accepted.load()-written.load())},
+            {"error",why},{"sourceInterrupted",code==4},{"takeIncomplete",code!=0},
+            {"lossCountKnown",code==0?true:lossKnown.load()}});}
     // A broken child/tap source can truncate a valid WAV without losing any
     // already accepted frames. Preserve them, but never report a complete take.
     void sourceFailed(){if(active.load())fail(4);}
@@ -36,7 +47,7 @@ public:
         juce::WavAudioFormat format;auto writer=format.createWriterFor(stream,juce::AudioFormatWriterOptions{}.withSampleRate(rate).withNumChannels(2).withBitsPerSample(32));
         if(!writer)throw std::runtime_error("Cannot create stereo Float32 WAV writer");startWriter(std::move(writer));}
     void startWriter(std::unique_ptr<juce::AudioFormatWriter> writer){stop();if(!writer||writer->getNumChannels()!=2)throw std::runtime_error("Recording requires a stereo writer");
-        samples.setSize(2,capacity);fifo.reset();accepted=0;written=0;dropped=0;fault=0;stopping=false;++epoch;active=true;
+        samples.setSize(2,capacity);fifo.reset();accepted=0;written=0;dropped=0;rejected=0;inputClosed=false;lossKnown=false;fault=0;stopping=false;++epoch;active=true;
         try{disk=std::thread([this,writer=std::move(writer)]()mutable{juce::int64 flushed=0;try{
             while(!stopping||producers.load()!=0||fifo.getNumReady()>0){int a=0,n=0,b=0,m=0;fifo.prepareToRead(8192,a,n,b,m);
                 if(!n&&!m){wake.wait(20);continue;}
@@ -60,7 +71,7 @@ public:
         fifo.finishedWrite(count);accepted+=count;if(signalConsumer)wake.signal();}
     // Close sample admission now; draining/joining remains a disk-worker job.
     // A producer already admitted before this boundary may finish its block.
-    void endInput(){active=false;++epoch;stopping=true;wake.signal();}
+    void endInput(){inputClosed=true;active=false;++epoch;stopping=true;wake.signal();}
     void stop(){endInput();while(producers.load()!=0)std::this_thread::yield();if(disk.joinable())disk.join();samples.setSize(0,0);}
 };
 }
