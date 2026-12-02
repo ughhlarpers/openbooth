@@ -20,3 +20,14 @@ jobs:
         with:
           node-version: '24'
       - run: node --test services/private/server.test.mjs services/private/public.test.mjs
+      - name: Exercise the staged relay runtime and POSIX helper
+        run: |
+          staging="$RUNNER_TEMP/relay-runtime"
+          network="$staging/native-frontend/Network"
+          PYTHONPATH=native-frontend/tools python3 -c 'import sys; from pathlib import Path; from network_runtime import stage_network; stage_network(Path("native-frontend/Network"), Path(sys.argv[1]), native_peer=False)' "$network"
+          test ! -e "$network/vendor/rtc"
+          cp native-frontend/Network/room-client.test.mjs "$network/"
+          ln -s "$PWD/services" "$staging/services"
+          node --test "$network/room-client.test.mjs"
+          c++ -std=c++20 -Wall -Wextra -Werror -O2 -pthread native-frontend/tools/posix-room-process-test.cpp -o "$RUNNER_TEMP/posix-room-test"
+          "$RUNNER_TEMP/posix-room-test" "$(command -v node)" "$network/room-client.mjs"

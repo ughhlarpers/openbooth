@@ -1,0 +1,54 @@
+name: Native Windows development build
+
+on:
+  pull_request:
+    paths:
+      - 'native-frontend/**'
+      - '.github/workflows/native-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-windows-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  clean-source:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: juce-framework/JUCE
+          ref: 29396c22c93392d6738e021b83196283d6e4d850 # 8.0.12
+          path: ci-juce
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Build from source with no private runtime or policy
+        run: |
+          $node = (Get-Command node.exe).Source
+          node --input-type=module -e "import {DatabaseSync} from 'node:sqlite'; new DatabaseSync(':memory:').close();"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python native-frontend/tools/build.py --source-only --juce ci-juce --node "$node" --build ci-native
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $app = 'ci-native/SyzygyNative_artefacts/Release'
+          $evidence = Get-Content "$app/build-evidence.json" -Raw | ConvertFrom-Json
+          if ($evidence.engineMode -ne 'source-only' -or $evidence.sourceIdentity.status -ne 'NOT_RUN') {
+            throw 'Expected a clean source-only build with no private policy input'
+          }
+          if (Test-Path "$app/syzygy-engine-x64.exe") { throw 'Found a legacy engine in the source build' }
+          Get-FileHash "$app/Syzygy Native Preview.exe"
+      - name: Check profile isolation, MIDI Learn and room supervision
+        run: |
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          python native-frontend/tools/profile-isolation-acceptance.py --exe "$exe" --out ci-evidence/profile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python native-frontend/tools/room-transport-acceptance.py --exe "$exe" --out ci-evidence/room
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

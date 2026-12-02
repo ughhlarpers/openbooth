@@ -16,7 +16,7 @@ Windows development builds have automated playback, recording, library, MIDI, an
 
 ## Open-source release
 
-Syzygy's goal is a fully open-source application that anyone can build and contribute to. The current development build still uses a separately supplied native audio runtime. The source release will need a buildable engine, documented dependencies and a project license.
+Syzygy's goal is a fully open-source application that anyone can build and contribute to. The native development build can compile its audio engine from source. Compatibility builds also support a separately supplied legacy engine. See the contribution guide for build dependencies. A project license and release validation are still pending.
 
 ## Join development
 
