@@ -132,7 +132,7 @@ void SharedSession::start(const juce::File& node,const juce::File& script,const 
 void SharedSession::stop(){followTimer.stopTimer();stopTimer();enabled=false;connected=false;memberNames=juce::var{};cursors.clear();cursorSequence=0;bridge.stop();journal.clear();timelines.clear();cues.clear();jogs.clear();grids.clear();follows.clear();followAppliedCount=followDeferredCount=0;peers.clear();compatible.clear();jogModePeers.clear();boots.clear();authority.clear();seeded=false;sequence=0;phase="offline";receivedControls=lateControls=farFutureDrops=binaryFallbackMessages=0;lateControlMaxMs=0;roundTrips.clear();freshControlLateness.clear();}
 void SharedSession::disconnect(){followTimer.stopTimer();connected=false;enabled=false;cursors.clear();stopTimer();phase="offline";peers.clear();compatible.clear();jogModePeers.clear();clock.peerCount=0;bridge.send(object({{"t","quit"}}));notify();}
 void SharedSession::reconnect(){bridge.send(object({{"t","reconnect"}}));}
-void SharedSession::requestTransportEvidence(){transportEvidence={};bridge.send(object({{"t","transport-evidence"}}));}
+void SharedSession::requestTransportEvidence(){transportEvidence=juce::var{};bridge.send(object({{"t","transport-evidence"}}));}
 void SharedSession::handoff(const juce::String& peer){bridge.send(object({{"t","handoff"},{"peer",peer}}));}
 void SharedSession::control(const juce::String& path,double value,std::optional<double> at){
         if(!enabled||!validSharedControlValue(path,value))return;
