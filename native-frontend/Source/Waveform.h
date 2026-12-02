@@ -151,6 +151,9 @@ private:
         // A view owns at most one 16 MiB raster; extreme geometry keeps the
         // existing path painter instead of allocating an unbounded image.
         if(w<=0||h<=0||static_cast<int64_t>(w)*h>4*1024*1024){
+            // Do not keep the previous size's image alive when the view grows
+            // past the bounded-raster limit.
+            waveRaster={};rasterScale=0;rasterStart=0;rasterSpan=0;
             drawWaveLayer(g,span,start,width);
             rememberWindow(span,start,scale,width,getHeight());
             return;
