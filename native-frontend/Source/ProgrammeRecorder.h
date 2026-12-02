@@ -19,7 +19,7 @@ class ProgrammeRecorder {
     std::atomic<uint64_t> epoch{0};
     std::atomic<juce::int64> accepted{0},written{0},dropped{0};
     std::atomic<int> fault{0};
-    void fail(int reason,juce::int64 count=0){int expected=0;fault.compare_exchange_strong(expected,reason);dropped+=count;active=false;stopping=true;wake.signal();}
+    void fail(int reason,juce::int64 count=0,bool signalConsumer=true){int expected=0;fault.compare_exchange_strong(expected,reason);dropped+=count;active=false;stopping=true;if(signalConsumer)wake.signal();}
 public:
     ~ProgrammeRecorder(){stop();}
     bool running()const{return active.load();}
@@ -49,15 +49,15 @@ public:
             }catch(...){fail(2);}
             writer.reset();active=false;
         });}catch(...){stop();throw;}}
-    void push(const float* left,const float* right,int count){if(count<=0)return;const auto generation=epoch.load();if(!active)return;++producers;
+    void push(const float* left,const float* right,int count,bool signalConsumer=true){if(count<=0)return;const auto generation=epoch.load();if(!active)return;++producers;
         struct Release {std::atomic<unsigned>& value;~Release(){--value;}} release{producers};
         if(!active||epoch.load()!=generation)return;
-        if(count>capacity-1||fifo.getFreeSpace()<count){fail(1,count);return;}
-        for(int i=0;i<count;++i)if(!std::isfinite(left[i])||!std::isfinite(right[i])){fail(3,count);return;}
+        if(count>capacity-1||fifo.getFreeSpace()<count){fail(1,count,signalConsumer);return;}
+        for(int i=0;i<count;++i)if(!std::isfinite(left[i])||!std::isfinite(right[i])){fail(3,count,signalConsumer);return;}
         int a=0,n=0,b=0,m=0;fifo.prepareToWrite(count,a,n,b,m);
-        if(n+m!=count){fail(1,count);return;}
+        if(n+m!=count){fail(1,count,signalConsumer);return;}
         for(int channel=0;channel<2;++channel){const auto* source=channel?right:left;if(n)juce::FloatVectorOperations::copy(samples.getWritePointer(channel,a),source,n);if(m)juce::FloatVectorOperations::copy(samples.getWritePointer(channel,b),source+n,m);}
-        fifo.finishedWrite(count);accepted+=count;wake.signal();}
+        fifo.finishedWrite(count);accepted+=count;if(signalConsumer)wake.signal();}
     // Close sample admission now; draining/joining remains a disk-worker job.
     // A producer already admitted before this boundary may finish its block.
     void endInput(){active=false;++epoch;stopping=true;wake.signal();}

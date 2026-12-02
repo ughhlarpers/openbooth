@@ -5,13 +5,18 @@ NATIVE=pathlib.Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser()
 p.add_argument('--juce',required=True,type=pathlib.Path)
 p.add_argument('--cmake',default='cmake')
-p.add_argument('--engine',required=True,type=pathlib.Path)
+runtime=p.add_mutually_exclusive_group(required=True)
+runtime.add_argument('--engine',type=pathlib.Path)
+runtime.add_argument('--source-only',action='store_true',help='Build the desktop with source audio and no legacy engine executable')
 p.add_argument('--node',required=True,type=pathlib.Path)
 p.add_argument('--redist',type=pathlib.Path,help='Optional Microsoft VC143 x64 CRT directory for app-local runtime DLLs')
 p.add_argument('--build',required=True,type=pathlib.Path)
 p.add_argument('--policy-tests',action='store_true',help='Also build the separate non-shipping policy test executable')
 p.add_argument('--source-policy',type=pathlib.Path,default=NATIVE.parent/'provenance/product-identity-policy.json',help='Non-shipping source identity policy; checked before compilation')
 a=p.parse_args(); build=a.build.resolve()
+output=build/'SyzygyNative_artefacts'/'Release'
+if a.source_only and (output/'syzygy-engine-x64.exe').exists():
+ raise SystemExit('Choose a clean build path without a legacy engine for --source-only')
 
 identity_report=build/'source-identity.json'
 subprocess.run([sys.executable,str(NATIVE/'tools/check-source-identity.py'),
@@ -21,14 +26,15 @@ def source_files():
  return {f.relative_to(NATIVE).as_posix():hashlib.sha256(f.read_bytes()).hexdigest() for f in NATIVE.rglob('*') if f.is_file() and '__pycache__' not in f.parts}
 subprocess.run([sys.executable,str(NATIVE/'tools/check-rtc-dependency.py')],check=True)
 sources=source_files()
-engine_hash=hashlib.sha256(a.engine.read_bytes()).hexdigest()
-if engine_hash!='b51973375012e3370bdcbfa638c4898dae86e36ec43b34300fbaad1d1e2f368f':
+engine_hash=hashlib.sha256(a.engine.read_bytes()).hexdigest() if a.engine else None
+if a.engine and engine_hash!='b51973375012e3370bdcbfa638c4898dae86e36ec43b34300fbaad1d1e2f368f':
  raise SystemExit('Refusing to bundle a changed native engine')
 subprocess.run([a.cmake,'-S',str(NATIVE),'-B',str(build),
- '-G','Visual Studio 17 2022','-A','x64',f'-DJUCE_SOURCE_DIR={a.juce.resolve()}'],check=True)
+ '-G','Visual Studio 17 2022','-A','x64',f'-DJUCE_SOURCE_DIR={a.juce.resolve()}',f'-DSYZYGY_SOURCE_ONLY={"ON" if a.source_only else "OFF"}'],check=True)
 subprocess.run([a.cmake,'--build',str(build),'--config','Release','--parallel','4','--target','SyzygyNative',*(['SyzygyPolicyTests'] if a.policy_tests else [])],check=True)
-output=build/'SyzygyNative_artefacts'/'Release'
-shutil.copy2(a.engine,output/'syzygy-engine-x64.exe');shutil.copy2(a.node,output/'node.exe')
+if a.engine:
+ shutil.copy2(a.engine,output/'syzygy-engine-x64.exe')
+shutil.copy2(a.node,output/'node.exe')
 if a.redist:
  for name in ('vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll'):
   shutil.copy2(a.redist/name,output/name)
@@ -47,8 +53,8 @@ if hashlib.sha256(a.source_policy.read_bytes()).hexdigest()!=source_identity['po
 worker=(NATIVE/'Library/analysis-worker.cjs').read_text(encoding='utf-8')
 (output/'build-evidence.json').write_text(json.dumps({'nativeJUCE':True,'chromium':False,
  'juceCommit':subprocess.check_output(['git','-C',str(a.juce),'rev-parse','HEAD'],text=True).strip(),
- 'engineSHA256':engine_hash,'analysisWorkerSHA256':hashlib.sha256(worker.encode()).hexdigest(),
+ 'engineMode':'source-only' if a.source_only else 'pinned-live','engineSHA256':engine_hash,'analysisWorkerSHA256':hashlib.sha256(worker.encode()).hexdigest(),
  'sourceFiles':sources,'sourceIdentity':source_identity,
- 'stage':'native audio diagnostics checkpoint 0.10.1: fixed-size engine starvation/lost-time/stretch counters and explicit stereo quality evidence; native syncui-18/service 21, runtime DSP/clock/servo unchanged. Known held-scratch DC and stereo nudge quality remain open',
+ 'stage':'source-built desktop finite rendering without live audio' if a.source_only else 'native audio diagnostics checkpoint 0.10.1: fixed-size engine starvation/lost-time/stretch counters and explicit stereo quality evidence; native syncui-18/service 21, runtime DSP/clock/servo unchanged. Known held-scratch DC and stereo nudge quality remain open',
  'files':{f.relative_to(output).as_posix():hashlib.sha256(f.read_bytes()).hexdigest() for f in output.rglob('*') if f.is_file() and f.name!='build-evidence.json'}},indent=2),encoding='utf-8')
 print(output)
