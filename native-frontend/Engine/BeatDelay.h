@@ -7,10 +7,10 @@
 
 namespace syzygy::experimental {
 // Stereo beat delay with one post-fader send and a wet-only return. Timing,
-// smoothing and feedback follow the retained mixer reference for Delay/Echo.
+// smoothing and feedback follow the retained beat effect reference.
 class BeatDelay {
 public:
-    enum class Mode { bypass, delay, echo };
+    enum class Mode { bypass, delay, echo, pingPong, spiral };
     struct Settings {
         Mode mode = Mode::bypass;
         bool on = false;
@@ -22,7 +22,8 @@ public:
     explicit BeatDelay(double sampleRate)
         : rate(sampleRate), ringSize(static_cast<std::size_t>(std::ceil(4*rate))+2),
           delayLines{std::vector<float>(ringSize),std::vector<float>(ringSize)},
-          onStep(1-std::exp(-1/(.005*rate))), routeStep(1-std::exp(-1/(.008*rate))) {
+          onStep(1-std::exp(-1/(.005*rate))), routeStep(1-std::exp(-1/(.008*rate))),
+          spiralStep(1-std::exp(-1/(.15*rate))) {
         for(auto& channel:split){
             channel[0].set(250,rate);
             channel[1].set(3500,rate);
@@ -40,7 +41,8 @@ public:
         settings=next;
         if(settings.mode==Mode::bypass||(!settings.on&&history==0))return false;
         const double seconds=settings.beatSeconds*settings.beats*std::exp2((settings.time-.5)*2);
-        target=std::clamp(seconds,.001,4.)*rate;
+        const auto minimum=settings.mode==Mode::pingPong||settings.mode==Mode::spiral?.01:.001;
+        target=std::clamp(seconds,minimum,4.)*rate;
         if(distance==0)distance=target;
         return true;
     }
@@ -51,26 +53,29 @@ public:
         const double master=route(4);
         const std::array<double,2> sent{sentLeft+master*left,sentRight+master*right};
         const auto difference=target-distance;
-        if(std::abs(difference)>96){
+        if(settings.mode==Mode::spiral)distance+=difference*spiralStep;
+        else if(std::abs(difference)>96){
             prior=distance;
             distance=target;
             crossfade=0;
         }else distance+=difference*.0015;
         crossfade=std::min(1.,crossfade+1/(.03*rate));
         gate+=((settings.on?1.:0.)-gate)*onStep;
-        for(std::size_t side=0;side<2;++side){
-            const double selected=bandInput(side,sent[side]);
-            const double delayed=read(side,distance);
-            const auto wet=crossfade<1?std::lerp(read(side,prior),delayed,crossfade):delayed;
+        const std::array<double,2> selected{bandInput(0,sent[0]),bandInput(1,sent[1])};
+        const std::array<double,2> wet{readWet(0,1),readWet(1,settings.mode==Mode::pingPong?.5:1)};
+        if(settings.mode==Mode::pingPong){
+            const auto mono=.5*(selected[0]+selected[1])*gate;
+            delayLines[0][cursor]=static_cast<float>(mono+.55*wet[1]);
+            delayLines[1][cursor]=static_cast<float>(.55*wet[0]);
+        }else for(std::size_t side=0;side<2;++side){
             double feedback=0;
-            if(settings.mode==Mode::echo){
-                lowFeedback[side]+=(wet-lowFeedback[side])*.35;
-                if(std::abs(lowFeedback[side])<1e-20)lowFeedback[side]=0;
-                feedback=lowFeedback[side]*.6;
-            }
-            delayLines[side][cursor]=static_cast<float>(selected*gate+feedback);
-            (side?right:left)+=static_cast<float>(wet*settings.depth);
+            if(settings.mode==Mode::echo)feedback=.6*lowPassFeedback(side,wet[side],.35);
+            else if(settings.mode==Mode::spiral)
+                feedback=(.7+.28*settings.depth)*(wet[side]-lowPassFeedback(side,wet[side],.03));
+            delayLines[side][cursor]=static_cast<float>(selected[side]*gate+feedback);
         }
+        left+=static_cast<float>(wet[0]*settings.depth);
+        right+=static_cast<float>(wet[1]*settings.depth);
         if(++cursor==ringSize)cursor=0;
         history=std::min(ringSize,history+1);
     }
@@ -95,7 +100,7 @@ private:
     const double rate;
     const std::size_t ringSize;
     std::array<std::vector<float>,2> delayLines;
-    const double onStep,routeStep;
+    const double onStep,routeStep,spiralStep;
     Settings settings;
     std::size_t cursor=0,history=0;
     double gate=0,distance=0,target=0,prior=0,crossfade=1;
@@ -114,6 +119,18 @@ private:
         const auto mid=split[side][1].run(input-low);
         if(settings.bands==7)return input;
         return ((settings.bands&1)?low:0)+((settings.bands&2)?mid:0)+((settings.bands&4)?input-low-mid:0);
+    }
+
+    double lowPassFeedback(std::size_t side,double wet,double step) noexcept {
+        auto& state=lowFeedback[side];
+        state+=(wet-state)*step;
+        if(std::abs(state)<1e-20)state=0;
+        return state;
+    }
+
+    double readWet(std::size_t side,double ratio) const noexcept {
+        const auto current=read(side,distance*ratio);
+        return crossfade<1?std::lerp(read(side,prior*ratio),current,crossfade):current;
     }
 
     double read(std::size_t side,double age) const noexcept {

@@ -230,8 +230,8 @@ void liveJogControl() {
 
 void beatEffects() {
     using Mode=BeatDelay::Mode;
-    constexpr std::size_t distance=1024, observed=2304;
-    for(auto mode:{Mode::delay,Mode::echo})for(unsigned assignment:{1u,16u,2u}){
+    constexpr std::size_t distance=1024, observed=2688;
+    for(auto mode:{Mode::delay,Mode::echo,Mode::pingPong,Mode::spiral})for(unsigned assignment:{1u,16u,2u}){
         SourcePlayback engine(sampleRate,trackFrames*6*sizeof(float));
         auto first=track(1,0,0),second=track(2,0,0);
         first->left[0]=.25f;first->right[0]=-.125f;
@@ -265,9 +265,29 @@ void beatEffects() {
         const auto sentR=assignment==1?-.125f:assignment==2?.0625f:-.0625f;
         require(left[0]==.375f&&right[0]==-.0625f,"dry programme unchanged");
         require(left[distance-1]==0&&right[distance-1]==0,"no early wet sample");
-        require(close(left[distance],sentL*.5f)&&close(right[distance],sentR*.5f),"wet sample at beat offset");
-        const auto feedback=mode==Mode::echo?.35f*.6f:0.f;
-        require(close(left[distance*2],sentL*.5f*feedback)&&close(right[distance*2],sentR*.5f*feedback),"Echo feedback only");
+        if(mode==Mode::pingPong){
+            const auto mono=(sentL+sentR)*.5f;
+            require(close(left[distance],mono*.5f)&&right[distance]==0,"Ping Pong first repeat is left");
+            require(left[1536]==0&&close(right[1536],mono*.55f*.5f),"Ping Pong second repeat is right");
+            require(close(left[2560],mono*.55f*.55f*.5f)&&right[2560]==0,"Ping Pong feedback returns left");
+        }else{
+            require(close(left[distance],sentL*.5f)&&close(right[distance],sentR*.5f),"wet sample at beat offset");
+            const auto feedback=mode==Mode::echo?.35f*.6f:mode==Mode::spiral?.97f*(.7f+.28f*.5f):0.f;
+            require(close(left[distance*2],sentL*.5f*feedback)&&close(right[distance*2],sentR*.5f*feedback),
+                    "second repeat uses the selected feedback model");
+        }
+    }
+
+    BeatDelay effect(sampleRate);
+    BeatDelay::Settings settings;
+    settings.mode=Mode::echo;settings.on=true;settings.beats=.0625;
+    require(effect.prepare(settings),"start echo history");
+    for(int i=0;i<128;++i){float l=.25f,r=-.125f;effect.addReturn(l,r,0,0);}
+    settings.mode=Mode::spiral;
+    require(effect.prepare(settings),"switch to Spiral");
+    for(int i=0;i<2048;++i){
+        float l=0,r=0;effect.addReturn(l,r,0,0);
+        require(l==0&&r==0,"effect switch discards old history");
     }
 }
 
@@ -363,7 +383,7 @@ int main() {
         liveMasterTempo();
         liveJogControl();
         beatEffects();
-        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay/Echo sends and dry cue");
+        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue");
         return 0;
     } catch(const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

@@ -1420,7 +1420,7 @@ public:
             booth->decks[0].play.onClick();
             struct Checks {
                 int step=0;
-                bool recorded=false,privateCue=false,seek=false,loop=false,tempo=false,nudge=false,scratch=false,echo=false;
+                bool recorded=false,privateCue=false,seek=false,loop=false,tempo=false,nudge=false,scratch=false,echo=false,pingPong=false,spiral=false;
                 int64 frames=0;
                 double pausedPosition=0;
             };
@@ -1434,7 +1434,7 @@ public:
                     {"step",checks->step},{"audioDeviceOpened",false},{"legacyEngineLaunched",false},
                     {"privateCueSeparated",checks->privateCue},{"seekApplied",checks->seek},
                     {"recordedProgrammeOnly",checks->recorded},{"liveLoopEdit",checks->loop},{"liveMasterTempo",checks->tempo},{"liveNudge",checks->nudge},
-                    {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"wavFrames",checks->frames},{"recording",recording}}));
+                    {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"sourcePingPong",checks->pingPong},{"sourceSpiral",checks->spiral},{"wavFrames",checks->frames},{"recording",recording}}));
                 if(!ok)setApplicationReturnValue(1);quit();
             };
             testTimer=std::make_unique<CallbackTimer>();
@@ -1524,7 +1524,15 @@ public:
                     checks->step=14;
                 }else if(checks->step==14&&state.decks[0].playing&&state.programmePeak>.19&&state.mainsPeak==0&&phones==0){
                     checks->echo=true;
-                    finish(true,"Desktop source playback, stereo WAV and Echo verified");
+                    booth->fx.effect.setSelectedId(3,sendNotificationSync);
+                    checks->step=15;
+                }else if(checks->step==15&&state.programmePeak>.133&&state.programmePeak<.185&&state.mainsPeak==0&&phones==0){
+                    checks->pingPong=true;
+                    booth->fx.effect.setSelectedId(4,sendNotificationSync);
+                    checks->step=16;
+                }else if(checks->step==16&&state.programmePeak>.19&&state.mainsPeak==0&&phones==0){
+                    checks->spiral=true;
+                    finish(true,"Desktop source playback, stereo WAV and beat effects verified");
                 }
             };
             testTimer->startTimer(10);return;

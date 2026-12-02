@@ -353,7 +353,11 @@ private:
         const double value = m["value"];
         if(node=="fx"){
             using Mode=experimental::BeatDelay::Mode;
-            if(name=="fx")sourceFx.mode=value==0?Mode::delay:value==1?Mode::echo:Mode::bypass;
+            if(name=="fx"){
+                constexpr std::array available{Mode::delay,Mode::echo,Mode::pingPong,Mode::spiral};
+                sourceFx.mode=value>=0&&value<available.size()&&std::floor(value)==value
+                    ?available[static_cast<std::size_t>(value)]:Mode::bypass;
+            }
             else if(name=="on")sourceFx.on=value>=.5;
             else if(name=="beats")sourceFx.beats=value;
             else if(name=="depth")sourceFx.depth=value;
