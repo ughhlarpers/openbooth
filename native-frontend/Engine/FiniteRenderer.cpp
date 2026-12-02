@@ -1,5 +1,5 @@
 #include "FiniteRenderer.h"
-#include "DeckRenderHost.h"
+#include "ProgrammeRenderStage.h"
 #include "../Source/EngineFileHost.h"
 #include <filesystem>
 #include <map>
@@ -11,13 +11,14 @@ using namespace juce;
 
 constexpr std::size_t maxPcmBytes=512ull*1024*1024;
 constexpr std::size_t maxBlock=8192;
-enum class Action { allocate, gain, tempo, transport, loop, key };
+enum class Action { allocate, gain, strip, tempo, transport, loop, key };
 struct Event {
     Action action{};
     std::size_t frame=0, deck=0;
     std::uint64_t asset=0;
     double a=0,b=0;
     bool enabled=false,studio=false;
+    ThreeBandChannelStrip::Parameters strip;
 };
 struct Source {
     File file;
@@ -52,6 +53,7 @@ bool flag(const var& value) {
 struct RenderJob {
     double rate=0;
     std::size_t frames=0,block=0,bytes=0;
+    bool programme=false;
     std::map<std::uint64_t,Source> sources;
     std::vector<Event> events;
 
@@ -60,6 +62,11 @@ struct RenderJob {
         frames=integer(json["frames"],1,100000000);
         block=integer(json["block"],1,maxBlock);
         integer(json["channels"],2,2);
+        if(!json["mix"].isVoid()){
+            if(json["mix"].toString()!="programme"||block!=ProgrammeRenderStage::quantum)
+                throw std::runtime_error("Programme rendering requires 128-frame blocks");
+            programme=true;
+        }
         const auto* records=json["records"].getArray();
         const auto* commands=json["events"].getArray();
         if(!records||records->isEmpty()||records->size()>static_cast<int>(DeckRenderHost::assetCapacity)
@@ -83,6 +90,8 @@ struct RenderJob {
             Event event;
             event.frame=integer(row["frame"],0,frames-1);
             event.deck=integer(cmd["deck"],0,DeckRenderHost::deckCount-1);
+            if(programme&&event.frame%block!=0)
+                throw std::runtime_error("Programme controls must fall on a block boundary");
             if(!events.empty()&&event.frame<events.back().frame)throw std::runtime_error("Events must be sorted by frame");
             const auto kind=cmd["t"].toString();
             auto& state=validation[event.deck];
@@ -98,7 +107,11 @@ struct RenderJob {
                 if(!assigned[event.deck])throw std::runtime_error("A deck must be allocated before control events");
                 auto& source=sources.at(assigned[event.deck]);
                 const double duration=static_cast<double>(source.frames)/source.rate;
-                if(kind=="gain"){
+                if(kind=="strip"&&programme){
+                    event.action=Action::strip;
+                    event.strip={number(cmd["trim"],0,1),number(cmd["low"],0,1),number(cmd["mid"],0,1),
+                                 number(cmd["high"],0,1),number(cmd["fader"],0,1),number(cmd["curve"],0,1)};
+                }else if(kind=="gain"&&!programme){
                     event.action=Action::gain;
                     event.a=number(cmd["value"],0,1);
                 }else if(kind=="mt"){
@@ -168,6 +181,11 @@ void render(const RenderJob& job,const File& destination) {
     auto output=std::make_unique<FileOutputStream>(temporary.getFile());
     if(!output->openedOk())throw std::runtime_error("Cannot create finite PCM output");
     std::array<Deck,DeckRenderHost::deckCount> decks;
+    std::optional<ProgrammeRenderStage> stage;
+    if(job.programme)stage.emplace(*host);
+    ProgrammeRenderStage::SharedMix mix;
+    std::array<std::array<float,ProgrammeRenderStage::quantum>,6> buses;
+    const ProgrammeRenderStage::Buses busOutput{{buses[0],buses[1]},{buses[2],buses[3]},{buses[4],buses[5]}};
     std::array<std::vector<DeckSampleRenderer::Input>,DeckRenderHost::deckCount> plans;
     std::array<std::vector<float>,DeckRenderHost::deckCount*2> planes;
     std::vector<float> interleaved(job.block*2);
@@ -192,6 +210,7 @@ void render(const RenderJob& job,const File& destination) {
                         throw std::runtime_error("Could not bind source to deck");
                     break;
                 case Action::gain: deck.gain=event.a;break;
+                case Action::strip: mix.channels[event.deck]=event.strip;break;
                 case Action::tempo: deck.masterTempo=event.enabled;deck.studio=event.studio;break;
                 case Action::transport:
                     deck.positionOffset=event.a;deck.speed=event.b;deck.playing=event.enabled;
@@ -239,16 +258,26 @@ void render(const RenderJob& job,const File& destination) {
                 plan.steady=stretch;plan.loop=deck.loop;
             }
         }
-        if(!host->render(count,outputs,[&](const auto&,auto& supplied)noexcept{
+        const auto applyPlans=[&](const auto&,auto& supplied)noexcept{
             for(std::size_t d=0;d<decks.size();++d)
                 supplied[d]={decks[d].epoch,plans[d],decks[d].playing};
-        }))throw std::runtime_error("Source host rejected render");
-        for(std::size_t i=0;i<count;++i)for(std::size_t side=0;side<2;++side){
-            float sample=0;
-            for(std::size_t d=0;d<decks.size();++d)
-                sample+=static_cast<float>(planes[d*2+side][i]*decks[d].gain);
-            if(!std::isfinite(sample))throw std::runtime_error("Non-finite programme sample");
-            interleaved[i*2+side]=sample;
+        };
+        if(stage){
+            if(!stage->render(*host,mix,{},busOutput,applyPlans,count))
+                throw std::runtime_error("Programme stage rejected render");
+            for(std::size_t i=0;i<count;++i){
+                interleaved[i*2]=buses[0][i];
+                interleaved[i*2+1]=buses[1][i];
+            }
+        }else{
+            if(!host->render(count,outputs,applyPlans))throw std::runtime_error("Source host rejected render");
+            for(std::size_t i=0;i<count;++i)for(std::size_t side=0;side<2;++side){
+                float sample=0;
+                for(std::size_t d=0;d<decks.size();++d)
+                    sample+=static_cast<float>(planes[d*2+side][i]*decks[d].gain);
+                if(!std::isfinite(sample))throw std::runtime_error("Non-finite programme sample");
+                interleaved[i*2+side]=sample;
+            }
         }
         if(!output->write(interleaved.data(),count*2*sizeof(float)))throw std::runtime_error("Cannot write programme");
         cursor=end;

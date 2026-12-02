@@ -1203,13 +1203,21 @@ public:
             records.add(syzygy::object({{"id",id},{"rate",t->sampleRate},{"frames",t->frames},{"channels",t->channels},{"pcm",t->pcm.getFullPathName()}}));
             const auto add=[&](var command){events.add(syzygy::object({{"frame",0},{"cmd",command}}));};
             add(syzygy::object({{"t","alloc"},{"deck",deck},{"id",id},{"frames",t->frames},{"rate",t->sampleRate}}));
-            add(syzygy::object({{"t","gain"},{"deck",deck},{"value",channels[i].fader.getValue()}}));
+            const auto& c=channels[i];
+            if constexpr(syzygy::EngineFileHost::sourceOnly)
+                add(syzygy::object({{"t","strip"},{"deck",deck},{"trim",c.trim.getValue()},
+                    {"low",c.low.getValue()},{"mid",c.mid.getValue()},{"high",c.hi.getValue()},
+                    {"fader",c.fader.getValue()},{"curve",0}}));
+            else
+                add(syzygy::object({{"t","gain"},{"deck",deck},{"value",c.fader.getValue()}}));
             add(syzygy::object({{"t","mt"},{"deck",deck},{"on",mt[i].getToggleState()},{"studio",!syzygy::EngineFileHost::sourceOnly}}));
             add(syzygy::object({{"t","transport"},{"deck",deck},{"pos",decks[i].cue.getValue()},
                 {"rate",rate[i].getValue()},{"playing",true},{"at_ns",0}}));
         }
         if(records.isEmpty()){status.setText("Load a track first",dontSendNotification);return;}
         auto config=syzygy::object({{"rate",48000},{"channels",2},{"frames",48000*8},{"block",128},{"records",records},{"events",events}});
+        if constexpr(syzygy::EngineFileHost::sourceOnly)
+            config.getDynamicObject()->setProperty("mix","programme");
         const auto input=tempRoot.getNonexistentChildFile("programme", ".json");syzygy::writeJson(input,config);
         const auto destination=File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("Syzygy Native Renders");
         if(requestedOutput==File{})destination.createDirectory();

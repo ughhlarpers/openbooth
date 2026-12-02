@@ -77,7 +77,7 @@ for name in ("unity", "half-gain", "half-rate", "rate-1.1", "reverse", "loop",
 
 records = [
     dict(id=1, rate=48000, frames=4096, channels=2,
-         pcm=pcm("crÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â©neau-stereo.f32", [.375]*4096, [-.25]*4096)),
+         pcm=pcm("cr\u00e9neau-stereo.f32", [.375]*4096, [-.25]*4096)),
     dict(id=2, rate=24000, frames=4096, channels=1,
          pcm=pcm("mono.f32", [.25]*4096)),
 ]
@@ -180,11 +180,81 @@ for source_hz, speed, semis, loop in (
     classic.append(item)
     print(item, flush=True)
 
+# Exercise the new desktop mix path with independently processed native
+# strips and limiter. Its controls use the same 128-frame event grid.
+mix_frames = 2048
+mix_records = []
+mix_events = []
+strip_events = [[] for _ in range(4)]
+parameter_names = ("trim", "low", "mid", "high", "fader", "curve")
+for deck in range(4):
+    tone = 220 + 110 * deck
+    left = [.6 * math.sin(i * 2 * math.pi * tone / 48000) for i in range(mix_frames)]
+    right = [.4 * math.cos(i * 2 * math.pi * (tone + 81) / 48000) for i in range(mix_frames)]
+    track = pcm(f"stage-source-{deck}.f32", left, right)
+    record = dict(id=deck+1, rate=48000, frames=mix_frames, channels=2, pcm=track)
+    mix_records.append(record)
+    mix_events += [
+        event(deck, "alloc", id=record["id"], frames=mix_frames, rate=48000),
+        event(deck, "transport", pos=0, rate=1, playing=True, at_ns=0),
+    ]
+for at, settings in [
+    (0, [(.95, .5, .5, .5, 1, 0)] * 4),
+    (512, [(.55, .12, .7, .3, .42, .1), (.65, .5, .35, .8, 1, .5),
+           (.5, .15, .2, .8, 0, 0), (.5, .5, .5, .5, 1, 0)]),
+    (1024, [(.5, .5, .5, .5, 0, 0)] * 4),
+]:
+    for deck, values in enumerate(settings):
+        mix_events.append(event(deck, "strip", frame=at, **dict(zip(parameter_names, values))))
+        native_params = dict(zip(("trim", "eqLo", "eqMidHi", "eqHi", "fader", "fCurve"), values),
+                             model=2, colorOn=0, eqIso=0, comp=0, filterMode=0)
+        strip_events[deck].append(dict(frame=at, params=native_params))
+
+
+def processor(label, path, kind, commands):
+    cfg = config_file(label, dict(rate=48000, channels=2, frames=mix_frames, block=128,
+                                 input=path, processor=kind, events=commands))
+    dest = out / (label + ".f32")
+    completed = subprocess.run([str(native), "--processor", str(cfg), str(dest)],
+                               capture_output=True, text=True, timeout=30)
+    assert completed.returncode == 0, (label, completed.stderr)
+    return dest
+
+
+strips = [floats(processor(f"stage-strip-{deck}", record["pcm"], "channel-strip", strip_events[deck]))
+          for deck, record in enumerate(mix_records)]
+summed = array("f", [0.] * (2 * mix_frames))
+for strip in strips:
+    for i, value in enumerate(strip):
+        summed[i] += value
+assert max(map(abs, summed)) > 1
+mixed_input = pcm("stage-sum.f32", summed[::2], summed[1::2])
+limited = processor("stage-limited", mixed_input, "master-limiter",
+                    [dict(frame=0, params=dict(on=1, model=0))])
+mix_config = dict(rate=48000, channels=2, frames=mix_frames, block=128, mix="programme",
+                  records=mix_records, events=mix_events)
+mix_comparison = compare("stage-programme", config_file("stage-programme", mix_config), limited)
+assert mix_comparison["maxError"] <= 1e-6 and max(map(abs, floats(limited))) <= 1.0
+# The final partial quantum must publish exactly the requested number of frames.
+tail = out / "stage-tail.f32"
+run(candidate, config_file("stage-tail", mix_config | {"frames": mix_frames - 27}), tail)
+assert tail.read_bytes() == (out / "stage-programme-candidate.f32").read_bytes()[:(mix_frames - 27) * 8]
+for label, cfg, expected in [
+    ("stage-misaligned", mix_config | {"events": mix_events+[event(0, "strip", frame=1025)]},
+     "block boundary"),
+    ("stage-invalid-fader", mix_config | {"events": mix_events+[event(0, "strip", frame=1152,
+       trim=.5, low=.5, mid=.5, high=.5, fader=1.01, curve=0)]}, "finite render limits"),
+]:
+    dest = out / (label + ".f32")
+    run(candidate, config_file(label, cfg), dest, expected)
+    assert not dest.exists()
+    failures.append(label)
+
 status = "PASS" if all(row["byteExact"] for row in [*rows, *classic]) else "FAIL"
 pitch_status = "PASS" if all(row["byteExact"] for row in classic) else "FAIL"
 report = dict(status=status, comparisons=rows, classicPitchParity=pitch_status,
               classicPitchObservations=classic, rejected=failures, sampleExactSplit=True,
-              exclusivePublication=True,
+              exclusivePublication=True, programme=mix_comparison, programmeTailFrames=mix_frames - 27,
               nativeSHA256=expected_native, candidateSHA256=hashlib.sha256(candidate.read_bytes()).hexdigest(),
               scope="Finite offline render. No device callback, live studio pitch or network validation.")
 (out / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
