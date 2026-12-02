@@ -1,6 +1,6 @@
 # Syzygy Native Preview for Windows
 
-This r43 development build uses the native 0.10.1 frontend. The portable archive is `syzygy-native-onelibrary-r43-windows.zip`. See NATIVE-1.0-PROGRESS.md for the current test results and known audio issues.
+Extract the entire Windows ZIP before launching Syzygy Native Preview.exe. The development bundle contains the native desktop, local library and analysis workers, and shared-booth networking. See the checkpoint report included in the ZIP for the engine variant, test results and outstanding acceptance checks.
 
 ## Tempo range and reset
 
@@ -84,7 +84,7 @@ REC records the actual programme to stereo Float32 WAV under Documents/Syzygy Re
 
 ## Scope and dependencies
 
-- Pinned Rust engine unchanged: b51973375012e3370bdcbfa638c4898dae86e36ec43b34300fbaad1d1e2f368f.
+- Source-engine previews compile the mixer and deck engine into the application and use JUCE audio device output. The compatibility preview uses a separate hash-pinned engine. Check `engineMode` in the package build manifest.
 - Self-contained Library/ parser/analysis inputs and Resources/ icon; native build needs no browser-app source tree. Background decode, analysis/cache and USB adapters; Node is a temporary adapter/analysis dependency, not a browser renderer. Full-file preparation still precedes readiness.
 - Legacy export.pdb/DAT/EXT/2EX browsing and preparation. Installed collection reading is now bound through the background collection helper; OneLibrary-only USB exports use the background worker and built-in Node SQLite.
 - Default profile: application-data/SyzygyNativePreview; SYZYGY_NATIVE_PREVIEW_HOME overrides the isolated cache parent. Decoded PCM is temporary, analysis/grid metadata persists. Solo hot-cue edits are in-memory only. Shared eight-slot edits, deletion records and ordering metadata persist in the active session and recover through snapshots/reconnect/succession; they are never written to the library.
@@ -93,11 +93,11 @@ REC records the actual programme to stereo Float32 WAV under Documents/Syzygy Re
 
 ## Build and tests
 
-Build from D:/Syzygy/reconstruction/juce-native-frontend with pinned JUCE 8.0.12, VS2022 C++ tools and CMake:
+Build from the repository root with JUCE 8.0.12, VS2022 C++ tools and CMake. Use `--source-only` for the compiled-in engine, or `--engine <verified executable>` for the compatibility build. Both build and packaging accept `--source-policy` for a maintainer-supplied identity policy.
 
-    python native-frontend/tools/build.py --juce D:/Syzygy/tools/JUCE-8.0.12 --cmake D:/Syzygy/tools/python-build/cmake/data/bin/cmake.exe --engine D:/Syzygy/reconstruction/shared-booth-sync/builds/syzygy-r43-windows/app/resources/engine/syzygy-engine-x64.exe --node C:/Users/alex/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node.exe --build builds/juce-native-r13-library
+    python native-frontend/tools/build.py --source-only --juce <JUCE checkout> --node <Node executable> --source-policy <identity policy> --build builds/windows-preview
 
-Supply --redist with the VC143 x64 CRT directory for the three app-local DLLs. Current mutable build is builds/juce-native-r14-quality/SyzygyNative_artefacts/Release; delivery builds/syzygy-native-diagnostics-checkpoint-windows.zip.
+Supply `--redist` with the VC143 x64 CRT directory for the three app-local DLLs. Package the completed `builds/windows-preview/SyzygyNative_artefacts/Release` directory with `native-frontend/tools/package.py`. The build manifest lists each runtime file and its SHA-256.
 
 Build and packaging enforce the separate development-only source identity policy at provenance/product-identity-policy.json. Native product text and filenames must pass before compilation; packaging repeats the scan and requires matching policy evidence. The policy and historical reference trees are not shipped. Binary contents are excluded from this text check; the hash-pinned engine still requires separate binary identity cleanup before a complete branding claim.
 
