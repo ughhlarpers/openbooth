@@ -28,7 +28,7 @@ public:
     ProgrammeRecorder recorder;
     ProgrammeOutput programmeOutput;
     struct Position {double pos=0;bool playing=false;juce::int64 hostNs=0;int trackId=0;};
-    struct State {EngineHealth health;bool ready=false;juce::String error,device;int channels=0;double rate=48000,peak=0,programmePeak=0,mainsPeak=0;juce::int64 programmeFrames=0;uint64_t positionReports=0;std::array<Position,4> decks;std::array<double,4> channelPeaks{};juce::var positionDiagnostic,deviceHello;std::array<NativeServoSample,4> servoLatest;uint64_t servoSamples=0,servoDropped=0,anchorSamples=0,anchorDropped=0;std::array<NativeAnchorSample,4> anchorLatest;};
+    struct State {EngineHealth health;bool ready=false;juce::String error,device;int channels=0;double rate=48000,peak=0,programmePeak=0,mainsPeak=0;juce::int64 programmeFrames=0;uint64_t positionReports=0;std::array<Position,4> decks;std::array<double,4> channelPeaks{};juce::var positionDiagnostic,deviceHello;std::array<NativeServoSample,4> servoLatest;uint64_t servoSamples=0,servoDropped=0,anchorSamples=0,anchorDropped=0;std::array<NativeAnchorSample,4> anchorLatest;uint64_t sourceRenders=0,sourceLateBlocks=0;double sourceMaxLagMs=0,sourceMaxRenderGapMs=0;juce::int64 sourceMaxLagAtMonoNs=0,sourceMaxRenderGapAtMonoNs=0,sourceMaxLagAtUnixMs=0,sourceMaxRenderGapAtUnixMs=0,servoFirstDropMonoNs=0,servoLastDropMonoNs=0,servoFirstDropUnixMs=0,servoLastDropUnixMs=0;};
     static juce::int64 monoNs(){return static_cast<juce::int64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
     LiveEngine()=default;
     ~LiveEngine(){stop();}
@@ -441,7 +441,19 @@ private:
         std::array<std::array<float,frames>,4> lanes{};
         float* output[]{lanes[0].data(),lanes[1].data(),lanes[2].data(),lanes[3].data()};
         auto deadline = std::chrono::steady_clock::now();
+        auto lastRender = deadline;
         while(active){
+            const auto renderNow=std::chrono::steady_clock::now();
+            const auto lagMs=std::chrono::duration<double,std::milli>(renderNow-deadline).count();
+            const auto renderGapMs=std::chrono::duration<double,std::milli>(renderNow-lastRender).count();
+            lastRender=renderNow;
+            if(lagMs>50.||renderGapMs>50.){
+                const auto atMono=monoNs();const auto atUnix=juce::Time::getCurrentTime().toMilliseconds();
+                std::scoped_lock lock(stateMutex);
+                ++state.sourceLateBlocks;
+                if(lagMs>state.sourceMaxLagMs){state.sourceMaxLagMs=lagMs;state.sourceMaxLagAtMonoNs=atMono;state.sourceMaxLagAtUnixMs=atUnix;}
+                if(renderGapMs>state.sourceMaxRenderGapMs){state.sourceMaxRenderGapMs=renderGapMs;state.sourceMaxRenderGapAtMonoNs=atMono;state.sourceMaxRenderGapAtUnixMs=atUnix;}
+            }
             if(software){
                 if(testRoom)sourceCallback->renderAt(output,4,frames,
                     std::chrono::duration_cast<std::chrono::nanoseconds>(deadline.time_since_epoch()).count());
@@ -459,7 +471,7 @@ private:
                 state.programmeFrames = static_cast<juce::int64>(report.frames);
                 sourceClock=report.clock;
                 if(testRoom)frameAnchor={report.clock.hostNs,static_cast<double>(report.clock.frame),state.rate,true};
-                ++state.positionReports;
+                ++state.positionReports;++state.sourceRenders;
                 for(std::size_t i=0;i<report.positions.size();++i){
                     const auto& p=report.positions[i];
                     state.decks[i]={p.seconds,p.playing,report.stamp,static_cast<int>(p.identity)};
@@ -476,7 +488,10 @@ private:
                         sample.trim=p.trim;sample.renderHostNs=static_cast<double>(report.stamp);
                         sample.receivedMonoNs=monoNs();sample.jogging=p.jogging;sample.correlated=true;
                         state.servoLatest[i]=sample;
-                        if(servoQueue.size()>=256){servoQueue.pop_front();++state.servoDropped;}
+                        if(servoQueue.size()>=256){servoQueue.pop_front();++state.servoDropped;
+                            const auto dropMono=monoNs();const auto dropUnix=juce::Time::getCurrentTime().toMilliseconds();
+                            if(state.servoFirstDropMonoNs==0){state.servoFirstDropMonoNs=dropMono;state.servoFirstDropUnixMs=dropUnix;}
+                            state.servoLastDropMonoNs=dropMono;state.servoLastDropUnixMs=dropUnix;}
                         servoQueue.push_back(sample);
                     }
                 }
