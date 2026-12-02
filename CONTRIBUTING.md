@@ -35,13 +35,19 @@ Replace `YOUR-LOGIN` and `your-login/short-topic` with your GitHub login and bra
 node --test services/private/server.test.mjs services/private/public.test.mjs
 ```
 
-**Windows desktop changes** need Visual Studio 2022 Build Tools with C++ x64, CMake 3.22 or newer, JUCE 8.0.12, Python 3, and Node 24 with SQLite support. The development build also needs the verified engine runtime and identity policy from a maintainer. Run `python native-frontend/tools/build.py --help` for the exact dependency flags. The buildable engine is part of the work toward the public source release.
+**Windows desktop changes** need Visual Studio 2022 Build Tools with C++ x64, CMake 3.22 or newer, JUCE 8.0.12, Python 3, and Node 24 with SQLite support. Use the source engine for ordinary development.
 
-**macOS desktop changes** need Xcode, CMake 3.22 or newer, JUCE 8.0.12, Python 3, a standalone Node 24 binary matching the target Mac, and the maintainer's source identity policy. Use a fresh build directory and pass `--source-only` to build the app with the source audio engine.
+```powershell
+python native-frontend/tools/build.py --source-only --juce C:/path/to/JUCE --node C:/path/to/node.exe --build builds/windows-native
+```
+
+The source-only executable can be built from a clean checkout. Release archives and compatibility builds with the legacy engine require the maintainer's identity policy. Pass `--source-policy` to check a development build with that policy.
+
+**macOS desktop changes** need Xcode, CMake 3.22 or newer, JUCE 8.0.12, Python 3, and a standalone Node 24 binary matching the target Mac.
 
 ```sh
 python3 native-frontend/tools/build.py --source-only --juce /path/to/JUCE \
-  --node /path/to/node/bin/node --source-policy /path/to/product-identity-policy.json \
+  --node /path/to/node/bin/node \
   --build builds/macos-native
 python3 native-frontend/tools/room-transport-acceptance.py \
   --exe "builds/macos-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview" \

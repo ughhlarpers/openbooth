@@ -13,7 +13,7 @@ p.add_argument('--node',required=True,type=pathlib.Path)
 p.add_argument('--redist',type=pathlib.Path,help='Optional Microsoft VC143 x64 CRT directory for app-local runtime DLLs')
 p.add_argument('--build',required=True,type=pathlib.Path)
 p.add_argument('--policy-tests',action='store_true',help='Also build the separate non-shipping policy test executable')
-p.add_argument('--source-policy',type=pathlib.Path,default=NATIVE.parent/'provenance/product-identity-policy.json',help='Non-shipping source identity policy; checked before compilation')
+p.add_argument('--source-policy',type=pathlib.Path,help='Identity policy for release archives and legacy-engine builds. Used by default when available.')
 a=p.parse_args(); build=a.build.resolve()
 mac=sys.platform=='darwin'
 if not mac and sys.platform!='win32':
@@ -27,18 +27,31 @@ output=package/'Contents'/'Resources' if mac else package
 if not mac and a.source_only and (output/'syzygy-engine-x64.exe').exists():
  raise SystemExit('Choose a clean build path without a legacy engine for --source-only')
 
-identity_report=build/'source-identity.json'
-subprocess.run([sys.executable,str(NATIVE/'tools/check-source-identity.py'),
- '--root',str(NATIVE),'--policy',str(a.source_policy),'--out',str(identity_report)],check=True)
-source_identity=json.loads(identity_report.read_text(encoding='utf-8'))
+default_policy=NATIVE.parent/'provenance/product-identity-policy.json'
+policy=a.source_policy
+if policy is None and (default_policy.exists() or a.engine):
+ policy=default_policy
+if policy is not None and not policy.is_file():
+ p.error('The source identity policy is missing. Supply a valid --source-policy path.')
+
 def source_files():
  return {f.relative_to(NATIVE).as_posix():hashlib.sha256(f.read_bytes()).hexdigest() for f in NATIVE.rglob('*') if f.is_file() and '__pycache__' not in f.parts}
+sources=source_files()
+identity_report=build/'source-identity.json'
+if policy is not None:
+ subprocess.run([sys.executable,str(NATIVE/'tools/check-source-identity.py'),
+  '--root',str(NATIVE),'--policy',str(policy),'--out',str(identity_report)],check=True)
+ source_identity=json.loads(identity_report.read_text(encoding='utf-8'))
+else:
+ source_identity={'status':'NOT_RUN','reason':'No source identity policy supplied for this development build'}
+ identity_report.parent.mkdir(parents=True,exist_ok=True)
+ identity_report.write_text(json.dumps(source_identity,indent=2),encoding='utf-8')
+
 if not mac:
  subprocess.run([sys.executable,str(NATIVE/'tools/check-rtc-dependency.py')],check=True)
 else:
  subprocess.run([str(a.node.resolve()),'--input-type=module','-e',
   "import {DatabaseSync} from 'node:sqlite'; if (+process.versions.node.split('.')[0] !== 24) process.exit(1); new DatabaseSync(':memory:').close();"],check=True)
-sources=source_files()
 engine_hash=hashlib.sha256(a.engine.read_bytes()).hexdigest() if a.engine else None
 if a.engine and engine_hash!='b51973375012e3370bdcbfa638c4898dae86e36ec43b34300fbaad1d1e2f368f':
  raise SystemExit('Refusing to bundle a changed native engine')
@@ -68,7 +81,7 @@ for name in ('analysis-worker.cjs','rekordbox-pdb.mjs','rekordbox-analysis.mjs',
  shutil.copy2(NATIVE/'Library'/name,output/name)
 stage_network(NATIVE/'Network',output/'Network',native_peer=not mac)
 if source_files()!=sources:raise SystemExit('Native source changed during the build; rebuild before packaging')
-if hashlib.sha256(a.source_policy.read_bytes()).hexdigest()!=source_identity['policySHA256']:raise SystemExit('Source identity policy changed during the build; rebuild before packaging')
+if policy is not None and hashlib.sha256(policy.read_bytes()).hexdigest()!=source_identity['policySHA256']:raise SystemExit('Source identity policy changed during the build; rebuild before packaging')
 worker=(NATIVE/'Library/analysis-worker.cjs').read_text(encoding='utf-8')
 (output/'build-evidence.json').write_text(json.dumps({'nativeJUCE':True,'chromium':False,
  'juceCommit':subprocess.check_output(['git','-C',str(a.juce),'rev-parse','HEAD'],text=True).strip(),

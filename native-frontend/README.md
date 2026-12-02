@@ -93,11 +93,11 @@ REC records the actual programme to stereo Float32 WAV under Documents/Syzygy Re
 
 ## Build and tests
 
-Build from the repository root with JUCE 8.0.12, VS2022 C++ tools and CMake. Use `--source-only` for the compiled-in engine, or `--engine <verified executable>` for the compatibility build. Both build and packaging accept `--source-policy` for a maintainer-supplied identity policy.
+Build from the repository root with JUCE 8.0.12, VS2022 C++ tools and CMake. Use `--source-only` for the compiled-in engine, or `--engine <verified executable>` for a compatibility build with the maintainer's identity policy.
 
-    python native-frontend/tools/build.py --source-only --juce <JUCE checkout> --node <Node executable> --source-policy <identity policy> --build builds/windows-preview
+    python native-frontend/tools/build.py --source-only --juce <JUCE checkout> --node <Node executable> --build builds/windows-preview
 
-Supply `--redist` with the VC143 x64 CRT directory for the three app-local DLLs. Package the completed `builds/windows-preview/SyzygyNative_artefacts/Release` directory with `native-frontend/tools/package.py`. The build manifest lists each runtime file and its SHA-256.
+Supply `--redist` with the VC143 x64 CRT directory for the three app-local DLLs. To make a release archive, build with the maintainer's identity policy and use the same policy when running `native-frontend/tools/package.py`. The build manifest lists each runtime file and its SHA-256.
 
 Build and packaging enforce the separate development-only source identity policy at provenance/product-identity-policy.json. Native product text and filenames must pass before compilation; packaging repeats the scan and requires matching policy evidence. The policy and historical reference trees are not shipped. Binary contents are excluded from this text check; the hash-pinned engine still requires separate binary identity cleanup before a complete branding claim.
 
