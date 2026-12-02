@@ -1229,6 +1229,7 @@ public:
             tempoRange[i].setBounds(footer.removeFromRight(54).reduced(2));
             tempoReset[i].setBounds(footer.removeFromRight(59).reduced(2));
             rate[i].setBounds(footer.reduced(3));decks[i].setBounds(bounds);};
+        for(auto& d:decks)d.wave.directWhileMoving=singleDeck;
         if(singleDeck){for(size_t i=0;i<4;++i){const bool visible=static_cast<int>(i)==focused;decks[i].setVisible(visible);channels[i].setVisible(visible);rate[i].setVisible(visible);tempoRange[i].setVisible(visible);tempoReset[i].setVisible(visible);mt[i].setVisible(visible);}
             auto strip=area.removeFromRight(170);channels[static_cast<size_t>(focused)].setBounds(strip);place(static_cast<size_t>(focused),area);return;}
         const int middle=310,gap=6,w=(area.getWidth()-middle-gap*2)/2,h=(area.getHeight()-gap)/2;
@@ -1267,6 +1268,7 @@ struct EventLoopProbe : Timer {
     }
 };
 #include "FrameProfile.h"
+#include "WaveWindowProfile.h"
 #include "WaveRasterTests.h"
 class App : public JUCEApplication {
 public:
@@ -1275,7 +1277,7 @@ public:
     void initialise(const String& commandLine) override {
         StringArray args;args.addTokens(commandLine,true);args.trim();for(auto& a:args)a=a.unquoted();
         // Explicit acceptance modes never fall through to the user's profile.
-        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--wave-columns","--wave-raster-tests"};
+        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--wave-columns","--wave-raster-tests","--wave-window-profile"};
         if(!args.isEmpty()&&acceptanceModes.contains(args[0])&&SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","").isEmpty()){
             temporaryTestProfile=File::getSpecialLocation(File::tempDirectory).getChildFile("SyzygyNative-acceptance-"+Uuid().toString());
             if(temporaryTestProfile.createDirectory().failed()){setApplicationReturnValue(1);quit();return;}
@@ -1353,6 +1355,10 @@ public:
         if(args.size()==3&&args[0]=="--frame-profile"){
             try{frameProfiler=std::make_unique<FrameProfile>(*static_cast<Booth*>(window->getContentComponent()),File(args[1]),File(args[2]),[this](bool ok){if(!ok)setApplicationReturnValue(1);quit();});}
             catch(const std::exception& e){syzygy::writeJson(File(args[2]),syzygy::object({{"status","FAIL"},{"message",String(e.what())}}));setApplicationReturnValue(1);quit();}return;
+        }
+        if(args.size()==2&&args[0]=="--wave-window-profile"){
+            try{waveWindowProfiler=std::make_unique<WaveWindowProfile>(*static_cast<Booth*>(window->getContentComponent()),File(args[1]),[this](bool ok){if(!ok)setApplicationReturnValue(1);quit();});}
+            catch(const std::exception& e){syzygy::writeJson(File(args[1]),syzygy::object({{"status","FAIL"},{"message",String(e.what())},{"audioDeviceOpened",false}}));setApplicationReturnValue(1);quit();}return;
         }
         if(args.size()==3&&args[0]=="--shared-mixer-probe"){sharedMixerProbe(File(args[1]),File(args[2]));return;}
         if(args.size()==2&&args[0]=="--deck-gestures-test"){
@@ -1925,10 +1931,11 @@ public:
             else Timer::callAfterDelay(500,capture);
         }
     }
-    void shutdown() override{frameProfiler.reset();deckStateProbe.reset();testTimer.reset();roomProbe.reset();probe.reset();window.reset();if(temporaryTestProfile!=File{}&&temporaryTestProfile.getParentDirectory()==File::getSpecialLocation(File::tempDirectory)&&temporaryTestProfile.getFileName().startsWith("SyzygyNative-acceptance-")&&!temporaryTestProfile.isSymbolicLink())temporaryTestProfile.deleteRecursively();}
+    void shutdown() override{frameProfiler.reset();waveWindowProfiler.reset();deckStateProbe.reset();testTimer.reset();roomProbe.reset();probe.reset();window.reset();if(temporaryTestProfile!=File{}&&temporaryTestProfile.getParentDirectory()==File::getSpecialLocation(File::tempDirectory)&&temporaryTestProfile.getFileName().startsWith("SyzygyNative-acceptance-")&&!temporaryTestProfile.isSymbolicLink())temporaryTestProfile.deleteRecursively();}
 private:
 
     std::unique_ptr<FrameProfile> frameProfiler;
+    std::unique_ptr<WaveWindowProfile> waveWindowProfiler;
     void sharedMixerProbe(const File& configFile,const File& output){
             auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(output);out.getParentDirectory().createDirectory();
             try{const auto config=syzygy::readJson(configFile);if(!config.isObject())throw std::runtime_error("Invalid shared mixer configuration");

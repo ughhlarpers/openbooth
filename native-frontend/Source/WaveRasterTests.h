@@ -62,5 +62,67 @@ inline var waveRasterTests(const File& out){
             {"longReloadedBytes",longReloaded},{"afterLongReloadBytes",afterLongReload},
             {"pass",released}}));
     }
-    return syzygy::object({{"waveformCapacityCycles",memory},{"status",passed?"PASS":"FAIL"},{"rows",rows},{"scope","Original path geometry versus rasterized waveform on software image targets at 1x/1.25x/1.5x/2x; band/RGB, overlays, track replacement, resize and unload. No audio device or physical display acceptance."}});
+    // Moving main views must render directly instead of rebuilding a software
+    // raster every frame. A stationary view builds once and then reuses the
+    // cache, so overlay and beatgrid edits stay on the cheap blit path.
+    syzygy::Waveform policyWave;
+    policyWave.setBounds(0,0,421,207);
+    policyWave.setWaveData(bands,std::vector<unsigned char>{},20);
+    policyWave.directWhileMoving=true;
+    policyWave.position=8.65;
+    render(policyWave,1.f);const auto policyFirst=policyWave.rasterBuildCount();
+    render(policyWave,1.f);const auto policySecond=policyWave.rasterBuildCount();
+    render(policyWave,1.f);const auto policyThird=policyWave.rasterBuildCount();
+    policyWave.position+=.05;
+    render(policyWave,1.f);const auto policyMoving=policyWave.rasterBuildCount();
+    render(policyWave,1.f);const auto policySettled=policyWave.rasterBuildCount();
+    const bool movingPolicy=policyFirst==0&&policySecond==1&&policyThird==1
+        &&policyMoving==1&&policySettled==2;
+    passed&=movingPolicy;
+    auto policyReport=syzygy::object({{"firstDirectBuilds",static_cast<juce::int64>(policyFirst)},
+        {"stationaryBuilds",static_cast<juce::int64>(policySecond)},
+        {"stationaryReuse",static_cast<juce::int64>(policyThird)},
+        {"movingBuilds",static_cast<juce::int64>(policyMoving)},
+        {"settledBuilds",static_cast<juce::int64>(policySettled)},
+        {"pass",movingPolicy}});
+    // Paused cache across the bounded-raster limit: growing past 4M physical
+    // pixels must release the old image, and shrinking back must rebuild it.
+    syzygy::Waveform limitWave;
+    limitWave.setBounds(0,0,421,207);
+    limitWave.setWaveData(bands,std::vector<unsigned char>{},20);
+    limitWave.directWhileMoving=true;
+    limitWave.position=8.65;
+    render(limitWave,1.f);render(limitWave,1.f);
+    const auto limitBuilt=limitWave.rasterBytes();
+    const auto limitBuilds=limitWave.rasterBuildCount();
+    limitWave.setSize(3000,1400);
+    render(limitWave,1.f);
+    const auto limitOversized=limitWave.rasterBytes();
+    const auto limitOversizedBuilds=limitWave.rasterBuildCount();
+    limitWave.setSize(421,207);
+    render(limitWave,1.f);render(limitWave,1.f);
+    const auto limitRestored=limitWave.rasterBytes();
+    const auto limitRestoredBuilds=limitWave.rasterBuildCount();
+    const auto limitCached=render(limitWave,1.f);
+    limitWave.rasterEnabled=false;const auto limitDirect=render(limitWave,1.f);limitWave.rasterEnabled=true;
+    int limitError=0;
+    for(int y=0;y<limitCached.getHeight();++y)for(int x=0;x<limitCached.getWidth();++x){
+        const auto a=limitCached.getPixelAt(x,y),b=limitDirect.getPixelAt(x,y);
+        limitError=jmax(limitError,jmax(std::abs(a.getRed()-b.getRed()),
+            jmax(std::abs(a.getGreen()-b.getGreen()),std::abs(a.getBlue()-b.getBlue()))));
+    }
+    const bool limitOk=limitBuilt>0&&limitOversized==0&&limitRestored>0
+        &&limitOversizedBuilds==limitBuilds&&limitRestoredBuilds>limitOversizedBuilds
+        &&limitError==0;
+    passed&=limitOk;
+    auto limitReport=syzygy::object({{"builtBytes",static_cast<juce::int64>(limitBuilt)},
+        {"oversizedBytes",static_cast<juce::int64>(limitOversized)},
+        {"restoredBytes",static_cast<juce::int64>(limitRestored)},
+        {"buildsBefore",static_cast<juce::int64>(limitBuilds)},
+        {"buildsOversized",static_cast<juce::int64>(limitOversizedBuilds)},
+        {"buildsRestored",static_cast<juce::int64>(limitRestoredBuilds)},
+        {"restoredMaximumChannelError",limitError},{"pass",limitOk}});
+    return syzygy::object({{"waveformCapacityCycles",memory},
+        {"rasterPolicy",policyReport},{"rasterLimit",limitReport},
+        {"status",passed?"PASS":"FAIL"},{"rows",rows},{"scope","Original path geometry versus rasterized waveform on software image targets at 1x/1.25x/1.5x/2x; band/RGB, overlays, track replacement, resize and unload. No audio device or physical display acceptance."}});
 }
