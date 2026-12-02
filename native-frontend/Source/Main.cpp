@@ -1420,9 +1420,10 @@ public:
             booth->decks[0].play.onClick();
             struct Checks {
                 int step=0;
-                bool recorded=false,privateCue=false,seek=false,loop=false,tempo=false,nudge=false,scratch=false,echo=false,pingPong=false,spiral=false;
+                bool recorded=false,privateCue=false,seek=false,loop=false,tempo=false,nudge=false,scratch=false,echo=false,pingPong=false,spiral=false,waited=false,timed=false;
                 int64 frames=0;
                 double pausedPosition=0;
+                int64 pauseDeadline=0;
             };
             auto checks=std::make_shared<Checks>();
             const auto began=Time::getMillisecondCounterHiRes();
@@ -1434,7 +1435,7 @@ public:
                     {"step",checks->step},{"audioDeviceOpened",false},{"legacyEngineLaunched",false},
                     {"privateCueSeparated",checks->privateCue},{"seekApplied",checks->seek},
                     {"recordedProgrammeOnly",checks->recorded},{"liveLoopEdit",checks->loop},{"liveMasterTempo",checks->tempo},{"liveNudge",checks->nudge},
-                    {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"sourcePingPong",checks->pingPong},{"sourceSpiral",checks->spiral},{"wavFrames",checks->frames},{"recording",recording}}));
+                    {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"sourcePingPong",checks->pingPong},{"sourceSpiral",checks->spiral},{"timedWait",checks->waited},{"timedPause",checks->timed},{"wavFrames",checks->frames},{"recording",recording}}));
                 if(!ok)setApplicationReturnValue(1);quit();
             };
             testTimer=std::make_unique<CallbackTimer>();
@@ -1532,7 +1533,20 @@ public:
                     checks->step=16;
                 }else if(checks->step==16&&state.programmePeak>.19&&state.mainsPeak==0&&phones==0){
                     checks->spiral=true;
-                    finish(true,"Desktop source playback, stereo WAV and beat effects verified");
+                    checks->pauseDeadline=booth->engine.nowNs()+200000000;
+                    booth->engine.command(syzygy::object({{"t","transport"},{"deck",0},{"pos",state.decks[0].pos},
+                        {"rate",1.06},{"playing",false},{"at_ns",checks->pauseDeadline}}));
+                    checks->step=17;
+                }else if(checks->step==17){
+                    const auto remaining=checks->pauseDeadline-booth->engine.nowNs();
+                    if(remaining>50000000&&remaining<130000000){
+                        if(!state.decks[0].playing){finish(false,"Timed pause fired early");return;}
+                        checks->waited=true;
+                    }
+                    if(checks->waited&&remaining<0&&!state.decks[0].playing){
+                        checks->timed=true;
+                        finish(true,"Desktop source playback and deadlines verified");
+                    }
                 }
             };
             testTimer->startTimer(10);return;

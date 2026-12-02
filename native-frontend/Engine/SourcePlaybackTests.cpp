@@ -1,4 +1,5 @@
 #include "SourceOutputRouter.h"
+#include "SourceFrameClock.h"
 #include <barrier>
 #include <cstdio>
 #include <stdexcept>
@@ -291,6 +292,51 @@ void beatEffects() {
     }
 }
 
+void sourceDeadlines() {
+    const SourceFrameClock clock{1000000000,1024,48000};
+    require(clock.at(1100000000,1050000000)==5824,"clock maps deadline to frames");
+    require(clock.at(1100000001,1050000000)==5825,"clock rounds up, never early");
+    require(!clock.at(1100000000,1300000000),"stale callback anchor rejected");
+    SourcePlayback engine(sampleRate,trackFrames*6*sizeof(float));
+    auto pcm=track(1,0,0);
+    for(std::size_t i=0;i<trackFrames;++i){
+        pcm->left[i]=static_cast<float>(i)/16384.f;
+        pcm->right[i]=-pcm->left[i];
+    }
+    auto id=engine.load(0,std::move(pcm));
+    SourcePlayback::Strip open;
+    open.fader=1;
+    require(engine.channel(0,open)&&engine.transport(0,id,{0,1,true},{300,false}),"schedule playback");
+    Sink sink(engine);
+    sink.request(384);
+    sink.expect(0,384,{});
+    sink.request(128);
+    require(sink.lanes[0][0]==84.f/16384&&sink.lanes[1][127]==-211.f/16384,
+            "late start compensates to source frame 84 at quantum 384");
+
+    require(engine.setLoop(0,id,true,128/sampleRate,256/sampleRate,{640,false}),"schedule loop");
+    sink.request(128);
+    require(sink.lanes[0][127]==339.f/16384,"future loop leaves earlier material untouched");
+    sink.request(128);
+    require(sink.lanes[0][0]==212.f/16384&&sink.lanes[0][44]==128.f/16384,
+            "loop begins on its scheduled quantum");
+
+    require(engine.transport(0,id,{0,1,false},{1024,false}),"future pause");
+    sink.request(128); // Admit deadline into the pending array.
+    require(engine.transport(0,id,{2048/sampleRate,1,true}),"new placement supersedes future pause");
+    for(int i=0;i<3;++i)sink.request(128);
+    require(engine.generatedPositions()[0].playing,"canceled pause never fires");
+
+    const auto old=id;
+    require(engine.transport(0,id,{0,1,true},{1792,false}),"queue old-source placement");
+    sink.request(128);
+    id=engine.load(0,track(2,.25f,.125f));
+    require(id&&id!=old,"replacement scope");
+    for(int i=0;i<4;++i)sink.request(128);
+    sink.expect(0,128,{});
+    require(!engine.generatedPositions()[0].playing,"old deadline cannot start replacement");
+}
+
 void exercise() {
     constexpr std::size_t trackBytes = trackFrames * 2 * sizeof(float);
     SourcePlayback engine(sampleRate, trackBytes * 6);
@@ -383,7 +429,8 @@ int main() {
         liveMasterTempo();
         liveJogControl();
         beatEffects();
-        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue");
+        sourceDeadlines();
+        std::puts("PASS: continuous four-deck software playback, replacement, seek, cue separation, unload, backpressure and stop; stereo and four-channel routing at 44.1/48/96 kHz; live loop and Master Tempo; nudge, reverse scratch, and CDJ cue; Delay, Echo, Ping Pong, Spiral and dry cue; timed transport, loop, cancellation and replacement");
         return 0;
     } catch(const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

@@ -17,6 +17,12 @@ public:
         bool playing = false;
     };
 
+    struct Deadline {
+        std::uint64_t frame;
+        bool immediate;
+        constexpr Deadline(std::uint64_t target=0,bool launch=true) noexcept : frame(target),immediate(launch) {}
+    };
+
     SourcePlayback(double rate, std::size_t pcmBudget)
         : host(pcmBudget, rate), stage(host,true), outputRate(rate) {}
 
@@ -44,7 +50,7 @@ public:
     void collect() { host.collect(); }
     std::size_t residentBytes() const noexcept { return host.residentBytes(); }
 
-    bool transport(std::size_t deck, std::uint64_t epoch, Transport value) noexcept {
+    bool transport(std::size_t deck, std::uint64_t epoch, Transport value, Deadline deadline={}) noexcept {
         if(!current(deck,epoch) ||
            !std::isfinite(value.position) || value.position < 0 || value.position > sourceDuration[deck] ||
            !std::isfinite(value.rate) || value.rate == 0 || std::abs(value.rate) > 2) return false;
@@ -53,9 +59,11 @@ public:
         command.deck = deck;
         command.epoch = epoch;
         command.motion = value;
-        return submit(command);
+        command.duration = sourceDuration[deck];
+        command.deadline = deadline;
+        return submitPlacement(command);
     }
-    bool setLoop(std::size_t deck, std::uint64_t epoch, bool enabled, double start, double end) noexcept {
+    bool setLoop(std::size_t deck, std::uint64_t epoch, bool enabled, double start, double end, Deadline deadline={}) noexcept {
         if(!current(deck,epoch)) return false;
         if(enabled && (!std::isfinite(start) || !std::isfinite(end) || start < 0 || end <= start ||
                        end > sourceDuration[deck])) return false;
@@ -64,7 +72,8 @@ public:
         command.deck = deck;
         command.epoch = epoch;
         if(enabled)command.loop = {true,start,end,1};
-        return submit(command);
+        command.deadline = deadline;
+        return submitPlacement(command);
     }
     bool setMasterTempo(std::size_t deck, std::uint64_t epoch, bool enabled) noexcept {
         if(!current(deck,epoch)) return false;
@@ -158,6 +167,7 @@ private:
         std::size_t deck = 0;
         std::uint64_t epoch = 0;
         Transport motion;
+        Deadline deadline;
         LoopSampleWindow loop;
         double duration = 0, hand = 0;
         bool masterTempo = false, active = false, scratch = false, deadStop = false, cdj = false;
@@ -178,6 +188,9 @@ private:
     ProgrammeRenderStage stage;
     ProgrammeCallbackAdapter callback;
     RenderHandoff<Control, capacity> controls;
+    std::array<Control,capacity> pending;
+    std::size_t pendingSize=0;
+    std::atomic<std::size_t> scheduled=0;
     std::array<double, DeckRenderHost::deckCount> sourceDuration{}; // control only
     std::array<Motion, DeckRenderHost::deckCount> motion;
     std::array<std::array<DeckSampleRenderer::Input, quantum>, DeckRenderHost::deckCount> inputs;
@@ -192,12 +205,63 @@ private:
         return epoch && host.wantedEpoch(deck) == epoch;
     }
     bool submit(const Control& command) noexcept { return !stopping.load() && controls.push(command); }
+    bool submitPlacement(const Control& command) noexcept {
+        if(!command.deadline.frame)return submit(command);
+        // A reservation covers both the ingress ring and the render-side
+        // pending array, so accepted deadlines never evict on overflow.
+        if(scheduled.load(std::memory_order_acquire)>=capacity)return false;
+        scheduled.fetch_add(1,std::memory_order_acq_rel);
+        if(submit(command))return true;
+        scheduled.fetch_sub(1,std::memory_order_release);
+        return false;
+    }
+    void erasePending(std::size_t i) noexcept {
+        for(std::size_t j=i+1;j<pendingSize;++j)pending[j-1]=pending[j];
+        --pendingSize;
+        scheduled.fetch_sub(1,std::memory_order_release);
+    }
+    void acceptPlacement(const Control& command,std::uint64_t frame) noexcept {
+        const auto deadline=command.deadline.frame;
+        if(!current(command.deck,command.epoch)){
+            if(deadline)scheduled.fetch_sub(1,std::memory_order_release);
+            return;
+        }
+        // Current transport/loop facts precede their future projections.
+        // Sending a new fact replaces later pending values of that kind.
+        const auto replaceFrom=deadline?deadline:frame;
+        for(std::size_t i=0;i<pendingSize;){
+            const auto& entry=pending[i];
+            if(entry.deck==command.deck&&entry.kind==command.kind&&entry.deadline.frame>=replaceFrom)
+                erasePending(i);
+            else ++i;
+        }
+        // Respect a due earlier event before applying a newer immediate fact.
+        while(pendingSize&&pending[0].deadline.frame<=frame){
+            applyDeckControl(pending[0],frame);
+            erasePending(0);
+        }
+        if(!deadline||deadline<=frame){
+            applyDeckControl(command,frame);
+            if(deadline)scheduled.fetch_sub(1,std::memory_order_release);
+            return;
+        }
+        std::size_t at=pendingSize;
+        while(at&&pending[at-1].deadline.frame>deadline){pending[at]=pending[at-1];--at;}
+        pending[at]=command;
+        ++pendingSize;
+    }
     void applyControls(std::uint64_t frame) noexcept {
+        for(std::size_t i=0;i<pendingSize;){
+            if(!current(pending[i].deck,pending[i].epoch))erasePending(i);
+            else ++i;
+        }
         Control command;
         for(std::size_t i = 0; i < capacity && controls.pop(command); ++i) {
             switch(command.kind) {
                 case Kind::transport:
                 case Kind::loop:
+                    acceptPlacement(command,frame);
+                    break;
                 case Kind::masterTempo:
                 case Kind::jog:
                 case Kind::jogMode:
@@ -207,6 +271,10 @@ private:
                 case Kind::monitor: local = command.local; break;
                 case Kind::effect: mix.fx = command.fx; break;
             }
+        }
+        while(pendingSize&&pending[0].deadline.frame<=frame){
+            applyDeckControl(pending[0],frame);
+            erasePending(0);
         }
     }
 
@@ -221,6 +289,13 @@ private:
         if(command.kind == Kind::transport) {
             state.transport = command.motion;
             state.loop.nominalRate = command.motion.rate;
+            if(command.deadline.frame&&state.transport.playing){
+                const auto late=static_cast<double>(frame-command.deadline.frame)/outputRate;
+                if(!command.deadline.immediate||late>=.15){
+                    const auto position=state.transport.position+late*state.transport.rate;
+                    state.transport.position=std::clamp(state.loop.wrap(position),0.,command.duration);
+                }
+            }
             state.frame = frame;
             state.gestureBound = false;
             state.restartCue = true;

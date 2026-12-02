@@ -158,6 +158,7 @@ private:
             phonesPeak = 0;
             sourceClassic = {};
             sourceJog = {};
+            sourceClock = {};
             frameAnchor = {};
             servoQueue.clear();
             anchorQueue.clear();
@@ -278,6 +279,7 @@ private:
     experimental::SourcePlayback::Monitor sourceMonitor;
     experimental::SourcePlayback::Fx sourceFx;
     double phonesPeak = 0; // stateMutex
+    experimental::SourceFrameClock sourceClock; // stateMutex
     std::array<bool,4> sourceClassic{},sourceJog{}; // stateMutex
 
     void loadSource(const std::shared_ptr<Upload>& upload) {
@@ -330,7 +332,7 @@ private:
                 if(!source->setMasterTempo(i,epoch,static_cast<bool>(m["on"])))
                     throw std::runtime_error("Source Master Tempo command was rejected");
             }else if(kind=="loop" && epoch){
-                if(!source->setLoop(i,epoch,static_cast<bool>(m["active"]),m["startSec"],m["endSec"]))
+                if(!source->setLoop(i,epoch,static_cast<bool>(m["active"]),m["startSec"],m["endSec"],sourceDeadline(m)))
                     throw std::runtime_error("Source loop command was rejected");
             }else if(kind=="jog" && epoch){
                 if(!source->jog(i,epoch,m["active"],m["scratch"],m["hand"],m["deadStop"]))
@@ -343,7 +345,7 @@ private:
                 plan.position = m["pos"];
                 plan.rate = m["rate"];
                 plan.playing = m["playing"];
-                if(!source->transport(i,epoch,plan))
+                if(!source->transport(i,epoch,plan,sourceDeadline(m)))
                     throw std::runtime_error("Source transport was rejected");
             }
             return;
@@ -391,6 +393,16 @@ private:
         }
     }
 
+    experimental::SourcePlayback::Deadline sourceDeadline(const juce::var& command) {
+        if(command["at_ns"].isVoid())return {};
+        const auto stamp=static_cast<juce::int64>(command["at_ns"]);
+        const auto now=monoNs();
+        std::scoped_lock lock(stateMutex);
+        if(const auto frame=sourceClock.at(stamp,now))
+            return {*frame,static_cast<bool>(command["immediate"])};
+        if(stamp>now)throw std::runtime_error("Source render clock is not ready for future commands");
+        return {};
+    }
     static void setSourceFxBit(unsigned& bits,int bit,bool enabled) noexcept {
         const auto mask=1u<<bit;
         if(enabled)bits|=mask;else bits&=~mask;
@@ -419,6 +431,7 @@ private:
                 state.mainsPeak = report.mains;
                 phonesPeak = report.phones;
                 state.programmeFrames = static_cast<juce::int64>(report.frames);
+                sourceClock=report.clock;
                 ++state.positionReports;
                 for(std::size_t i=0;i<report.positions.size();++i){
                     const auto& p=report.positions[i];
