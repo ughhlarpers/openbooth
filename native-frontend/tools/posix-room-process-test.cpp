@@ -77,11 +77,20 @@ int main(int argc, char** argv) {
             char byte;
             return child.readSome(&byte, 1);
         });
-        require(!child.waitForExit(30ms), "hung helper exited unexpectedly");
+        auto pendingWrite = std::async(std::launch::async, [&] {
+            std::string block(65536, 'x');
+            while (child.writeSome(block.data(), block.size()) != 0) {}
+        });
+        const bool hung = !child.waitForExit(30ms);
         child.interrupt();
-        // Kill before checking the future so failure cannot leave a blocked reader.
+        const bool readerWoke = pendingRead.wait_for(1s) == std::future_status::ready;
+        const bool writerWoke = pendingWrite.wait_for(1s) == std::future_status::ready;
+        // Kill before checking results so failure cannot leave blocked futures.
         child.terminate();
-        require(pendingRead.get() == 0, "reader did not see shutdown");
+        require(hung, "hung helper exited unexpectedly");
+        require(readerWoke && writerWoke && pendingRead.get() == 0,
+                "room helper I/O did not unblock on shutdown");
+        pendingWrite.get();
         require(child.waitForExit(0ms), "hung helper was not reaped");
         std::cout << "POSIX room helper: launch failure, v21 handshake, fragmented input, quit, EOF and forced shutdown passed\n";
     } catch (const std::exception& error) {
