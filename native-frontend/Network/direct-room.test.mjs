@@ -1,9 +1,36 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {RoomClient} from './room-client.mjs';
+import {NativePeer} from './native-peer.mjs';
 import {startPrivateService} from '../../services/private/server.mjs';
 const wait=async check=>{const end=Date.now()+12000;while(!check()){if(Date.now()>end)throw Error('Direct room timeout');await new Promise(r=>setTimeout(r,10));}};
 const config={iceServers:[]};
+test('a buffered native binary send is accepted, while refusal and queue limits still allow fallback',()=>{
+  const payload=Buffer.alloc(65536);
+  let buffered=100,result=false,connected=true,open=true,calls=0;
+  const channel={
+    isOpen:()=>open,
+    maxMessageSize:()=>payload.length,
+    bufferedAmount:()=>buffered,
+    // A successful queued send can drain in the time between JS calls.
+    sendMessageBinary:()=>{++calls;return result;},
+  };
+  const peer={channels:new Map([[1,channel]]),closed:false,pc:{state:()=>connected?'connected':'disconnected'}};
+  const send=(packet=payload)=>NativePeer.prototype.send.call(peer,1,packet);
+  assert.equal(send(),true);
+  connected=false;
+  assert.equal(send(),false);
+  connected=true;
+  result=true;
+  assert.equal(send(),true);
+  buffered=4*1024*1024;
+  assert.equal(send(),false);
+  buffered=0;
+  assert.equal(send(Buffer.alloc(payload.length+1)),false);
+  open=false;
+  assert.equal(send(),false);
+  assert.equal(calls,3);
+});
 test('real service and native peers: direct payloads, in-flight replay, relay fallback, reconnect and succession',async()=>{
   const service=await startPrivateService({graceMs:1000});const events=[[],[]];
   const [a,b]=events.map(out=>new RoomClient(e=>out.push(e)));
