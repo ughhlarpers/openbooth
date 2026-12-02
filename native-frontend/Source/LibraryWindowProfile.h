@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <numeric>
 #include <string>
@@ -23,6 +24,8 @@ class LibraryWindowProfile final : private Timer {
     juce::Array<juce::var> results;
     double began=Time::getMillisecondCounterHiRes(),readyAt=0;
     bool started=false;
+    bool profilePass=true;
+    std::shared_ptr<std::atomic_bool> alive=std::make_shared<std::atomic_bool>(true);
     int tickCount=0;
 
     static double now(){return juce::Time::getMillisecondCounterHiRes();}
@@ -117,7 +120,7 @@ class LibraryWindowProfile final : private Timer {
             {"audioDeviceOpened",false},{"simulation",true},{"results",results}}));
         finished(false);
     }
-    void runProfile(){
+    void runFirstSearchProbe(){
         auto& library=booth.library;
         booth.libraryOpen=true;library.setVisible(true);booth.resized();
         library.roots={booth.tempRoot};
@@ -127,9 +130,8 @@ class LibraryWindowProfile final : private Timer {
         library.search.setText({},false);
         library.playlists.setSelectedId(1,juce::dontSendNotification);
 
-        bool pass=true;
         auto initial=measure("initial-catalog",[&]{library.setCatalog(catalog);},50000);
-        pass&=static_cast<bool>(initial["countOk"]);
+        profilePass&=static_cast<bool>(initial["countOk"]);
         const auto displayBegan=now();
         const auto snapshot=booth.createComponentSnapshot(booth.getLocalBounds(),true,1.f);
         initial.getDynamicObject()->setProperty("displayMs",now()-displayBegan);
@@ -137,6 +139,34 @@ class LibraryWindowProfile final : private Timer {
         initial.getDynamicObject()->setProperty("displayHeight",snapshot.getHeight());
         results.add(initial);
 
+        // First non-empty search after a fresh catalogue. Let the 10 ms probe
+        // run after the synchronous filter so the callback gap is observable.
+        loopProbe.gaps.clear();
+        const auto blockBegan=now();
+        library.search.setText("Track 000123",false);
+        library.filter();
+        const auto blockMs=now()-blockBegan;
+        const auto visible=library.visible.size();
+        const auto displayStarted=now();
+        booth.createComponentSnapshot(booth.getLocalBounds(),true,1.f);
+        const auto displayMs=now()-displayStarted;
+        const auto flag=alive;
+        juce::Timer::callAfterDelay(40,[this,flag,blockMs,displayMs,visible]{
+            if(!flag->load())return;
+            const auto gaps=loopProbe.report();
+            auto row=syzygy::object({{"operation","first-search"},
+                {"wallMs",blockMs},{"mainThreadBlockMs",blockMs},
+                {"firstKeyToRowsMs",blockMs},{"firstKeyToDisplayMs",blockMs+displayMs},
+                {"displayMs",displayMs},{"visibleRows",static_cast<int>(visible)},
+                {"expectedVisible",1},{"countOk",visible==1},
+                {"callbackGaps",gaps},{"resources",resourceSummary()}});
+            profilePass&=visible==1;
+            results.add(row);
+            runProfile();
+        });
+    }
+    void runProfile(){
+        auto& library=booth.library;
         const juce::StringArray queries{"Track 000123","Artist 42","track 0001","no-such-track"};
         for(const auto& query:queries){
             const auto expected=expectedSearchCount(query);
@@ -145,7 +175,7 @@ class LibraryWindowProfile final : private Timer {
                 library.search.setText(query,false);
                 library.filter();
             },expected);
-            pass&=static_cast<bool>(row["countOk"]);
+            profilePass&=static_cast<bool>(row["countOk"]);
             results.add(row);
         }
         library.search.setText({},false);library.playlists.setSelectedId(1,juce::dontSendNotification);library.filter();
@@ -157,7 +187,7 @@ class LibraryWindowProfile final : private Timer {
             },static_cast<int>(playlistTracks[static_cast<size_t>(playlist)].size()));
             const bool order=playlistOrder(playlist);
             row.getDynamicObject()->setProperty("playlistOrder",order);
-            pass&=order&&static_cast<bool>(row["countOk"]);
+            profilePass&=order&&static_cast<bool>(row["countOk"]);
             results.add(row);
         }
 
@@ -172,7 +202,7 @@ class LibraryWindowProfile final : private Timer {
         const bool selectionPreserved=selectedRow>=0&&tracks&&selectedRow<static_cast<int>(library.visible.size())
             &&trackContentId((*tracks)[library.visible[static_cast<size_t>(selectedRow)]])==selectedContent;
         refresh.getDynamicObject()->setProperty("selectionPreserved",selectionPreserved);
-        pass&=selectionPreserved;
+        profilePass&=selectionPreserved;
         results.add(refresh);
 
         library.playlists.setSelectedId(1,juce::dontSendNotification);
@@ -202,17 +232,89 @@ class LibraryWindowProfile final : private Timer {
         auto drag=syzygy::object({{"operation","drag-to-four-decks"},{"payloadMs",payloadMs},
             {"payloadValid",payloadValid},{"stableIdentity",stableIdentity},{"drops",drops},
             {"dropIdentity",dropIdentity},{"resources",resourceSummary()}});
-        pass&=payloadValid&&stableIdentity&&drops==4&&dropIdentity;
+        profilePass&=payloadValid&&stableIdentity&&drops==4&&dropIdentity;
         results.add(drag);
 
+        // Warm both indices on the 50k catalogue, then switch to a small
+        // catalogue with no active filter. The old search strings and id map
+        // must be released even though no filter rebuilds them.
+        const auto warmIndexBytes=library.indexBytes();
+        const auto warmSearchEntries=library.searchIndexEntries();
+        const auto warmTrackEntries=library.trackIndexEntries();
+        juce::Array<juce::var> smallTracks,smallPlaylists,smallEntries;
+        for(int i=0;i<100;++i)smallTracks.add(syzygy::object({{"id",i+1},
+            {"title","Small "+juce::String(i+1).paddedLeft('0',4)},{"artist","Small Artist "+juce::String(i%7)},
+            {"bpm",120+(i%20)},{"key","8A"},{"contentId","small-"+juce::String(i+1)}}));
+        for(int p=0;p<2;++p){
+            smallPlaylists.add(syzygy::object({{"id",p+1},{"name","Small List "+juce::String(p+1)},
+                {"parentId",0},{"isFolder",false},{"contentId","small-list-"+juce::String(p+1)}}));
+            for(int e=0;e<8;++e)smallEntries.add(syzygy::object({{"playlistId",p+1},
+                {"entryIndex",e},{"trackId",(p*8+e)%100+1}}));
+        }
+        auto smallCatalog=syzygy::object({{"sourceKind","usb"},{"tracks",smallTracks},
+            {"playlists",smallPlaylists},{"entries",smallEntries}});
+        library.search.setText({},false);
+        library.playlists.setSelectedId(1,juce::dontSendNotification);
+        auto switched=measure("switch-to-small-catalog",[&]{library.setCatalog(smallCatalog);},100);
+        const auto smallIndexBytes=library.indexBytes();
+        const auto smallSearchEntries=library.searchIndexEntries();
+        const auto smallTrackEntries=library.trackIndexEntries();
+        const bool indexReleased=smallIndexBytes<1024&&smallSearchEntries==0&&smallTrackEntries==0;
+        switched.getDynamicObject()->setProperty("warmIndexBytes",static_cast<juce::int64>(warmIndexBytes));
+        switched.getDynamicObject()->setProperty("smallIndexBytes",static_cast<juce::int64>(smallIndexBytes));
+        switched.getDynamicObject()->setProperty("indexReleased",indexReleased);
+        profilePass&=indexReleased;
+        results.add(switched);
+        results.add(syzygy::object({{"operation","index-memory"},
+            {"warmBytes",static_cast<juce::int64>(warmIndexBytes)},
+            {"smallBytes",static_cast<juce::int64>(smallIndexBytes)},
+            {"warmSearchEntries",static_cast<juce::int64>(warmSearchEntries)},
+            {"smallSearchEntries",static_cast<juce::int64>(smallSearchEntries)},
+            {"warmTrackEntries",static_cast<juce::int64>(warmTrackEntries)},
+            {"smallTrackEntries",static_cast<juce::int64>(smallTrackEntries)},
+            {"released",indexReleased}}));
+        catalog=juce::var{};
+
+        library.search.setText("Small 0001",false);library.filter();
+        const bool smallSearch=library.visible.size()==1;
+        library.search.setText({},false);library.playlists.setSelectedId(2,juce::dontSendNotification);library.filter();
+        bool smallOrder=library.visible.size()==8;
+        if(smallOrder){auto* tracks=library.catalog["tracks"].getArray();
+            for(int i=0;i<8&&tracks;++i)smallOrder&=static_cast<int>((*tracks)[library.visible[static_cast<size_t>(i)]]["id"])==i+1;}
+
+        juce::Array<juce::var> dupTracks,dupPlaylists,dupEntries;
+        dupTracks.add(syzygy::object({{"id",1},{"title","Dup First"},{"artist","A"},{"bpm",120},{"key","8A"},{"contentId","dup-first"}}));
+        dupTracks.add(syzygy::object({{"id",1},{"title","Dup Second"},{"artist","B"},{"bpm",121},{"key","8A"},{"contentId","dup-second"}}));
+        dupPlaylists.add(syzygy::object({{"id",1},{"name","Dup List"},{"parentId",0},{"isFolder",false},{"contentId","dup-list"}}));
+        dupEntries.add(syzygy::object({{"playlistId",1},{"entryIndex",0},{"trackId",1}}));
+        auto duplicateCatalog=syzygy::object({{"sourceKind","usb"},{"tracks",dupTracks},
+            {"playlists",dupPlaylists},{"entries",dupEntries}});
+        library.search.setText({},false);library.playlists.setSelectedId(1,juce::dontSendNotification);
+        library.setCatalog(duplicateCatalog);library.playlists.setSelectedId(2,juce::dontSendNotification);library.filter();
+        auto* dupArray=library.catalog["tracks"].getArray();
+        const auto duplicateTitle=dupArray&&!library.visible.empty()
+            ?(*dupArray)[library.visible[0]]["title"].toString():juce::String{};
+        const bool duplicateLast=duplicateTitle=="Dup Second";
+        library.table.selectRow(0);juce::SparseSet<int> duplicateSelected;duplicateSelected.addRange({0,1});
+        const auto duplicatePayload=library.getDragSourceDescription(duplicateSelected);
+        library.search.setText("Dup First",false);library.filter();
+        const bool duplicateDragStable=duplicatePayload["title"].toString()=="Dup Second"
+            &&duplicatePayload["contentId"].toString()=="dup-second";
+        const bool smallChecks=smallSearch&&smallOrder&&duplicateLast&&duplicateDragStable;
+        profilePass&=smallChecks;
+        results.add(syzygy::object({{"operation","small-catalog-and-duplicate-id"},
+            {"smallSearch",smallSearch},{"smallPlaylistOrder",smallOrder},
+            {"duplicateIdUsesLast",duplicateLast},{"frozenDragIdentity",duplicateDragStable},
+            {"pass",smallChecks}}));
+
         const auto state=booth.engine.snapshot();
-        syzygy::writeJson(output,syzygy::object({{"status",pass?"PASS":"FAIL"},
+        syzygy::writeJson(output,syzygy::object({{"status",profilePass?"PASS":"FAIL"},
             {"simulation",true},{"audioDeviceOpened",false},{"engineDevice",state.device},
             {"catalogTracks",50000},{"playlists",128},{"entries",32768},
             {"results",results},
             {"scope","Actual UsbBrowser component and four simulated decks. Synthetic in-memory catalogue, isolated profile, no real collection/USB file, no audio/MIDI device, no physical listening."}}));
         booth.stopAudio();
-        finished(pass);
+        finished(profilePass);
     }
     void timerCallback()override{
         const auto current=now();
@@ -228,7 +330,7 @@ class LibraryWindowProfile final : private Timer {
         }
         if(current-readyAt<1200)return;
         stopTimer();
-        runProfile();
+        runFirstSearchProbe();
     }
 public:
     LibraryWindowProfile(Booth& boothToProfile,File destination,std::function<void(bool)> done)
@@ -261,5 +363,5 @@ public:
         processes.setActive(false);
         startTimer(20);
     }
-    ~LibraryWindowProfile()override{stopTimer();processes.setActive(false);}
+    ~LibraryWindowProfile()override{alive->store(false);stopTimer();processes.setActive(false);}
 };

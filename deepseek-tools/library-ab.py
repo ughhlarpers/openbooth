@@ -7,7 +7,7 @@ selection preservation and drag-to-four-decks. Also runs the existing
 """
 import argparse, hashlib, json, os, pathlib, statistics, subprocess, time
 
-OPERATIONS = ["initial-catalog", "search:Track 000123", "search:Artist 42",
+OPERATIONS = ["initial-catalog", "first-search", "search:Track 000123", "search:Artist 42",
               "search:track 0001", "search:no-such-track", "playlist:1",
               "playlist:33", "playlist:100", "refresh-preserve-selection"]
 
