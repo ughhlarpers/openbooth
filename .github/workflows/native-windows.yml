@@ -180,6 +180,11 @@ jobs:
           $out = Join-Path $PWD 'ci-evidence/recorder/result.json'
           $proc = Start-Process -FilePath $exe -ArgumentList @('--recorder-tests', ('"' + $out + '"')) -WindowStyle Hidden -PassThru
           if (-not $proc.WaitForExit(45000)) { $proc.Kill(); throw 'Recorder tests timed out' }
+          if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
+          $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path $PWD 'ci-evidence/recording-opening-profile'
+          $out = Join-Path $PWD 'ci-evidence/recording-opening/result.json'
+          $proc = Start-Process -FilePath $exe -ArgumentList @('--recording-opening-failure-test', ('"' + $out + '"')) -WindowStyle Hidden -PassThru
+          if (-not $proc.WaitForExit(20000)) { $proc.Kill(); throw 'Recording opening test timed out' }
           exit $proc.ExitCode
       - name: Recover WAV audio left after an interrupted process
         run: |
@@ -353,6 +358,7 @@ jobs:
             ci-evidence/midi/*.json
             ci-evidence/recording-folder/*.json
             ci-evidence/recorder/result.json
+            ci-evidence/recording-opening/result.json
             ci-evidence/usb/result.json
             ci-evidence/analysis-cache/result.json
             ci-evidence/fallback-variable-room/result.json
