@@ -8,6 +8,7 @@ class PerformancePanel final : public juce::Component, private juce::Timer {
     juce::TextEditor detail;
     juce::TextButton copy{"Have a bug? Copy report"};
     juce::TextButton* deckPreview;
+    int summaryHeight=150;
     double lastTick=0,nextRefresh=0;
     RecentNumbers intervals;
     uint64_t stalls=0;
@@ -17,7 +18,11 @@ class PerformancePanel final : public juce::Component, private juce::Timer {
         if(observe)observe(now);
         if(now>=nextRefresh){nextRefresh=now+1000;refresh();}
     }
-    static juce::String number(const juce::var& v,int decimals=1){return v.isVoid()?juce::String("unavailable"):juce::String(static_cast<double>(v),decimals);}
+    static juce::String measurement(const juce::var& value,const char* unit,double divisor=1){
+        if(!(value.isInt()||value.isInt64()||value.isDouble()))return "unavailable";
+        const double number=static_cast<double>(value)/divisor;
+        return std::isfinite(number)?juce::String(number,1)+unit:juce::String("unavailable");
+    }
 public:
     juce::ToggleButton reducedWaveforms{"Reduce moving waveform detail"};
     ProcessSampler processes;
@@ -41,30 +46,62 @@ public:
     void end(){stopTimer();processes.setActive(false);if(activeChanged)activeChanged(false);}
     bool polling()const{return isTimerRunning();}
     juce::var report(){auto r=state?state():object({});r.getDynamicObject()->setProperty("processes",processes.report());r.getDynamicObject()->setProperty("ui",object({{"callbackIntervalMs",intervals.report()},{"gapsOver50Ms",static_cast<juce::int64>(stalls)},{"method","16 ms message-thread callback while panel is open; not a JavaScript long-task or GPU counter"}}));return r;}
-    void refresh(){
-        const auto r=report(),p=r["processes"],a=r["audio"],n=r["network"];juce::String text;
-        text<<"CPU: "<<number(p["cpuPercentHostCapacity"])<<"% of host capacity    Private committed RAM: ";
-        text<<(p["privateCommittedBytes"].isVoid()?juce::String("unavailable"):juce::String(static_cast<double>(p["privateCommittedBytes"])/1048576.,1)+" MiB");
-        text<<"\nUI callback p95: "<<number(r["ui"]["callbackIntervalMs"]["p95"])<<" ms    Gaps over 50 ms: "<<juce::String(static_cast<juce::int64>(stalls));
+    static juce::String formatSummary(const juce::var& r){
+        const auto p=r["processes"],a=r["audio"],n=r["network"],ui=r["ui"];
+        juce::String text;
+        text<<"CPU: "<<measurement(p["cpuPercentHostCapacity"],"% of host capacity")
+            <<"    Private committed RAM: "<<measurement(p["privateCommittedBytes"]," MiB",1048576.);
+        text<<"\nUI callback p95: "<<measurement(ui["callbackIntervalMs"]["p95"]," ms")
+            <<"    Gaps over 50 ms: "<<ui["gapsOver50Ms"].toString();
+        const auto phase=n["phase"].toString();
         auto connection=n["transport"].toString();
-        if(n["phase"].toString()=="offline")connection="Offline Solo";
-        else if(n["phase"].toString()=="joined"&&static_cast<int>(n["peers"])==0)connection="Waiting for another DJ";
+        if(phase=="reconnecting")connection="Reconnecting...";
+        else if(phase=="connecting"||phase=="signaling")connection="Connecting...";
+        else if(phase=="failed")connection="Connection failed";
+        else if(phase=="preparing")connection="Preparing room tracks...";
+        else if(phase!="joined")connection="Offline Solo";
+        else if(static_cast<int>(n["peers"])==0)connection="Waiting for another DJ";
         text<<"\nConnection: "<<connection;
-        text<<"\nNetwork RTT p50: "<<number(n["roundTripMs"]["p50"])<<" ms    Clock jitter: "<<number(n["clockJitterMs"])<<" ms";
-        text<<"\nFresh control lateness p95: "<<number(n["freshControlLatenessMs"]["p95"])<<" ms";
-        const auto backend=a["backend"].toString();
-        text<<"\n"<<(backend.isNotEmpty()?backend:juce::String("Audio"))<<" buffer: "<<number(a["bufferDurationMs"])<<" ms";
-        const auto deviceLatency=a["deviceReportedLatencyMs"];
-        if(!deviceLatency.isVoid())text<<"    Output latency (driver): "<<number(deviceLatency)<<" ms";
-        if(!a["queueDurationMs"].isVoid())text<<"    Queued audio: "<<number(a["queueDurationMs"])<<" ms";
-        const auto health=a["engineHealth"];text<<"\nEngine reports: "<<health["starvationEvents"].toString()<<" starved / "<<health["lostTimeEvents"].toString()<<" lost time / "<<health["stretchSteps"].toString()<<" stretch adjustments";
-        const auto gpu=p["gpuUtilizationPercent"];
-        text<<"\nGPU (app engine): "<<number(gpu)<<(gpu.isVoid()?"":"%")<<"    End-to-end audio latency: unavailable\n";
-        if(auto* rows=r["waveforms"]["decks"].getArray())for(int i=0;i<rows->size();++i){const auto& row=rows->getReference(i);text<<"Deck "<<juce::String(i+1)<<": "<<(static_cast<bool>(row["moving"])?number(row["paintsPerSecond"])+" paints/s":"idle")<<"    ";}
-        summary.setText(text,juce::dontSendNotification);if(!detail.hasKeyboardFocus(true))detail.setText(juce::JSON::toString(r,false),false);
+        if(phase=="joined"&&static_cast<int>(n["peers"])>0){
+            text<<"\nNetwork RTT p50: "<<measurement(n["roundTripMs"]["p50"]," ms")
+                <<"    Clock jitter: "<<measurement(n["clockJitterMs"]," ms");
+            text<<"\nFresh control lateness p95: "<<measurement(n["freshControlLatenessMs"]["p95"]," ms");
+        }
+        if(!static_cast<bool>(a["running"]))text<<"\nAudio output: Off";
+        else if(!static_cast<bool>(a["ready"]))text<<"\nAudio output: Opening...";
+        else {
+            const auto backend=a["backend"].toString();
+            text<<"\n"<<(backend.isNotEmpty()?backend:juce::String("Audio"))
+                <<" buffer: "<<measurement(a["bufferDurationMs"]," ms");
+            if(!a["deviceReportedLatencyMs"].isVoid())
+                text<<"    Output latency (driver): "<<measurement(a["deviceReportedLatencyMs"]," ms");
+            if(!a["queueDurationMs"].isVoid())text<<"    Queued audio: "<<measurement(a["queueDurationMs"]," ms");
+            const auto health=a["engineHealth"];
+            text<<"\nEngine reports: "<<health["starvationEvents"].toString()<<" starved / "
+                <<health["lostTimeEvents"].toString()<<" lost time / "<<health["stretchSteps"].toString()<<" stretch adjustments";
+        }
+        text<<"\nGPU (app engine): "<<measurement(p["gpuUtilizationPercent"],"%")
+            <<"    End-to-end audio latency: "<<measurement(a["endToEndLatencyMs"]," ms");
+        if(auto* rows=r["waveforms"]["decks"].getArray())for(int i=0;i<rows->size();++i){
+            const auto& row=rows->getReference(i);
+            text<<(i%2==0?"\n":"    ")<<"Deck "<<juce::String::charToString('A'+i)<<": "
+                <<(static_cast<bool>(row["moving"])?measurement(row["paintsPerSecond"]," paints/s"):juce::String("idle"));
+        }
+        return text;
+    }
+    void refresh(){
+        const auto r=report();
+        const auto text=formatSummary(r);
+        summary.setText(text,juce::dontSendNotification);
+        const auto height=juce::StringArray::fromLines(text).size()*18+12;
+        if(height!=summaryHeight){
+            summaryHeight=height;
+            resized();
+        }
+        if(!detail.hasKeyboardFocus(true))detail.setText(juce::JSON::toString(r,false),false);
     }
     void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff17191b));}
-    void resized()override{auto a=getLocalBounds().reduced(18);title.setBounds(a.removeFromTop(30));a.removeFromTop(8);summary.setBounds(a.removeFromTop(195));reducedWaveforms.setBounds(a.removeFromTop(28));auto actions=a.removeFromTop(32);copy.setBounds(actions.removeFromLeft(220));if(deckPreview)deckPreview->setBounds(actions.removeFromRight(180));a.removeFromTop(6);note.setBounds(a.removeFromTop(34));a.removeFromTop(6);detail.setBounds(a);}
+    void resized()override{auto a=getLocalBounds().reduced(18);title.setBounds(a.removeFromTop(30));a.removeFromTop(8);summary.setBounds(a.removeFromTop(summaryHeight));reducedWaveforms.setBounds(a.removeFromTop(28));auto actions=a.removeFromTop(32);copy.setBounds(actions.removeFromLeft(220));if(deckPreview)deckPreview->setBounds(actions.removeFromRight(180));a.removeFromTop(6);note.setBounds(a.removeFromTop(34));a.removeFromTop(6);detail.setBounds(a);}
 };
 class PerformanceWindow final : public juce::DocumentWindow {
 public:

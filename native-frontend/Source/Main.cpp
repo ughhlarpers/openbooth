@@ -4591,10 +4591,41 @@ public:
                     &&diagnostics->getLocalBounds().contains(booth->render.getBounds())
                     &&!booth->render.getBounds().isEmpty()&&static_cast<bool>(booth->render.onClick)
                 :booth->render.getParentComponent()==nullptr;
+            const auto offlineSummary=syzygy::PerformancePanel::formatSummary(diagnostics->report());
+            const bool offlineReadings=offlineSummary.contains("Audio output: Off")&&offlineSummary.contains("Connection: Offline Solo")
+                &&!offlineSummary.contains("Network RTT")&&!offlineSummary.contains("unavailable ms")
+                &&!offlineSummary.contains("unavailable%")&&!offlineSummary.contains("unavailable paints/s");
+            auto fixture=diagnostics->report();
+            auto* readings=fixture.getDynamicObject();
+            readings->setProperty("processes",syzygy::object({{"cpuPercentHostCapacity",0.0},{"gpuUtilizationPercent",0.0},{"privateCommittedBytes",2097152}}));
+            auto* network=fixture["network"].getDynamicObject();
+            network->setProperty("phase","joined");
+            network->setProperty("peers",1);
+            network->setProperty("transport","Native direct peer");
+            network->setProperty("roundTripMs",syzygy::object({{"p50",4.0}}));
+            auto* output=fixture["audio"].getDynamicObject();
+            output->setProperty("running",true);
+            output->setProperty("ready",true);
+            output->setProperty("backend","Fixture output");
+            output->setProperty("bufferDurationMs",10.0);
+            const auto connectedSummary=syzygy::PerformancePanel::formatSummary(fixture);
+            const bool numericReadings=connectedSummary.contains("CPU: 0.0% of host capacity")
+                &&connectedSummary.contains("GPU (app engine): 0.0%")
+                &&connectedSummary.contains("Private committed RAM: 2.0 MiB")
+                &&connectedSummary.contains("Network RTT p50: 4.0 ms")
+                &&connectedSummary.contains("Fixture output buffer: 10.0 ms")
+                &&connectedSummary.contains("Clock jitter: unavailable");
+            network->setProperty("phase","reconnecting");
+            output->setProperty("ready",false);
+            const auto reconnectSummary=syzygy::PerformancePanel::formatSummary(fixture);
+            const bool recoveringReadings=reconnectSummary.contains("Connection: Reconnecting...")
+                &&reconnectSummary.contains("Audio output: Opening...")
+                &&!reconnectSummary.contains("4.0 ms")&&!reconnectSummary.contains("10.0 ms");
             const auto performanceImage=out.getSiblingFile(out.getFileNameWithoutExtension()+"-performance.png");
             {FileOutputStream png(performanceImage);PNGImageFormat().writeImageToStream(diagnostics->createComponentSnapshot(diagnostics->getLocalBounds()),png);}
             booth->performanceWindow->closeButtonPressed();
-            pass&=focusSwitchesAllDecks&&fitsWorkArea&&previewOffBooth&&previewInDiagnostics;
+            pass&=focusSwitchesAllDecks&&fitsWorkArea&&previewOffBooth&&previewInDiagnostics
+                &&offlineReadings&&numericReadings&&recoveringReadings;
             booth->closeGridEditorsExcept(-1);
             booth->libraryOpen=true;
             auto& browser=booth->library;
@@ -4630,7 +4661,9 @@ public:
                     PNGImageFormat().writeImageToStream(browser.createComponentSnapshot(browser.getLocalBounds()),png);
                 }
             }
-            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics}}));if(!pass)setApplicationReturnValue(1);quit();return;
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
+                {"performanceReadings",syzygy::object({{"offline",offlineReadings},{"measured",numericReadings},{"reconnecting",recoveringReadings}})}}));
+            if(!pass)setApplicationReturnValue(1);quit();return;
         }
         if(args.size()==2&&args[0]=="--library-drag-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());auto& library=booth->library;const File output(args[1]);
