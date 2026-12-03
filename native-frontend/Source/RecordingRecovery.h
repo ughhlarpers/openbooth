@@ -1,5 +1,6 @@
 #pragma once
 #include "EngineFileHost.h"
+#include "RecordingWaveHeader.h"
 #include <array>
 #include <atomic>
 #include <bit>
@@ -19,36 +20,10 @@
 
 namespace syzygy {
 namespace recordingRecovery {
-constexpr int headerBytes=104, frameBytes=8;
-
-// The native recorder writes a fixed header with room for RF64 and no
-// metadata chunks. Recover only this layout, so later chunks in unrelated
-// WAVs cannot be mistaken for programme audio.
-inline juce::MemoryBlock header(int rate, juce::int64 bytes, bool rf64) {
-    juce::MemoryOutputStream stream(headerBytes);
-    const auto tag=[&](const char* four){stream.write(four,4);};
-    tag(rf64?"RF64":"RIFF");
-    stream.writeInt(rf64?-1:static_cast<int>(bytes+headerBytes-8));
-    tag("WAVE");tag(rf64?"ds64":"JUNK");
-    stream.writeInt(rf64?28:52);
-    if(rf64){
-        stream.writeInt64(bytes+headerBytes-8);
-        stream.writeInt64(bytes);
-        stream.writeRepeatedByte(0,12);
-    }else stream.writeRepeatedByte(0,52);
-    tag("fmt ");stream.writeInt(rf64?40:16);
-    stream.writeShort(rf64?static_cast<short>(0xfffe):3);
-    stream.writeShort(2);
-    stream.writeInt(rate);stream.writeInt(rate*frameBytes);
-    stream.writeShort(frameBytes);stream.writeShort(32);
-    if(rf64){
-        stream.writeShort(22);stream.writeShort(32);stream.writeInt(0);
-        constexpr std::array<unsigned char,16> floatGuid{3,0,0,0,0,0,16,0,128,0,0,170,0,56,155,113};
-        stream.write(floatGuid.data(),floatGuid.size());
-    }
-    tag("data");stream.writeInt(rf64?-1:static_cast<int>(bytes));
-    return stream.getMemoryBlock();
-}
+using recordingWave::frameBytes;
+using recordingWave::header;
+using recordingWave::headerBytes;
+using recordingWave::riffOverhead;
 
 inline void publish(const juce::File& staged,const juce::File& destination) {
    #if JUCE_WINDOWS
@@ -106,9 +81,8 @@ inline juce::var recover(const juce::File& file, const std::atomic_bool& cancell
     }
     if(std::memcmp(shape,original.data(),original.size())!=0)
         throw std::runtime_error("The file does not have a supported Syzygy recording header");
-    constexpr auto riffOverhead=headerBytes-8;
     const auto maxDeclaredBytes=rf64?static_cast<juce::uint64>(std::numeric_limits<juce::int64>::max()-headerBytes)
-                                    :static_cast<juce::uint64>(UINT32_MAX-riffOverhead);
+                                    :static_cast<juce::uint64>(recordingWave::maxRiffPayload);
     const bool checkpointKnown=bytes<=maxDeclaredBytes&&bytes%frameBytes==0&&riffBytes==bytes+riffOverhead;
     const auto payload=originalSize-headerBytes;
     const auto usable=payload-payload%frameBytes;
@@ -120,7 +94,7 @@ inline juce::var recover(const juce::File& file, const std::atomic_bool& cancell
     const juce::TemporaryFile staged(dest);
     {
         juce::FileOutputStream output(staged.getFile());
-        const auto corrected=header(rate,usable,usable>static_cast<juce::int64>(UINT32_MAX)-(headerBytes-8));
+        const auto corrected=header(rate,usable,recordingWave::needsRf64(usable));
         if(!output.openedOk()||!output.write(corrected.getData(),corrected.getSize()))
             throw std::runtime_error("Cannot write a recovered recording");
         std::vector<unsigned char> block(256*1024);
