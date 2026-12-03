@@ -3995,34 +3995,56 @@ public:
                 }
             }
             Array<var> compactCaptures;
-            bool compactCapturesPass=true;
+            bool compactCapturesPass=monitorButton!=nullptr;
+            String compactCaptureError=monitorButton?String():String("MIDI MONITOR view not found");
+            bool compactSizeOk=false;
             if(monitorButton){
                 panel.setSize(624,440);
+                compactSizeOk=panel.getWidth()==624&&panel.getHeight()==440;
+                if(!compactSizeOk)compactCaptureError="Compact panel size did not apply";
                 if(!panel.table.isVisible())monitorButton->onClick();
+                const auto writeSnapshot=[&](const File& file){
+                    const auto image=panel.createComponentSnapshot(panel.getLocalBounds());
+                    bool written=false;
+                    {
+                        file.deleteFile();
+                        FileOutputStream png(file);
+                        written=png.openedOk()&&image.isValid()
+                            &&PNGImageFormat().writeImageToStream(image,png);
+                        if(written)png.flush();
+                    }
+                    return written&&file.existsAsFile()&&file.getSize()>0;
+                };
                 const auto captureCompact=[&](const String& state,int expectedDevices,const String& expectedClosed){
                     const auto base=out.getFileNameWithoutExtension()+"-compact-"+state;
                     const auto panelShot=out.getSiblingFile(base+"-panel.png");
                     const auto monitorShot=out.getSiblingFile(base+"-monitor.png");
+                    const bool panelView=panel.table.isVisible();
                     const int panelCount=panel.device.getNumItems();
                     const int panelSelected=panel.device.getSelectedId();
                     const auto panelClosed=panel.device.getTextWhenNothingSelected();
                     const bool panelConnect=panel.connect.isEnabled();
-                    const bool panelOk=panelCount==expectedDevices&&panelSelected==0
+                    const bool panelState=panelCount==expectedDevices&&panelSelected==0
                         &&panelClosed==expectedClosed&&!panelConnect;
-                    {FileOutputStream png(panelShot);PNGImageFormat().writeImageToStream(panel.createComponentSnapshot(panel.getLocalBounds()),png);}
+                    const bool panelWritten=writeSnapshot(panelShot);
                     monitorButton->onClick();
+                    const bool monitorView=!panel.table.isVisible();
                     const int monitorCount=panel.device.getNumItems();
                     const int monitorSelected=panel.device.getSelectedId();
                     const auto monitorClosed=panel.device.getTextWhenNothingSelected();
                     const bool monitorConnect=panel.connect.isEnabled();
-                    const bool monitorOk=monitorCount==expectedDevices&&monitorSelected==0
+                    const bool monitorState=monitorCount==expectedDevices&&monitorSelected==0
                         &&monitorClosed==expectedClosed&&!monitorConnect;
-                    {FileOutputStream png(monitorShot);PNGImageFormat().writeImageToStream(panel.createComponentSnapshot(panel.getLocalBounds()),png);}
+                    const bool monitorWritten=writeSnapshot(monitorShot);
                     monitorButton->onClick();
-                    const bool ok=panelOk&&monitorOk;
+                    const bool restoredView=panel.table.isVisible();
+                    const bool ok=panelView&&monitorView&&restoredView
+                        &&panelState&&monitorState&&panelWritten&&monitorWritten;
                     compactCapturesPass&=ok;
                     compactCaptures.add(syzygy::object({{"state",state},{"expectedDeviceCount",expectedDevices},
                         {"expectedClosedText",expectedClosed},
+                        {"panelView",panelView},{"monitorView",monitorView},{"restoredView",restoredView},
+                        {"panelWritten",panelWritten},{"monitorWritten",monitorWritten},
                         {"panel",syzygy::object({{"deviceCount",panelCount},{"selectedId",panelSelected},
                             {"closedText",panelClosed},{"connectEnabled",panelConnect},{"file",panelShot.getFullPathName()}})},
                         {"monitor",syzygy::object({{"deviceCount",monitorCount},{"selectedId",monitorSelected},
@@ -4038,6 +4060,7 @@ public:
                 panel.setDeviceChoices(available);
                 captureCompact("available",2,"Select MIDI input");
             }
+            compactCapturesPass&=compactSizeOk;
             const BorderSize<int> frame(32,8,8,8);
             const juce::Rectangle<int> smallDisplay(-640,40,640,480), largeDisplay(0,0,1440,900);
             const auto narrowWindow=fittedWindowBounds(smallDisplay,frame,{900,570});
@@ -4058,6 +4081,7 @@ public:
                 {"fxNavigationDuringPick",fxNavigation},{"beatJumpLengthPicker",jumpPicker},{"pickerInstructionsClearOfControls",clearFooter},
                 {"midiPanelLayouts",midiLayouts},{"midiWindowFitsWorkArea",midiWindowFits},
                 {"compactCaptures",compactCaptures},{"compactCapturesPass",compactCapturesPass},
+                {"compactCaptureError",compactCaptureError},{"compactSizeOk",compactSizeOk},
                 {"automaticTestProfile",temporaryTestProfile.getFullPathName()}}));
             if(!pass)setApplicationReturnValue(1);quit();return;
         }
