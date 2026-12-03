@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
+from programme_feed_fixture import capture_stereo_pcm
 
 p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--exe',type=Path,required=True)
@@ -74,14 +75,8 @@ def connect(path=None,host=None):
     return connection,connection.getresponse()
 
 def decode_source(name):
-    global decoder
     decoded=out/(name+'.f32')
-    with (out/(name+'-ffmpeg.log')).open('wb') as log:
-        decoder=subprocess.Popen([str(ffmpeg),'-hide_banner','-loglevel','error','-probesize','32','-analyzeduration','0',
-            '-i',stream()['url'],'-t','0.5','-map','0:a:0','-c:a','pcm_f32le','-f','f32le',str(decoded)],
-            stdout=subprocess.DEVNULL,stderr=log,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-        decoder.wait(timeout=10)
-    assert decoder.returncode==0,(out/(name+'-ffmpeg.log')).read_text(errors='replace')
+    capture_stereo_pcm(ffmpeg,stream()['url'],decoded,getattr(subprocess,'CREATE_NO_WINDOW',0),seconds=.5)
     wait(lambda:not stream()['connected'],'decoder releases local stream')
     raw=decoded.read_bytes()
     assert len(raw)==24000*8

@@ -3,7 +3,9 @@
 Two isolated clients, silent hardware gates; no physical listening/WAN claim.
 """
 import argparse,array,base64,hashlib,json,math,os,pathlib,shutil,struct,subprocess,tempfile,time,wave
+from concurrent.futures import ThreadPoolExecutor
 from urllib.request import ProxyHandler, Request, build_opener
+from programme_feed_fixture import capture_stereo_pcm
 p=argparse.ArgumentParser()
 p.add_argument('--exe',required=True,type=pathlib.Path)
 p.add_argument('--out',required=True,type=pathlib.Path)
@@ -11,10 +13,13 @@ p.add_argument('--source-software',action='store_true')
 p.add_argument('--direct',action='store_true',help='Require direct peers in the source software test, with loopback signaling and no STUN')
 p.add_argument('--retry-transfer',action='store_true',help='Interrupt and retry the first transfer in the source software test')
 p.add_argument('--mp3-encoder',type=pathlib.Path,help='Use this FFmpeg executable to encode the synthetic first track for a compressed-audio run')
+p.add_argument('--stream-decoder',type=pathlib.Path,help='Use this FFmpeg executable to verify independent local feeds during shared playback')
 a=p.parse_args()
 if a.direct and not a.source_software:p.error('--direct requires --source-software')
 if a.retry_transfer and not a.source_software:p.error('--retry-transfer requires --source-software')
+if a.stream_decoder and not a.source_software:p.error('--stream-decoder requires --source-software')
 retry_transfer=a.retry_transfer
+stream_decoder=a.stream_decoder.resolve(strict=True) if a.stream_decoder else None
 exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
 source=out/'native-analysis-track.wav';data=array.array('h')
 for i in range(24000*24):
@@ -74,6 +79,36 @@ def capture_marks(playing=True):
 def set_fx(author,path,value):
  command(author,{'t':'fx-control','path':path,'value':value})
  wait(lambda:all(report(n)['fxControls'][path]==value for n in clients))
+def verify_independent_streams():
+ def feed(name):
+  return report(name)['programmeOutput']
+ def set_feed(name,action):
+  command(name,{'t':'programme-output','action':action})
+ paths={n:[out/f'{n}-stream.f32'] for n in clients}
+ for name in clients:
+  set_feed(name,'start')
+ wait(lambda:all(feed(n)['enabled'] and feed(n)['loopbackOnly'] and feed(n)['rate']==48000
+                 and feed(n)['channels']==2 for n in clients))
+ urls={name:feed(name)['url'] for name in clients}
+ assert len(set(urls.values()))==2
+ with ThreadPoolExecutor(max_workers=2) as decoders:
+  pending=[decoders.submit(capture_stereo_pcm,stream_decoder,urls[n],paths[n][0],process_flags)
+           for n in clients]
+  wait(lambda:all(feed(n)['connected'] for n in clients))
+  evidence['roomTransportDuringStreams']={n:state(n)['transportPath'] for n in clients}
+  for capture in pending:capture.result()
+  wait(lambda:all(not feed(n)['connected'] for n in clients))
+  after_stop=out/'b-stream-after-a-stop.f32'
+  pending_b=decoders.submit(capture_stereo_pcm,stream_decoder,urls['b'],after_stop,process_flags)
+  wait(lambda:feed('b')['connected'])
+  set_feed('a','stop')
+  wait(lambda:not feed('a')['enabled'] and feed('b')['connected'])
+  pending_b.result()
+  paths['b'].append(after_stop)
+ assert all(report(n)['recording'] and deck(n)['nativePlaying'] for n in clients)
+ set_feed('b','stop')
+ wait(lambda:all(not feed(n)['enabled'] for n in clients))
+ return paths
 def verify_shared_pitch_effect():
  depth=report('a')['fxControls']['fx.depth']
  set_fx('a','fx.select',12)
@@ -175,6 +210,8 @@ try:
   command('b',{'t':'monitor','field':'cue','deck':0,'on':True})
   wait(lambda:report('b')['privateCue'][0] and not report('a')['privateCue'][0])
  command('a',{'t':'play','deck':0});wait(lambda:all(deck(n)['nativePlaying'] for n in clients));time.sleep(.5);difference=sample_alignment('steady',1.2)
+ if stream_decoder:
+  stream_paths=verify_independent_streams()
  if source_software:
   evidence['pitchEffectWindow']=verify_shared_pitch_effect()
   evidence['vinylBrakeWindows']=verify_shared_brake()
@@ -230,6 +267,17 @@ try:
   samples=array.array('f');samples.frombytes(chunks[b'data']);assert all(math.isfinite(v) for v in samples);rms=math.sqrt(sum(v*v for v in samples)/len(samples));assert rms>1e-4
   assert r['recordingReport']['droppedFrames']==0 and r['recordingReport']['acceptedFrames']==r['recordingReport']['writtenFrames']==len(samples)//2
   audio[name]={'rms':rms,'frames':len(samples)//2,'messageLoop':r['messageLoop']}
+  if stream_decoder:
+   clips=[]
+   for path in stream_paths[name]:
+    clip=path.read_bytes()
+    offset=chunks[b'data'].find(clip)
+    assert offset>=0 and offset%8==0,(name,path.name,'Stream does not match the independent recording')
+    programme=array.array('f');programme.frombytes(clip)
+    clip_rms=math.sqrt(math.fsum(x*x for x in programme)/len(programme))
+    assert math.isfinite(clip_rms) and clip_rms>.001
+    clips.append({'file':path.name,'frames':len(clip)//8,'offsetInRecordingFrames':offset//8,'rms':clip_rms})
+   audio[name]['streams']=clips
   if source_software:
    begin,end=(mark[name]['frame'] for mark in evidence['pitchEffectWindow'])
    assert end-begin>=24000,(name,begin,end)
@@ -284,6 +332,9 @@ try:
   result['firstTrackSHA256']=identity
  if retry_transfer:
   result['checks'].append('transfer failure exposes Retry and recovery preserves shared journals')
+ if stream_decoder:
+  result['roomTransportDuringStreams']=evidence['roomTransportDuringStreams']
+  result['checks'].append('two local streams match their recordings and one DJ can stop streaming independently')
  (out/'events.json').write_text(json.dumps(evidence,indent=2))
  (out/'result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
 except Exception as e:
