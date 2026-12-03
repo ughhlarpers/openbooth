@@ -1555,8 +1555,11 @@ public:
         auto& panel=*recordingWindow->panel;
         if(failed){
             const bool openingFailed=static_cast<bool>(lastRecordingReport["openingFailed"]);
+            auto explanation=lastRecordingReport["error"].toString();
+            if(!openingFailed&&lastRecordingReport["lossCountKnown"]==var(false))
+                explanation<<"\nTotal audio loss is unknown.";
             panel.update(openingFailed?"Recording could not start":"Incomplete take",
-                lastRecordingReport["error"].toString(),recordingFile,recordingResultFileAvailable,true);
+                explanation,recordingFile,recordingResultFileAvailable,true);
         }else if(outcome=="PASS"){
             const auto frames=static_cast<int64>(lastRecordingReport["writtenFrames"]);
             const double duration=recordingRate>0?frames/recordingRate:0;
@@ -2116,7 +2119,8 @@ public:
                 }else if(checks->step==20&&!booth->engine.running()&&!booth->recording&&!booth->recordFinalizing){
                     checks->interruptedRecording=booth->lastRecordingReport;
                     const auto& report=checks->interruptedRecording;
-                    if(report["status"].toString()!="FAIL"||!static_cast<bool>(report["sourceInterrupted"])
+                    if(report["status"].toString()!="FAIL"||report["sourceInterrupted"]!=var(true)
+                       ||report["takeIncomplete"]!=var(true)||report["lossCountKnown"]!=var(false)
                        ||static_cast<int64>(report["writtenFrames"])<4800||!booth->decks[0].track
                        ||booth->decks[0].playing||!booth->routing.isEnabled()){
                         finish(false,"Output interruption did not finalize an incomplete take and leave the deck ready to retry");return;
@@ -2127,7 +2131,8 @@ public:
                     auto& panel=*booth->recordingWindow->panel;
                     checks->takeIncompleteVisible=panel.status.getText()=="Incomplete take"&&panel.reveal.isEnabled()
                         &&panel.take==interrupted&&panel.location.getText()==interrupted.getFullPathName()
-                        &&panel.detail.getText().containsIgnoreCase("interrupted");
+                        &&panel.detail.getText().containsIgnoreCase("interrupted")
+                        &&panel.detail.getText().contains("Total audio loss is unknown.");
                     if(!checks->takeIncompleteVisible){finish(false,"Take panel lost the incomplete take after reopening");return;}
                     {
                         FileOutputStream screenshot(out.getSiblingFile("take-incomplete.png"));
@@ -2148,7 +2153,10 @@ public:
                     const auto report=booth->lastRecordingReport;
                     checks->recoveredRecording=reader&&reader->numChannels==2&&reader->sampleRate==48000
                         &&reader->lengthInSamples>=4800&&reader->lengthInSamples==static_cast<int64>(report["writtenFrames"])
-                        &&report["status"].toString()=="PASS"&&static_cast<int64>(report["droppedFrames"])==0;
+                        &&report["status"].toString()=="PASS"&&report["sourceInterrupted"]==var(false)
+                        &&report["takeIncomplete"]==var(false)&&report["lossCountKnown"]==var(true)
+                        &&static_cast<int64>(report["acceptedFrames"])==static_cast<int64>(report["writtenFrames"])
+                        &&static_cast<int64>(report["rejectedFrames"])==0&&static_cast<int64>(report["droppedFrames"])==0;
                     if(checks->recoveredRecording){
                         AudioBuffer<float> audio(2,static_cast<int>(reader->lengthInSamples));
                         checks->recoveredRecording=reader->read(&audio,0,audio.getNumSamples(),0,true,true);
