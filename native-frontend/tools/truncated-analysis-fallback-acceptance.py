@@ -45,9 +45,15 @@ analysis = source / "share/ANLZ/track.DAT"
 valid_analysis = analysis.read_bytes()
 analysis.write_bytes(valid_analysis[:100])
 assert len(analysis.read_bytes()) == 100 and audio.exists()
+audio_bytes = audio.read_bytes()
+truncated_bytes = analysis.read_bytes()
+audio_hash = hashlib.sha256(audio_bytes).hexdigest()
+analysis_hash = hashlib.sha256(truncated_bytes).hexdigest()
+assert len(truncated_bytes) == 100
 b = None
 service = None
-evidence = {"status": "FAIL", "truncatedAnalysisBytes": 100, "validAnalysisBytes": len(valid_analysis)}
+evidence = {"status": "FAIL", "truncatedAnalysisBytes": 100, "validAnalysisBytes": len(valid_analysis),
+            "audioSha256": audio_hash, "truncatedAnalysisSha256": analysis_hash}
 try:
     service = subprocess.Popen([str(exe.with_name("node.exe")),
                                 str(pathlib.Path(__file__).with_name("room-test-service.mjs").resolve())],
@@ -99,18 +105,34 @@ try:
                     spare["metadata"].startswith("NATIVE"))
     clear_error = bool(not spare["ready"] and spare["analysisError"] and
                        ("analysis" in text or "failed" in text))
-    assert fallback or clear_error, (spare, result["message"], result["libraryState"]["status"])
+    assert fallback, (spare, result["message"], result["libraryState"]["status"])
+    assert not clear_error and not spare["analysisError"], spare
+    assert spare["identity"] == audio_hash, (spare["identity"], audio_hash)
     assert {k: result["decks"][0][k] for k in original} == original
     assert result["decks"][0]["nativePlaying"] and result["recording"]
     assert result["recordingReport"]["acceptedFrames"] > drop_start
+    probe.wait_for(lambda: b.report()["recordingReport"]["acceptedFrames"] >= drop_start + 96000,
+                   "two-second audible observation window", 15)
+    fallback_end = b.report()["recordingReport"]["acceptedFrames"]
+    audio_after = audio.read_bytes()
+    analysis_after = analysis.read_bytes()
+    source_unchanged = {
+        "audioBytes": len(audio_after), "audioSha256": hashlib.sha256(audio_after).hexdigest(),
+        "analysisBytes": len(analysis_after), "analysisSha256": hashlib.sha256(analysis_after).hexdigest(),
+        "audioUnchanged": audio_after == audio_bytes, "analysisUnchanged": analysis_after == truncated_bytes}
+    assert source_unchanged["audioUnchanged"], source_unchanged
+    assert source_unchanged["analysisUnchanged"], source_unchanged
     evidence["spare"] = {"ready": spare["ready"], "analysisWorker": spare["analysisWorker"],
         "analysisError": spare["analysisError"], "metadata": spare["metadata"],
         "metadataTooltip": spare["metadataTooltip"], "message": result["message"],
         "libraryStatus": result["libraryState"]["status"], "analysisInFlight": spare["analysisInFlight"],
         "gridBpm": spare["gridBpm"], "gridOrigin": spare["gridOrigin"], "waveBytes": spare["waveBytes"],
+        "identity": spare["identity"], "identityMatchesAudioHash": spare["identity"] == audio_hash,
         "fallback": fallback, "clearError": clear_error}
+    evidence["sourceUnchanged"] = source_unchanged
     evidence["onAir"] = {"deck0": {k: result["decks"][0][k] for k in original},
-        "recordingFrames": result["recordingReport"]["acceptedFrames"]}
+        "recordingFrames": result["recordingReport"]["acceptedFrames"], "dropFrameStart": drop_start,
+        "fallbackFrameEnd": fallback_end}
 
     b.command(t="finish-probe")
     assert b.process.wait(timeout=20) == 0
@@ -121,7 +143,10 @@ try:
     report = final["recordingReport"]
     assert report["acceptedFrames"] == report["writtenFrames"] == frames
     assert report["droppedFrames"] == 0
+    fallback_programme = probe.programme_evidence(b, drop_start, fallback_end)
+    assert fallback_programme["inspectedBlocks"] >= 200, fallback_programme
     evidence["probeStatus"] = final["status"]
+    evidence["fallbackProgramme"] = fallback_programme
     evidence["finalWav"] = {"channels": channels, "rate": rate, "frames": frames,
         "acceptedFrames": report["acceptedFrames"], "writtenFrames": report["writtenFrames"],
         "droppedFrames": report["droppedFrames"]}
