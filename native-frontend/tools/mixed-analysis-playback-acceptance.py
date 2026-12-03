@@ -141,6 +141,8 @@ def main():
     parser.add_argument("--direct", action="store_true")
     parser.add_argument("--show", choices=("a", "b"))
     parser.add_argument("--expect-progress", action="store_true")
+    parser.add_argument("--replace-loaded-deck", action="store_true",
+                        help="Check receive progress while a paused track is retained in the destination deck")
     parser.add_argument("--verify-variable-fx", action="store_true",
                         help="Verify both booths change Auto FX tempo at an imported beatgrid boundary")
     parser.add_argument("--verify-variable-quantize", action="store_true",
@@ -152,6 +154,8 @@ def main():
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("This rehearsal currently uses the Windows desktop package")
+    if args.replace_loaded_deck and not args.expect_progress:
+        parser.error("--replace-loaded-deck requires --expect-progress")
     if args.profile_waveforms and not args.show:
         parser.error("--profile-waveforms requires --show")
     if args.reduce_moving_waveforms and not args.profile_waveforms:
@@ -218,9 +222,13 @@ def main():
                     row = dict(client=name, stage=stage, at=time.monotonic(),
                                sequence=r["probeSequence"], frame=r["recordingReport"]["acceptedFrames"],
                                position=old["rawPosition"], loop=r["messageLoop"],
-                               loadPending=new["analysisInFlight"] or new["localPreparing"],
+                               loadPending=(new["analysisInFlight"] or new["localPreparing"] or
+                                            (args.replace_loaded_deck and new["identity"] != expected_identity and
+                                             r["message"] == "Preparing replacement track in background")),
                                analysisHash=new["analysisHash"], loadLabel=new["metadata"],
-                               secondReady=new["ready"], session=r["session"]["transportPath"])
+                               secondReady=new["ready"] and new["identity"] == expected_identity,
+                               loadIdentity=new["identity"], loadNativeId=new["nativeTrackId"],
+                               session=r["session"]["transportPath"])
                     if args.profile_waveforms and name == args.show:
                         row["waveforms"] = r["performance"]["waveforms"]["decks"]
                     samples.append(row)
@@ -268,6 +276,17 @@ def main():
                 fx_at(2.25, "135 BPM manual override")
                 a.command(t="fx-control", path="fx.automatic", value=1)
                 fx_at(4 / 3, "80 BPM after returning to Auto")
+            retained = None
+            if args.replace_loaded_deck:
+                spare = make_track(out / "paused-spare.wav", 24000, 20, 550)
+                spare_identity = hashlib.sha256(spare.read_bytes()).hexdigest()
+                a.command(t="load", deck=1, source=str(spare), preparation=dict(
+                    prepared=True, bpm=121, firstBeatSec=0, key="6A", title="Paused spare", variable=False,
+                    beats=[], threeBand=base64.b64encode(prepared_bands[:20 * 150 * 3]).decode(), hotCues=[]))
+                wait_for(lambda: both(lambda r: r["decks"][1]["ready"] and
+                                       r["decks"][1]["identity"] == spare_identity), "paused spare deck installed")
+                retained = a.report()["decks"][1]
+                assert retained["nativeTrackId"] > 0 and not retained["nativePlaying"]
             if args.expect_progress:
                 a.command(t="hold-shared-preparation", deck=1)
                 wait_for(lambda: a.report()["commandId"] == len(a.commands),
@@ -282,10 +301,17 @@ def main():
                 rs = reports()
                 if args.expect_progress and rs["a"]["preparationHeld"] and not preparation_released:
                     incoming_deck = rs["a"]["decks"][1]
-                    assert incoming_deck["metadata"] == "Preparing shared track..." and not incoming_deck["ready"]
+                    if retained is not None:
+                        for key in ("identity", "nativeTrackId", "unloadCalls", "uploadCalls"):
+                            assert incoming_deck[key] == retained[key], (key, incoming_deck, retained)
+                        assert not incoming_deck["nativePlaying"]
+                    else:
+                        assert not incoming_deck["ready"]
+                    assert incoming_deck["metadata"] == "Preparing shared track...", incoming_deck["metadata"]
                     a.command(t="release-shared-preparation")
                     preparation_released = True
                 return rs if all(r["decks"][1]["ready"] and
+                                 r["decks"][1]["identity"] == expected_identity and
                                  r["decks"][1]["gridBpm"] > 0 and
                                  r["decks"][1]["waveBytes"] > 0 for r in rs.values()) else None
 
@@ -306,6 +332,11 @@ def main():
                 progress = sorted({int(row["loadLabel"][len(prefix):-1]) for row in samples
                                    if row["client"] == "a" and row["loadLabel"].startswith(prefix)})
                 assert len(progress) >= 3 and 0 < progress[0] < progress[-1] < 100, progress
+                if retained is not None:
+                    for row in samples:
+                        if row["client"] == "a" and row["loadLabel"].startswith(prefix):
+                            assert row["loadIdentity"] == retained["identity"]
+                            assert row["loadNativeId"] == retained["nativeTrackId"]
                 assert any(row["client"] == "a" and row["loadLabel"] == "Preparing shared track..." for row in samples)
                 assert not receiver["metadata"].startswith(("Receiving shared track", "Preparing shared track"))
             hold("both-loaded", 1)
@@ -383,7 +414,8 @@ def main():
                 elapsed_audio = (rows[-1]["frame"] - rows[0]["frame"]) / 48000
                 assert abs(rows[-1]["position"] - rows[0]["position"] - elapsed_audio) < .05, booth.name
                 metrics[booth.name] = dict(
-                    firstAnalysisReportSeconds=next(row["at"] - began for row in rows if row["analysisHash"]),
+                    firstAnalysisReportSeconds=next(row["at"] - began for row in rows
+                                                    if row["loadIdentity"] == expected_identity and row["analysisHash"]),
                     firstReadyReportSeconds=next(row["at"] - began for row in rows if row["secondReady"]))
                 for stage in ("prepared", "loading", "both-loaded", "both-playing"):
                     phase = [row for row in rows if row["stage"] == stage]
@@ -420,6 +452,9 @@ def main():
                           visibleBooth=args.show, transport="direct" if args.direct else "relay",
                           loadElapsedSeconds=load_elapsed, secondDeckBpm=sender["gridBpm"],
                           analysisHash=sender["analysisHash"], visibleProgressPercent=progress, metrics=metrics)
+            if retained is not None:
+                result["retainedReceiverTrack"] = dict(identity=retained["identity"], nativeTrackId=retained["nativeTrackId"],
+                                                       replacementNativeTrackId=receiver["nativeTrackId"])
             if args.verify_variable_fx:
                 result["variableFxTempo"] = fx_tempo
             if args.profile_waveforms:
@@ -429,6 +464,7 @@ def main():
                                            "These measurements do not observe display presentation.")
         except Exception as error:
             result["error"] = repr(error)
+            result["receiverLabels"] = sorted({row["loadLabel"] for row in samples if row["client"] == "a"})
             raise
         finally:
             for booth in booths:
