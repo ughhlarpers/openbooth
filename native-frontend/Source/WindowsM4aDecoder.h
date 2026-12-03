@@ -19,8 +19,7 @@
 
 namespace syzygy {
 inline bool isM4aFile(const juce::File& file) {
-    const auto extension = file.getFileExtension().toLowerCase();
-    return extension == ".m4a" || extension == ".aac";
+    return file.getFileExtension().toLowerCase() == ".m4a";
 }
 
 struct M4aDecoded {
