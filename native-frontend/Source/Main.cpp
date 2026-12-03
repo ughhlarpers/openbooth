@@ -2421,8 +2421,10 @@ public:
         library.setVisible(libraryOpen&&!collapseLibrary);updateLibraryWatch();
         if(libraryOpen&&!collapseLibrary){
             const bool compactLibrary=compactBooth||(!singleDeck&&(gridEditing||fxOpen)&&getHeight()<850);
-            const int libraryHeight=compactBooth&&fxOpen?100:compactLibrary?120:210;
-            library.setBounds(area.removeFromBottom(jmin(libraryHeight,area.getHeight()/3)));
+            const bool narrowFocus=singleDeck&&syzygy::UsbBrowser::narrowToolbar(area.getWidth());
+            const int libraryHeight=compactBooth&&fxOpen?100:compactLibrary?120:narrowFocus?200:210;
+            const int heightLimit=area.getHeight()/(narrowFocus?2:3);
+            library.setBounds(area.removeFromBottom(jmin(libraryHeight,heightLimit)));
         }
         const auto place=[this](size_t i,juce::Rectangle<int> bounds){auto footer=bounds.removeFromBottom(27);mt[i].setBounds(footer.removeFromLeft(juce::jlimit(120,135,bounds.getWidth()/4)).reduced(2));
             tempoRange[i].setBounds(footer.removeFromRight(54).reduced(2));
@@ -4398,7 +4400,42 @@ public:
             {FileOutputStream png(performanceImage);PNGImageFormat().writeImageToStream(diagnostics->createComponentSnapshot(diagnostics->getLocalBounds()),png);}
             booth->performanceWindow->closeButtonPressed();
             pass&=focusSwitchesAllDecks&&fitsWorkArea&&previewOffBooth&&previewInDiagnostics;
-            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics}}));if(!pass)setApplicationReturnValue(1);quit();return;
+            booth->closeGridEditorsExcept(-1);
+            booth->libraryOpen=true;
+            auto& browser=booth->library;
+            browser.drives.addItem("Fixture library",1);
+            browser.drives.setSelectedId(1,dontSendNotification);
+            Array<var> libraryTracks;
+            for(int track:{1,2,3,4})libraryTracks.add(syzygy::object({{"id",track},{"title","Fixture track "+String(track)},
+                {"artist","Fixture artist"},{"bpm",120+track},{"key","6A"}}));
+            browser.setCatalog(syzygy::object({{"tracks",libraryTracks},{"sourceKind","collection"}}));
+            Array<var> libraryLayouts;
+            for(const int width:{800,900,1024})for(const bool single:{true,false}){
+                booth->setSize(width,650);
+                booth->setSingleDeck(single);
+                const std::array<Component*,7> controls{&browser.drives,&browser.playlists,&browser.refresh,
+                    &browser.choose,&browser.search,&browser.target,&browser.load};
+                const int resultHeight=browser.table.getHeight()-browser.table.getHeaderHeight();
+                const int resultRows=single&&syzygy::UsbBrowser::narrowToolbar(browser.getWidth())?3:1;
+                const int waveformHeight=booth->decks[static_cast<size_t>(booth->focused)].wave.getHeight();
+                bool usable=browser.isVisible()&&browser.search.getWidth()>=180
+                    &&resultHeight>=resultRows*browser.table.getRowHeight()&&waveformHeight>=(single?100:20);
+                for(size_t i=0;i<controls.size();++i){
+                    const auto bounds=controls[i]->getBounds();
+                    usable&=browser.getLocalBounds().contains(bounds)&&bounds.getWidth()>=40
+                        &&bounds.getHeight()>=20&&!bounds.intersects(browser.table.getBounds());
+                    for(size_t j=i+1;j<controls.size();++j)usable&=!bounds.intersects(controls[j]->getBounds());
+                }
+                libraryLayouts.add(syzygy::object({{"width",width},{"singleDeck",single},{"pass",usable},
+                    {"searchWidth",browser.search.getWidth()},{"resultHeight",resultHeight},{"waveformHeight",waveformHeight}}));
+                pass&=usable;
+                if(width==800&&single){
+                    const auto shot=out.getSiblingFile(out.getFileNameWithoutExtension()+"-narrow-library.png");
+                    FileOutputStream png(shot);
+                    PNGImageFormat().writeImageToStream(browser.createComponentSnapshot(browser.getLocalBounds()),png);
+                }
+            }
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows},{"libraryLayouts",libraryLayouts},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics}}));if(!pass)setApplicationReturnValue(1);quit();return;
         }
         if(args.size()==2&&args[0]=="--library-drag-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());auto& library=booth->library;const File output(args[1]);
