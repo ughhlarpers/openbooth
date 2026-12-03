@@ -157,6 +157,13 @@ try:
     wait(lambda: deck()['cueBank'][2] is not None, 'local cue edit before analysis')
     saved_cue = deck()['cueBank'][2]
     native_id = deck()['nativeTrackId']
+    command(dict(t='load', deck=0, source=str(out / 'missing-replacement.wav')))
+    wait(lambda: 'Cannot load track' in report()['message'], 'invalid replacement while analysis is held')
+    assert deck()['identity']==first_id and deck()['ready'] and deck()['analysisInFlight']
+    assert deck()['nativeTrackId']==native_id and deck()['cueBank'][2]==saved_cue
+    assert kernel.WaitForSingleObject(helpers[first_id], 0)==0x102, 'Original analyzer stopped'
+    mark('failed-replacement-retains-current-audio-and-analysis')
+
     command(dict(t='load', deck=3, source=str(first)))
     wait(lambda: deck(3)['ready'], 'concurrent uncached load ready')
     command(dict(t='play', deck=0))
@@ -202,6 +209,17 @@ try:
     time.sleep(.3)
     assert deck(2)['identity'] == first_id and deck(2)['gridBpm'] == 125
     mark('cancelled-analysis-cannot-overwrite-new-load')
+    closing_track, closing_id = fixture('native-closing.wav', 550)
+    command(dict(t='load', deck=1, source=str(closing_track)))
+    wait(lambda: held(closing_id) and deck(1)['ready'] and deck(1)['identity']==closing_id,
+         'closing fixture analysis held')
+    command(dict(t='load', deck=1, source=str(out / 'missing-before-close.wav')))
+    wait(lambda: 'Cannot load track' in report()['message'] and deck(1)['analysisInFlight'],
+         'failed proposal retains held analysis before close')
+    command(dict(t='close-app'))
+    assert child.wait(timeout=8)==0, 'Native app failed to close cleanly'
+    assert kernel.WaitForSingleObject(helpers[closing_id], 1000)==0, 'Owned analyzer remained after close'
+    mark('close-cancels-retained-analysis')
     assert report()['engineSimulation'] and not report()['audioDeviceOpened']
     assert sha(first) == first_id and sha(other) == other_id and sha(cancelled_source) == cancelled_id
     assert {f.relative_to(exe.parent).as_posix(): sha(f) for f in exe.parent.rglob('*') if f.is_file()} == runtime

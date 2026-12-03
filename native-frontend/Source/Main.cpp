@@ -325,6 +325,12 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     bool analysisInFlight=false;
     String analysisError;
     uint64_t generation=0;
+    bool stagingSoloReplacement=false;
+    std::shared_ptr<std::atomic_bool> activeAnalysisCancellation;
+    void cancelActiveAnalysis(){
+        if(activeAnalysisCancellation)activeAnalysisCancellation->store(true);
+        activeAnalysisCancellation.reset();
+    }
     bool playing=false,engineReady=false,gridOpen=false,settingGrid=false,cueWasPlaying=false,cueHeld=false;
     double cuePoint=0,playbackRate=1,nominalRate=1,loopBeats=4;
     bool transportStateHandled=false,queuedStart=false,startupPending=false;
@@ -833,7 +839,7 @@ public:
             decks[i].onUsbDrop=[this,i](File root,int id,String contentId){loadUsb(i,root,id,contentId);};
             decks[i].positionNow=[this,i]{return position(i);};
             decks[i].onJog=[this,i](bool active,bool scratch,double hand,bool deadStop){if(applyingShared){localJog[i].active=false;return;}if(sharedTrackMode()){publishSharedJog(i,active,scratch,hand,deadStop);return;}if(!audioReady||!decks[i].engineReady)return;if(active)cancelSoloSyncForJog(i);displayAnchors[i].valid=false;if(getTimerInterval()!=16)startTimerHz(60);engine.send(syzygy::object({{"t","jog"},{"deck",static_cast<int>(i)},{"active",active},{"scratch",scratch},{"hand",hand},{"deadStop",deadStop}}));};
-            decks[i].onUnload=[this,i]{cancelAudioPlay(i);soloImported[i]=false;soloLoopStages[i].clear();if(cancelled[i])cancelled[i]->store(true);if(engine.running())engine.unload(static_cast<int>(i));if(sharedTrackMode()&&!applyingShared){shared->loadTrack(static_cast<int>(i),"",0);MessageManager::callAsync([safe=Component::SafePointer<Booth>(this),i]{if(safe)safe->reconcileSharedDeck(i);});}};
+            decks[i].onUnload=[this,i]{decks[i].stagingSoloReplacement=false;decks[i].cancelActiveAnalysis();cancelAudioPlay(i);soloImported[i]=false;soloLoopStages[i].clear();if(cancelled[i])cancelled[i]->store(true);if(engine.running())engine.unload(static_cast<int>(i));if(sharedTrackMode()&&!applyingShared){shared->loadTrack(static_cast<int>(i),"",0);MessageManager::callAsync([safe=Component::SafePointer<Booth>(this),i]{if(safe)safe->reconcileSharedDeck(i);});}};
             decks[i].vinyl.onClick=[this,i]{
                 decks[i].jog.end(Time::getMillisecondCounterHiRes(),true);
                 const bool vinyl=decks[i].vinyl.getToggleState();
@@ -973,31 +979,76 @@ public:
         gridSaveTimer.stopTimer();flushGridSaves();closing->store(true);
         programmeWindow.reset();performanceWindow.reset();roomWindow.reset();audioWindow.reset();midiWindow.reset();midiPanel=nullptr;stopTimer();engine.stop();
         for(auto& flag:cancelled)if(flag)flag->store(true);
+        for(auto& deck:decks)deck.cancelActiveAnalysis();
         recordingJobs.removeAllJobs(true,190000);engine.recorder.stop();preparationJobs.removeAllJobs(true,190000);analysisJobs.removeAllJobs(true,190000);jobs.removeAllJobs(true,190000);const auto wait=Time::getMillisecondCounter();while(saves.getNumJobs()>0&&Time::getMillisecondCounter()-wait<2000)Thread::sleep(5);saves.removeAllJobs(true,2000);setLookAndFeel(nullptr);
         // This generated application-owned directory is the only recursive target.
         if(tempRoot.getParentDirectory()==File::getSpecialLocation(File::tempDirectory)&&tempRoot.getFileName().startsWith("SyzygyNative-")&&!tempRoot.isSymbolicLink())tempRoot.deleteRecursively();
     }
-    void load(size_t index,const File& file,var preparation={},File usbRoot={},int usbId=0,String contentId={}) {
-        cancelAudioPlay(index);
-        if(decks[index].playing||decks[index].jog.active()){status.setText("Pause this deck before loading another track",dontSendNotification);return;}
-        if(sharedTrackMode()&&!shared->clock.synced()){status.setText("Wait for the shared clock before loading",dontSendNotification);return;}
+    void beginDeckLoad(size_t index){
+        auto& d=decks[index];
+        d.stagingSoloReplacement=false;
+        d.cancelActiveAnalysis();
         localPreparing[index]=sharedTrackMode();localLoadAt[index]=sharedTrackMode()?shared->now():0;installedAsset[index].clear();
         displayAnchors[index].valid=false;
-        if(engine.running())engine.unload(static_cast<int>(index));decks[index].engineReady=false;decks[index].playing=false;
-        if(cancelled[index])cancelled[index]->store(true);
-        const auto cancellation=cancelled[index]=std::make_shared<std::atomic_bool>(false);
-        auto& d=decks[index];const auto token=++d.generation;
+        if(engine.running())engine.unload(static_cast<int>(index));d.engineReady=false;d.playing=false;
+        const auto token=++d.generation;
         if(!sharedTrackMode()){soloImported[index]=false;soloLoopStages[index].clear();d.playbackRate=d.nominalRate=rate[index].getValue();soloTimeline.reset(static_cast<int>(index),token,0,d.playbackRate);soloProjectedAt[index]=0;}
         d.pendingAnalysis.reset();d.analysisInFlight=true;d.analysisError.clear();d.showTransferRetry(false);d.grid.setEnabled(false);
         d.wave.status="Preparing track in background...";d.wave.clearWaveData();d.overview.clearWaveData();d.wave.hotCues={};d.overview.hotCues={};d.hotLoopEnds={};d.wave.duration=d.overview.duration=0;d.track.reset();d.refreshHot();d.setPosition(0);d.repaint();
+    }
+    bool commitSoloReplacement(size_t index){
+        auto& d=decks[index];
+        if(!d.stagingSoloReplacement)return true;
+        d.stagingSoloReplacement=false;
+        if(d.playing||d.queuedStart||d.cueHeld||d.jog.active()||pendingAudioPlays[index]||
+           soloTimeline.pending(static_cast<int>(index),engine.nowNs()*1e-6)||
+           (engine.running()&&engine.snapshot().decks[index].playing)){
+            status.setText("Replacement cancelled because the deck is in use",dontSendNotification);
+            return false;
+        }
+        beginDeckLoad(index);
+        return true;
+    }
+    void load(size_t index,const File& file,var preparation={},File usbRoot={},int usbId=0,String contentId={}) {
+        cancelAudioPlay(index);
+        auto& d=decks[index];
+        if(d.playing||d.jog.active()){status.setText("Pause this deck before loading another track",dontSendNotification);return;}
+        if(sharedTrackMode()&&!shared->clock.synced()){status.setText("Wait for the shared clock before loading",dontSendNotification);return;}
+        const bool keepCurrent=!sharedTrackMode()&&d.track;
+        if(cancelled[index]&&(!keepCurrent||cancelled[index]!=d.activeAnalysisCancellation))
+            cancelled[index]->store(true);
+        const auto cancellation=cancelled[index]=std::make_shared<std::atomic_bool>(false);
+        if(keepCurrent){
+            d.stagingSoloReplacement=true;
+            status.setText("Preparing replacement track in background",dontSendNotification);
+        }else beginDeckLoad(index);
+        const auto token=d.generation+(keepCurrent?1:0);
+        const auto pendingReplacement=[safe=Component::SafePointer<Booth>(this),index,token,keepCurrent]{
+            if(!safe||!keepCurrent)return false;
+            const auto& deck=safe->decks[index];
+            return deck.stagingSoloReplacement&&deck.generation+1==token;
+        };
+        const auto currentRequest=[safe=Component::SafePointer<Booth>(this),index,token,cancellation,pendingReplacement]{
+            return safe&&!cancellation->load()&&(safe->decks[index].generation==token||pendingReplacement());
+        };
         const auto root=tempRoot;
-        preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),index,token,file,root,cancellation,preparation,usbRoot,usbId,contentId]()mutable {
-            const auto completed=[safe,index,token](std::shared_ptr<Track> track,String error,bool workerInvoked=false){
-                MessageManager::callAsync([safe,index,token,track,error,workerInvoked]{
-                    if(!safe||safe->decks[index].generation!=token)return;
+        preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),index,file,root,cancellation,preparation,usbRoot,usbId,contentId,currentRequest,pendingReplacement]()mutable {
+            const auto completed=[safe,index,currentRequest,pendingReplacement](std::shared_ptr<Track> track,String error,bool workerInvoked=false){
+                MessageManager::callAsync([safe,index,currentRequest,pendingReplacement,track,error,workerInvoked]{
+                    if(!currentRequest())return;
                     auto& d=safe->decks[index];
+                    if(pendingReplacement()){
+                        if(!track){
+                            d.stagingSoloReplacement=false;
+                            safe->reportDeckLoadError(index,error);
+                            if(safe->afterLoad)safe->afterLoad();
+                            return;
+                        }
+                        if(!safe->commitSoloReplacement(index))return;
+                    }
                     if(d.analysisInFlight&&d.track){
                         d.analysisInFlight=false;
+                        d.activeAnalysisCancellation.reset();
                         if(track){
                             d.pendingAnalysis=track;
                             d.wave.setWaveData(track->bands,track->rgb,track->duration);d.overview.setWaveData(track->bands,track->rgb,track->duration);
@@ -1025,13 +1076,13 @@ public:
                 auto track=decodeTrack(usbId?File(preparation["audio"].toString()):file,root,cancellation,preparation);
                 track->savedSoloCues=syzygy::readSoloCues(syzygy::soloCueFolder(track->identity),track->duration);
                 if(completeTrack(track,root,cancellation,preparation,{},false)){completed(track,{});return;}
-                MessageManager::callAsync([safe,index,token,track,root,cancellation,preparation,completed]{
-                    if(!safe||safe->decks[index].generation!=token||cancellation->load())return;
+                MessageManager::callAsync([safe,index,track,root,cancellation,preparation,completed,currentRequest,pendingReplacement]{
+                    if(!currentRequest()||(pendingReplacement()&&!safe->commitSoloReplacement(index)))return;
                     // The renderer sees its own metadata snapshot, never the
                     // object still being mutated by the analysis worker.
                     if(!safe->sharedTrackMode()){
                         auto playable=std::make_shared<Track>(*track);playable->pcmOwner=track;
-                        auto& d=safe->decks[index];d.show(playable);d.analysisInFlight=true;
+                        auto& d=safe->decks[index];d.show(playable);d.analysisInFlight=true;d.activeAnalysisCancellation=cancellation;
                         safe->restoreSoloCues(index);
                         d.wave.status="Audio decoded - analyzing timing and key...";safe->restoreGrid(index);
                         d.grid.setEnabled(d.grid.value.bpm>0);
@@ -1057,6 +1108,9 @@ public:
     void failedPreparation(size_t index,const String& error){
         // Only the caller's still-current proposal may enter this rollback.
         decks[index].analysisInFlight=false;localPreparing[index]=false;if(sharedTrackMode())reconcileSharedDeck(index);
+        reportDeckLoadError(index,error);
+    }
+    void reportDeckLoadError(size_t index,const String& error){
         auto& deck=decks[index];deck.loadError=error;deck.wave.status=error;
         if(deck.track)deck.refreshMetadata();else deck.metadata.setText("Load failed | choose another track",dontSendNotification);deck.metadata.setTooltip(error);
         status.setText("Cannot load track: "+error,dontSendNotification);deck.repaint();
