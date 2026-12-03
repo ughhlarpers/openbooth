@@ -50,7 +50,18 @@ juce::var launchQuantizationTests(){
     p.now=nan;require(!p.scheduleAt(LaunchQuantization::off));p.now=1100;
     p.horizon=std::numeric_limits<double>::infinity();require(!p.scheduleAt(LaunchQuantization::beat));
     require(SyncPolicy::quantizedAt(123,0,nan,LaunchQuantization::beat)==123);
-    return object({{"status","PASS"},{"checks",61},{"scope","Pure scheduling boundaries and invalid-input guards; no UI or audio binding"}});
+    const Grid variable{120,0,{0,.5,1.25,2.,2.75,3.5},true};
+    p.now=1525;p.horizon=100;d.playing=true;d.origin=0;d.anchorPosition=.5;d.rate=1;
+    require(p.scheduleAt(LaunchQuantization::beat,&variable)==1750);
+    require(p.scheduleAt(LaunchQuantization::off,&variable)==1625);
+    require(p.scheduleAt(LaunchQuantization::bar,&variable)==3250);
+    p.now=1350;require(p.scheduleAt(LaunchQuantization::quarter,&variable)==1562.5);
+    p.now=1650;require(p.scheduleAt(LaunchQuantization::beat,&variable)==1750);
+    p.now=1200;d.anchorPosition=2.;d.rate=-2;require(p.scheduleAt(LaunchQuantization::beat,&variable)==1375);
+    d.playing=false;require(p.scheduleAt(LaunchQuantization::beat,&variable)==p.scheduleAt(LaunchQuantization::beat));
+    d.playing=true;const Grid constant{120,0,{},false};
+    require(p.scheduleAt(LaunchQuantization::beat,&constant)==p.scheduleAt(LaunchQuantization::beat));
+    return object({{"status","PASS"},{"checks",69},{"scope","Pure scheduling boundaries, imported beat spacing and invalid-input guards; no UI or audio binding"}});
 }
 juce::var syncFixture(const juce::var& fixture){
     juce::Array<juce::var> rows;const auto* input=fixture.getArray();if(!input)throw std::runtime_error("Expected sync cases");

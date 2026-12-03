@@ -173,7 +173,7 @@ bool Booth::triggerSharedHot(size_t i,size_t slot){
     if(slot>=8||!d.wave.hotCues[slot])return true;
     if(!audioReady||!d.engineReady||!engine.renderClockReady()||!shared->clock.synced()||localPreparing[i]||installedAsset[i]!=assetKey(load)){status.setText("Wait for shared track and clock readiness",dontSendNotification);return true;}
     const auto policy=shared->syncState();if(!policy)return true;
-    const bool quantized=d.quantize.getToggleState();const auto at=quantized?policy->scheduleAt(d.quantization().mode()):std::optional<double>(policy->launchAt);if(!at)return true;
+    const bool quantized=d.quantize.getToggleState();const auto at=quantized?quantizedPlacementAt(*policy,d.quantization().mode()):std::optional<double>(policy->launchAt);if(!at)return true;
     // Journal views share var storage. Edit a detached value, never a retained
     // winning fact: doing so would change the current loop before the deadline.
     auto state=shared->timelines.loopAt(static_cast<int>(i),policy->now).clone();if(!state.isObject())state=syzygy::defaultLoopState(d.loopBeats);
