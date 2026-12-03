@@ -13,15 +13,19 @@ async function resolve(relative){
  if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw Error('Export points outside selected drive');
  return target;
 }
-let database,sourceKind='legacy-usb';
+const legacyKind='legacy-usb',oneLibraryKind='onelibrary';
+const selectedKind=operation==='track'
+ ?[legacyKind,oneLibraryKind].find(kind=>idOrOutput.startsWith(kind+':'))
+ :undefined;
+let database,sourceKind=legacyKind;
 const libraryDirectories=['PIONEER/rekordbox/','rekordbox/',''];
-for(const directory of libraryDirectories){
+// Browse prefers legacy when both exports exist. An identity captured from
+// a catalogue is scoped to its own format, even if the other now wins browse.
+if(selectedKind!==oneLibraryKind)for(const directory of libraryDirectories){
  const name=directory+'export.pdb';
  try{database=parsePdb(await bounded(await resolve(name)));break;}catch(error){if(error.code!=='ENOENT')throw error;}
 }
-// Keep legacy exports authoritative when both formats are present. A load
-// uses the same source as browsing, so unrelated IDs can never be mixed.
-if(!database)for(const directory of libraryDirectories){
+if(!database&&selectedKind!==legacyKind)for(const directory of libraryDirectories){
  const name=directory+'exportLibrary.db';
  let file;
  try{file=await resolve(name);}catch(error){if(error.code==='ENOENT')continue;throw error;}
@@ -29,16 +33,21 @@ if(!database)for(const directory of libraryDirectories){
  try{walFile=await resolve(name+'-wal');}catch(error){if(error.code!=='ENOENT')throw error;}
  const {readOneLibrary}=await import('./onelibrary.mjs');
  database=await readOneLibrary(file,walFile);
- sourceKind='onelibrary';
+ sourceKind=oneLibraryKind;
  break;
 }
-if(!database)throw Error('No supported rekordbox USB export found on this drive');
+if(!database){
+ if(selectedKind)throw Error('USB export changed. Refresh the library and choose the track again');
+ throw Error('No supported rekordbox USB export found on this drive');
+}
 if(operation==='catalog'){
+ if(sourceKind===legacyKind)for(const track of database.tracks)track.contentId=legacyKind+':'+track.id;
  await fs.writeFile(idOrOutput,JSON.stringify({tracks:database.tracks,playlists:[...database.playlists.values()],entries:database.playlistEntries,health:database.health,sourceKind}),{flag:'wx'});
 }else if(operation==='track'||operation==='track-file'){
  const relative=operation==='track-file'?path.relative(root,await fs.realpath(idOrOutput)).replaceAll('\\','/').toLowerCase():null;
+ const numericId=Number(selectedKind===legacyKind?idOrOutput.slice(legacyKind.length+1):idOrOutput);
  const track=database.tracks.find(t=>operation==='track'?
-  (idOrOutput.startsWith('onelibrary:')?t.contentId===idOrOutput:t.id===Number(idOrOutput)):t.filePath.replaceAll('\\','/').replace(/^\/+/, '').toLowerCase()===relative);
+  (selectedKind===oneLibraryKind?t.contentId===idOrOutput:t.id===numericId):t.filePath.replaceAll('\\','/').replace(/^\/+/, '').toLowerCase()===relative);
  if(!track){if(operation==='track-file'){await fs.writeFile(lastOutput,JSON.stringify({prepared:false,unlisted:true}),{flag:'wx'});process.exit(0);}throw Error('Track is no longer in this USB export');}
  const audio=await resolve(track.filePath);let analysis=null,analysisError='';
  if(track.analyzePath)for(const extension of ['.DAT','.EXT','.2EX'])try{
