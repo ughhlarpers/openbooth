@@ -162,12 +162,12 @@ assert stamp(root) == before
 checks['missing-stable-id'] = True
 
 
-def native_render(source, track_id, expected_cues, label):
+def native_render(source, track_id, expected_cues, label, expected_tracks=2):
     run([exe, '--usb-render', out / (label + '.png'), source, track_id])
     report = read(label + '.json')
     assert report['status'] == 'PASS' and report['prepared'] and report['nativeFileRender'], report
     assert not report['analysisWorkerInvoked'] and not report['audioDeviceOpened']
-    assert report['hotCues'] == expected_cues and report['tracks'] == 2 and report['playlistOrder']
+    assert report['hotCues'] == expected_cues and report['tracks'] == expected_tracks and report['playlistOrder']
     pcm = array.array('f')
     pcm.frombytes((out / (label + '.f32')).read_bytes())
     rms = math.sqrt(sum(x*x for x in pcm) / len(pcm))
@@ -184,11 +184,78 @@ if args.collection:
     run([node, fixture_tool, database, encrypted])
     collection_before = stamp(database.parent)
     run([node, runtime / 'collection-library.mjs', 'catalog', encrypted, out / 'collection.json'])
-    catalogue = read('collection.json')
-    assert catalogue['sourceKind'] == 'collection' and len(catalogue['playlists']) == 2
-    prepared = next(row for row in catalogue['tracks'] if row['contentId'] == 'alpha')
+    collection_catalogue = read('collection.json')
+    assert collection_catalogue['sourceKind'] == 'collection' and len(collection_catalogue['playlists']) == 2
+    prepared = next(row for row in collection_catalogue['tracks'] if row['contentId'] == 'alpha')
     checks['native-collection-drag-render'] = native_render(encrypted, prepared['id'], 2, 'collection-render')
     assert stamp(database.parent) == collection_before and stamp(root) == before
+
+def write_legacy_export(file):
+    # A single generated legacy track uses ID 1. The OneLibrary export
+    # assigns that row ID to a different track in this same fixture directory.
+    page = 4096
+    pdb = bytearray(2 * page)
+    struct.pack_into('<III', pdb, 4, page, 1, 2)
+    struct.pack_into('<IIII', pdb, 28, 0, 0, 1, 1)
+    pdb[page + 24] = 1
+    struct.pack_into('<H', pdb, 2 * page - 4, 1)
+    row = page + 40
+    struct.pack_into('<H', pdb, row, 36)
+    struct.pack_into('<I', pdb, row + 72, 1)
+    offset = 136
+    for field in range(21):
+        struct.pack_into('<H', pdb, row + 94 + 2 * field, offset)
+        value = {14: '/PIONEER/USBANLZ/track.DAT', 17: 'Legacy selection',
+                 19: 'tone.wav', 20: '/Contents/tone.wav'}.get(field, '').encode()
+        pdb[row + offset] = 2 * (len(value) + 1) + 1
+        pdb[row + offset + 1:row + offset + 1 + len(value)] = value
+        offset += 1 + len(value)
+    file.write_bytes(pdb)
+
+
+legacy = root / 'PIONEER/rekordbox/export.pdb'
+write_legacy_export(legacy)
+legacy_catalogue = catalogue(root, 'both-exports')
+assert legacy_catalogue['sourceKind'] == 'legacy-usb'
+[legacy_track] = legacy_catalogue['tracks']
+assert legacy_track['title'] == 'Legacy selection' and legacy_track['id'] == 1
+legacy_selector = legacy_track.get('contentId', str(legacy_track['id']))
+both_before = stamp(root)
+legacy_prepared = out / 'legacy-prepared.json'
+run([*adapter, 'track', root, legacy_selector, legacy_prepared])
+assert read(legacy_prepared.name)['prepared'] and read(legacy_prepared.name)['title'] == 'Legacy selection'
+checks['native-legacy-drag-render'] = native_render(root, legacy_track['id'], 1, 'legacy', expected_tracks=1)
+assert stamp(root) == both_before
+
+legacy.rename(legacy.with_suffix('.disabled'))
+switched_catalogue = catalogue(root, 'after-legacy-removal')
+assert switched_catalogue['sourceKind'] == 'onelibrary'
+assert any(row['id'] == legacy_track['id'] and row['title'] != legacy_track['title']
+           for row in switched_catalogue['tracks'])
+switched_before = stamp(root)
+run([*adapter, 'track', root, legacy_selector, out / 'stale-legacy-load.json'],
+    'USB export changed. Refresh the library and choose the track again')
+assert not (out / 'stale-legacy-load.json').exists() and stamp(root) == switched_before
+assert legacy_selector == 'legacy-usb:1'
+checks['legacy-selector-does-not-fall-through'] = True
+
+legacy.with_suffix('.disabled').rename(legacy)
+explicit_modern = out / 'one-with-legacy-present.json'
+run([*adapter, 'track', root, track['contentId'], explicit_modern])
+assert read(explicit_modern.name)['title'] == 'Prepared USB Track'
+assert stamp(root) == both_before
+checks['explicit-onelibrary-selection-uses-original-format'] = True
+
+modern_db = root / 'PIONEER/rekordbox/exportLibrary.db'
+modern_db.rename(modern_db.with_suffix('.disabled'))
+legacy_only = stamp(root)
+run([*adapter, 'track', root, track['contentId'], out / 'stale-onelibrary-load.json'],
+    'USB export changed. Refresh the library and choose the track again')
+assert not (out / 'stale-onelibrary-load.json').exists() and stamp(root) == legacy_only
+modern_db.with_suffix('.disabled').rename(modern_db)
+assert stamp(root) == both_before
+checks['onelibrary-selector-does-not-fall-through'] = True
+
 result = dict(status='PASS', platform=sys.platform, exportFixture='plain' if args.plain_only else 'plain and encrypted',
               checks=checks, scope='Generated databases, actual desktop drag/load and native offline render. No physical device opened.')
 (out / 'result.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
