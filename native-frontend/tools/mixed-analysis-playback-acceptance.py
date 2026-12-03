@@ -1,0 +1,265 @@
+"""Monitor uninterrupted programme during a remote, unprepared track load."""
+
+import argparse
+import array
+import base64
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import struct
+import subprocess
+import time
+import wave
+
+
+def make_track(path, rate, seconds, frequency):
+    # Repeat a half-second beat with a continuous pilot tone on each channel.
+    period = array.array("h")
+    for frame in range(rate // 2):
+        t = frame / rate
+        kick = .4 * math.exp(-35 * t) * math.sin(math.tau * 100 * t)
+        period.extend(int(22000 * (kick + .12 * math.sin(math.tau * f * t)))
+                      for f in (frequency, frequency + 220))
+    with wave.open(str(path), "wb") as output:
+        output.setparams((2, 2, rate, 0, "NONE", "not compressed"))
+        for _ in range(seconds * 2):
+            output.writeframesraw(period.tobytes())
+    return path
+
+
+def percentile(values, fraction):
+    values = sorted(values)
+    return values[int((len(values) - 1) * fraction)]
+
+
+class Booth:
+    def __init__(self, name, out, exe, url, room, direct):
+        self.name = name
+        self.out = out
+        self.commands = []
+        config = out / f"{name}.config.json"
+        config.write_text(json.dumps(dict(
+            service=url, mode="join" if room else "host", code=room, peer=name * 4,
+            name=name, durationMs=35000, sharedTracks=True, sourceSoftware=True,
+            sourceDirect=direct)), encoding="utf-8")
+        self.process = subprocess.Popen(
+            [str(exe), "--shared-mixer-probe", str(config), str(out / f"{name}.json")],
+            env={**os.environ, "SYZYGY_NATIVE_PREVIEW_HOME": str(out / f"{name}-profile")},
+            creationflags=subprocess.CREATE_NO_WINDOW)
+
+    def report(self):
+        path = self.out / f"{self.name}.json"
+        return wait_for(lambda: json.loads(path.read_text(encoding="utf-8")),
+                        f"{self.name} probe report", seconds=2)
+
+    def command(self, **action):
+        self.commands.append(dict(id=len(self.commands) + 1, command=action))
+        path = self.out / f"{self.name}.commands.json"
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps(self.commands), encoding="utf-8")
+        wait_for(lambda: os.replace(temp, path) is None, "publish probe command", seconds=2)
+
+
+def wait_for(check, label, seconds=10):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            value = check()
+            if value:
+                return value
+        except (FileNotFoundError, PermissionError, json.JSONDecodeError):
+            pass
+        time.sleep(.025)
+    raise AssertionError(f"Timed out: {label}")
+
+
+def pcm_chunk(path):
+    with path.open("rb") as source:
+        assert source.read(4) == b"RIFF"
+        source.read(4)
+        assert source.read(4) == b"WAVE"
+        while header := source.read(8):
+            key, size = struct.unpack("<4sI", header)
+            if key == b"fmt ":
+                fmt = source.read(size)
+                codec, channels, rate, _, stride, bits = struct.unpack_from("<HHIIHH", fmt)
+                assert (channels, rate, stride, bits) == (2, 48000, 8, 32)
+                assert codec == 3 or (codec == 0xfffe and fmt[24:26] == b"\x03\0")
+            elif key == b"data":
+                pcm = array.array("f")
+                pcm.fromfile(source, size // 4)
+                return pcm
+            else:
+                source.seek(size, os.SEEK_CUR)
+            source.seek(size % 2, os.SEEK_CUR)
+    raise AssertionError("Missing programme audio")
+
+
+def programme_evidence(booth, start, end):
+    report = booth.report()["recordingReport"]
+    assert report["status"] == "PASS" and report["droppedFrames"] == 0, report
+    pcm = pcm_chunk(booth.out / f"{booth.name}.wav")
+    assert len(pcm) // 2 == report["writtenFrames"] == report["acceptedFrames"], report
+    assert all(math.isfinite(value) for value in pcm)
+    assert 0 < start < end <= len(pcm) // 2 and end - start >= 48000
+    block = 960  # Stereo, 10 ms.
+    block_peaks = [max(map(abs, pcm[at:at + block]))
+                   for at in range(start * 2, end * 2 - block + 1, block)]
+    minimum_peak = min(block_peaks)
+    assert math.isfinite(minimum_peak) and minimum_peak > .001, (booth.name, minimum_peak)
+    return dict(recordedFrames=len(pcm) // 2, inspectedBlocks=len(block_peaks),
+                minimumBlockPeak=minimum_peak, recordingReport=report)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--exe", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--direct", action="store_true")
+    parser.add_argument("--show", choices=("a", "b"))
+    args = parser.parse_args()
+    if os.name != "nt":
+        parser.error("This rehearsal currently uses the Windows desktop package")
+    exe, out = args.exe.resolve(strict=True), args.out.resolve()
+    if exe.with_name("syzygy-engine-x64.exe").exists():
+        parser.error("Use the source-only Windows package")
+    out.mkdir(parents=True, exist_ok=False)
+    prepared = make_track(out / "prepared.wav", 24000, 45, 440)
+    incoming = make_track(out / "unprepared.wav", 48000, 180, 330)
+    with incoming.open("rb") as source:
+        expected_identity = hashlib.file_digest(source, "sha256").hexdigest()
+    tools = Path(__file__).resolve().parent
+    booths = []
+    samples = []
+    result = {"status": "FAIL"}
+    with (out / "service.log").open("w", encoding="utf-8") as service_log:
+        service = subprocess.Popen(
+            [str(exe.with_name("node.exe")), str(tools / "room-test-service.mjs")],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=service_log,
+            creationflags=subprocess.CREATE_NO_WINDOW)
+        try:
+            url = json.loads(service.stdout.readline())["url"]
+            room = None
+            for name in ("a", "b"):
+                booth = Booth(name, out, exe, url, room, args.direct)
+                booths.append(booth)
+                ready = wait_for(
+                    lambda: (r if (r := booth.report())["recording"]
+                             and r["session"]["phase"] == "joined" else None),
+                    f"{name} joins and records")
+                assert ready["sourceSoftware"] and not ready["audioDeviceOpened"]
+                assert not ready["engineSimulation"]
+                room = ready["session"]["room"]
+                if args.show == name:
+                    booth.command(t="library-ui", action="show-window")
+            a, b = booths
+
+            def reports():
+                return {booth.name: booth.report() for booth in booths}
+
+            def both(test):
+                return all(test(r) for r in reports().values())
+
+            def record_sample(stage):
+                for name, r in reports().items():
+                    old, new = r["decks"][:2]
+                    assert old["nativePlaying"] and r["recording"] and not r["errors"], (name, stage, r["errors"])
+                    samples.append(dict(client=name, stage=stage, at=time.monotonic(),
+                                        sequence=r["probeSequence"], frame=r["recordingReport"]["acceptedFrames"],
+                                        position=old["rawPosition"], loop=r["messageLoop"],
+                                        loadPending=new["analysisInFlight"] or new["localPreparing"],
+                                        analysisHash=new["analysisHash"],
+                                        secondReady=new["ready"], session=r["session"]["transportPath"]))
+
+            def hold(stage, seconds):
+                end = time.monotonic() + seconds
+                while time.monotonic() < end:
+                    record_sample(stage)
+                    time.sleep(.025)
+
+            a.command(t="load", deck=0, source=str(prepared), preparation=dict(
+                prepared=True, bpm=120, firstBeatSec=0, key="6A",
+                title="Prepared reference", variable=False, beats=[],
+                threeBand=base64.b64encode(bytes([32, 64, 96]) * (45 * 150)).decode(),
+                rgb="", hotCues=[]))
+            wait_for(lambda: both(lambda r: r["decks"][0]["ready"] and
+                                   r["decks"][0]["gridBpm"] == 120), "prepared deck ready")
+            a.command(t="play", deck=0)
+            wait_for(lambda: both(lambda r: r["decks"][0]["nativePlaying"] and
+                                   r["decks"][0]["rawPosition"] > .5), "prepared deck playing")
+            hold("prepared", 2)
+            began = time.monotonic()
+            b.command(t="load", deck=1, source=str(incoming))
+
+            def loaded():
+                record_sample("loading")
+                rs = reports()
+                return rs if all(r["decks"][1]["ready"] and
+                                 r["decks"][1]["gridBpm"] > 0 and
+                                 r["decks"][1]["waveBytes"] > 0 for r in rs.values()) else None
+
+            settled = wait_for(loaded, "unprepared deck transferred and analyzed", seconds=20)
+            load_elapsed = time.monotonic() - began
+            sender = settled["b"]["decks"][1]
+            receiver = settled["a"]["decks"][1]
+            assert sender["analysisWorker"], sender
+            assert receiver["sharedAnalysis"] and not receiver["analysisWorker"], receiver
+            assert sender["analysisHash"] and sender["analysisHash"] == receiver["analysisHash"]
+            assert sender["identity"] == receiver["identity"] == expected_identity
+            assert abs(sender["gridBpm"] - 120) < .1
+            assert (sender["gridBpm"], sender["gridOrigin"], sender["waveBytes"]) == (
+                receiver["gridBpm"], receiver["gridOrigin"], receiver["waveBytes"])
+            hold("both-loaded", 1)
+            b.command(t="play", deck=1)
+            wait_for(lambda: both(lambda r: r["decks"][1]["nativePlaying"]), "both decks playing")
+            hold("both-playing", 2)
+            metrics = {}
+            for booth in booths:
+                rows = [row for row in samples if row["client"] == booth.name]
+                assert all(row["session"] == ("direct" if args.direct else "relay") for row in rows)
+                if booth is b:
+                    assert any(row["loadPending"] for row in rows if row["stage"] == "loading")
+                for left, right in zip(rows, rows[1:]):
+                    assert right["position"] >= left["position"] - .005, (left, right)
+                elapsed_audio = (rows[-1]["frame"] - rows[0]["frame"]) / 48000
+                assert abs(rows[-1]["position"] - rows[0]["position"] - elapsed_audio) < .05, booth.name
+                metrics[booth.name] = dict(
+                    firstAnalysisReportSeconds=next(row["at"] - began for row in rows if row["analysisHash"]),
+                    firstReadyReportSeconds=next(row["at"] - began for row in rows if row["secondReady"]))
+                for stage in ("prepared", "loading", "both-loaded", "both-playing"):
+                    phase = [row for row in rows if row["stage"] == stage]
+                    unique = [row for index, row in enumerate(phase)
+                              if index == 0 or row["sequence"] != phase[index - 1]["sequence"]]
+                    intervals = [(y["at"] - x["at"]) * 1000 for x, y in zip(unique, unique[1:])]
+                    metrics[booth.name][stage] = dict(
+                        reports=len(unique), uiAtEnd=phase[-1]["loop"],
+                        reportGapP95Ms=percentile(intervals, .95) if intervals else None,
+                        reportGapMaxMs=max(intervals, default=None))
+                assert booth.process.wait(timeout=36) == 0
+                final = booth.report()
+                assert final["status"] == "CAPTURED" and final["nativeServoDropped"] == 0
+                assert all(deck["snaps"] == 0 for deck in final["servo"])
+                metrics[booth.name]["audio"] = programme_evidence(booth, rows[0]["frame"], rows[-1]["frame"])
+            result = dict(status="PASS", buildSha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
+                          visibleBooth=args.show, transport="direct" if args.direct else "relay",
+                          loadElapsedSeconds=load_elapsed, secondDeckBpm=sender["gridBpm"],
+                          analysisHash=sender["analysisHash"], metrics=metrics)
+        except Exception as error:
+            result["error"] = repr(error)
+            raise
+        finally:
+            for booth in booths:
+                if booth.process.poll() is None:
+                    booth.process.terminate()
+                    booth.process.wait(timeout=5)
+            service.stdin.close()
+            service.wait(timeout=5)
+            (out / "samples.json").write_text(json.dumps(samples, indent=2), encoding="utf-8")
+            (out / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()
