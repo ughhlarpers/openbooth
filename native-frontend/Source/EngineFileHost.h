@@ -12,7 +12,15 @@ namespace syzygy {
 inline juce::String fileHash(const juce::File& file) {
     juce::FileInputStream stream(file);
     if (!stream.openedOk()) throw std::runtime_error("Cannot read file for SHA256");
-    return juce::SHA256(stream).toHexString();
+    // JUCE's SHA256 reads one 64-byte block at a time. Read ahead so those
+    // blocks don't each require a filesystem call.
+    const auto length = stream.getTotalLength();
+    juce::BufferedInputStream buffered(stream, 256 * 1024);
+    const auto hash = juce::SHA256(buffered, length);
+    if (stream.getStatus().failed() || buffered.getPosition() != length
+        || stream.getTotalLength() != length)
+        throw std::runtime_error("Cannot read complete file for SHA256");
+    return hash.toHexString();
 }
 inline juce::var readJson(const juce::File& file) {
     juce::var value;
