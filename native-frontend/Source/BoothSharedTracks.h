@@ -191,7 +191,16 @@ void Booth::reconcileSharedDeck(size_t i){
         const bool needsInstall=installedAsset[i]!=key||decks[i].track!=asset.owner;
         if(needsInstall){
             if(!admitDecodedTrack(i,*asset.owner,true)){sharedAdmissionBlocked[i]=key;return;}
-            installedAsset[i]=key;appliedTransport[i].clear();submittedTransports[i].clear();submittedLoops[i].clear();loopProjection[i].clear();decks[i].show(asset.owner);cueProjection[i].clear();gridProjection[i].clear();decks[i].engineReady=false;if(audioReady)upload(i);
+            // The winning load has decoded and passed admission. Release the
+            // outgoing native track now; the load path waits for its retiring
+            // leases before installing the replacement PCM.
+            if(decks[i].track){
+                if(engine.running()){++deckUnloadCalls[i];engine.unload(static_cast<int>(i));}
+                decks[i].engineReady=false;
+            }
+            installedAsset[i]=key;appliedTransport[i].clear();submittedTransports[i].clear();submittedLoops[i].clear();loopProjection[i].clear();decks[i].show(asset.owner);cueProjection[i].clear();gridProjection[i].clear();decks[i].engineReady=false;
+            sharedAdmissionBlocked[i].clear();
+            if(audioReady)upload(i);
         }
         sharedAdmissionBlocked[i].clear();
         applySharedCues(i);applySharedGrid(i);applySharedTransport(i);return;

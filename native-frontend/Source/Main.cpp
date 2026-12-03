@@ -1649,7 +1649,15 @@ public:
         const auto root=library.selectedSource();if(!root.hasFileExtension("db")||!library.catalogueMatches(root))return;const auto generation=libraryGeneration;libraryStampPending=true;
         jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),root,generation]{const auto stamp=collectionFileStamp(root);MessageManager::callAsync([safe,root,generation,stamp]{if(!safe)return;safe->libraryStampPending=false;if(safe->libraryGeneration==generation&&safe->library.selectedSource()==root&&safe->library.isVisible()&&!safe->libraryReadPending&&stamp!=safe->libraryLoadedStamp)safe->openUsb(root,true);});}),true);
     }
-    void upload(size_t i){++deckUploadCalls[i];auto& d=decks[i];if(!d.track)return;const auto token=d.generation;auto track=d.track;
+    void upload(size_t i){
+        auto& d=decks[i];
+        if(!d.track)return;
+        if(sharedTrackMode()){
+            if(sharedAdmissionBlocked[i].isNotEmpty())return;
+            if(installedAsset[i]!=assetKey(shared->timelines.load(static_cast<int>(i))))return;
+        }
+        ++deckUploadCalls[i];
+        const auto token=d.generation;auto track=d.track;
         const auto epoch=audioEpoch;
         engine.load(static_cast<int>(i),track->pcm,track->frames,track->sampleRate,track->channels,track,[safe=Component::SafePointer<Booth>(this),i,token,epoch](bool ok){MessageManager::callAsync([safe,i,token,epoch,ok]{if(safe&&safe->decks[i].generation==token&&safe->audioEpoch==epoch&&safe->audioReady&&safe->engine.running()){
             if(ok){safe->engine.send(syzygy::object({{"t","gain"},{"deck",static_cast<int>(i)},{"value",1}}));safe->engine.send(syzygy::object({{"t","mt"},{"deck",static_cast<int>(i)},{"on",safe->mt[i].getToggleState()},{"studio",true}}));}
@@ -4391,6 +4399,12 @@ private:
                     booth->shared=std::make_unique<syzygy::SharedSession>();const auto seed=config["seedSolo"];booth->load(static_cast<size_t>(jlimit(0,3,static_cast<int>(seed["deck"]))),File(seed["source"].toString()),seed["preparation"]);
                 }else {booth->startShared(config);checks->networkStarted=true;}
                 const bool deviceFree=sourceSoftware||config["deviceFreeIpc"]==var(true);
+                const auto testBudget=config["decodedAudioBudget"];
+                if(testBudget.isInt()||testBudget.isDouble()){
+                    const auto budget=static_cast<std::size_t>(static_cast<double>(testBudget));
+                    booth->decodedAudioBudgetForTest=static_cast<juce::int64>(budget);
+                    booth->engine.setSourcePcmBudgetForTest(budget);
+                }
                 const auto startProbeAudio=[booth,out,deviceFree,sourceSoftware,sourceMeasured]{
                    #if defined(SYZYGY_SOURCE_ONLY)
                     if(sourceSoftware){
@@ -4421,6 +4435,7 @@ private:
                         else if(t=="capture-phones-peak"&&config["sourceSoftware"]==var(true))
                             checks->capturedAudio=syzygy::object({{"phonesPeak",booth->engine.sourcePhonesPeak()}});
                        #endif
+                        else if(t=="finish-recording")booth->finishRecording();
                         else if(t=="finish-probe"&&deviceFree){
                             checks->finishing=true;
                             booth->finishRecording();
