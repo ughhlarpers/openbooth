@@ -7,7 +7,7 @@ Extract the whole ZIP and launch **Syzygy Native Preview.exe**. Keep the other f
 1. Load an audio file onto a paused deck, or open **LIBRARY** and drag a track onto it. Use the layout button to choose how many decks to show.
 2. Open **AUDIO** to choose the output device and listening setup while audio is off. For ordinary speakers or a two-channel interface, choose **Stereo output**. For private headphone monitoring, choose **Speakers 1-2 / headphones 3-4** on an output that exposes at least four channels.
 3. Press **PLAY**. Syzygy opens the selected output automatically. Use the channel **LEVEL** knobs to mix and **MASTER** for local speaker level.
-4. Use a deck's **CUE** for transport cueing. Use the mixer channel's **CUE** for private headphones, **CUE LEVEL** for headphone volume, and **CUE/MIX** to blend cue with the programme.
+4. Use a deck's **CUE** for transport cueing. Use the mixer channel's **CUE** for private headphones, **CUE LEVEL** for headphone volume, and **CUE / MIX** to blend cue with the programme.
 
 **Default system output** tracks the operating system's default. If a device is missing, reconnect it and reopen **AUDIO** with audio off, or use **Refresh devices**. **Disable audio** stops local output and finalizes recording. A shared room can keep playing on the other booths. **Enable audio** lets you hear a running room without issuing a deck PLAY command.
 
@@ -33,7 +33,7 @@ Source-engine decks accept WAV, MP3, FLAC, AIFF and Ogg, with sample rates from 
 
 1. Open **MIDI**, choose **REFRESH**, select an input and choose **CONNECT**. Connect each device separately. The status line shows the selected input and its CDJ deck assignments. Older mappings with no assigned input use the first connected device.
 2. Choose **PICK ON SCREEN** and click a highlighted control. Press a hardware button or move a knob to learn it. Use **LEARN SHIFT** first for a chord. Escape closes the picker. You can open **FX** while picking a target.
-3. Set up each **CDJ-3000** preset using the connected port, intended deck and MIDI channel. Add the **DJM-A9** preset on the mixer port. On a mapped CDJ, **TRACK FILTER** plus Hot Cue A–D reassigns the player. If another player already controls that deck, their assignments swap.
+3. For each player, choose the matching **CDJ-3000 / Deck A**, **Deck B**, **Deck C**, or **Deck D** preset, then use **ADD PRESET** with its MIDI channel. Add the **DJM-A9** preset to the mixer input the same way. On a mapped CDJ, hold **TRACK FILTER** and press **Hot Cue A–D** to assign the destination; if another player already controls that deck, the players' assignments swap.
 4. To learn a clickable loop encoder, map its turn to the loop-length selector in a relative mode, then map its press to **AUTO LOOP**. Relative encoders can also control beat jump length and library browsing.
 
 **Reconnect on launch** remembers explicitly connected inputs with stable system identifiers. A missing device stays listed with its saved assignments until it returns or you choose **CANCEL RECONNECT**. Unplugging releases held controls on that input. After reconnecting, move a mapped pitch fader or mixer level through the app's current value to pick it up.
