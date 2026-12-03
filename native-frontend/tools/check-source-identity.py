@@ -9,6 +9,49 @@ import json
 import pathlib
 import re
 
+SHA256_RE = re.compile(r'^[0-9a-fA-F]{64}$')
+
+
+def evidence_matches(relative, text, patterns):
+    """Scan build evidence, skipping only validated digest-map values."""
+    def unique_pairs(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('duplicate key')
+            result[key] = value
+        return result
+
+    try:
+        data = json.loads(text, object_pairs_hook=unique_pairs)
+    except (ValueError, TypeError):
+        return None
+    rows = []
+
+    def hit(value):
+        return any(pattern.search(value) for pattern in patterns)
+
+    def walk(value, field, digest_map=False):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                key_field = f'{field}.{key}' if field else key
+                if isinstance(key, str) and hit(key):
+                    rows.append({'file': relative, 'field': key_field})
+                if digest_map:
+                    if isinstance(child, str) and SHA256_RE.match(child):
+                        continue
+                    walk(child, key_field, False)
+                else:
+                    walk(child, key_field, not field and key in ('sourceFiles', 'files'))
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                walk(item, f'{field}[{index}]', False)
+        elif isinstance(value, str) and hit(value):
+            rows.append({'file': relative, 'field': field or '<root>'})
+
+    walk(data, '', False)
+    return rows
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -49,13 +92,18 @@ def main():
             continue
         text = path.read_text(encoding='utf-8', errors='strict')
         count += 1
+        if path.name == 'build-evidence.json':
+            evidence = evidence_matches(relative, text, patterns)
+            if evidence is not None:
+                rows.extend(evidence)
+                continue
         lines = [i for i, line in enumerate(text.splitlines(), 1)
                  if any(pattern.search(line) for pattern in patterns)]
         if lines:
             rows.append({'file': relative, 'lines': lines})
     result = {'status': 'FAIL' if rows else 'PASS', 'filesChecked': count,
               'matches': rows,
-              'scope': 'Native product text sources; binary dependencies and preserved historical references excluded'}
+              'scope': 'Native product text sources; validated SHA-256 values in build-evidence sourceFiles/files maps ignored; binary dependencies and preserved historical references excluded'}
     if policy_hash:
         result['policySHA256'] = policy_hash
     args.out.parent.mkdir(parents=True, exist_ok=True)
