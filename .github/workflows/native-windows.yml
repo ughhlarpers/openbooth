@@ -206,6 +206,8 @@ jobs:
           python native-frontend/tools/shared-track-replacement-acceptance.py --exe "$exe" --out ci-evidence/shared-replacement
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/receiver-memory-admission-acceptance.py --exe "$exe" --out ci-evidence/receiver-admission
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python native-frontend/tools/superseded-registration-cleanup-acceptance.py --exe "$exe" --out ci-evidence/superseded-registration
           exit $LASTEXITCODE
       - name: Verify room-code copy feedback and fallback
         run: |
@@ -243,6 +245,10 @@ jobs:
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           python native-frontend/tools/collection-ui-acceptance.py --exe "$exe" --out ci-evidence/library-input --source-software
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python native-frontend/tools/library-missing-audio-acceptance.py --exe "$exe" --out ci-evidence/library-missing-audio
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python native-frontend/tools/library-source-switch-drag-acceptance.py --exe "$exe" --out ci-evidence/library-source-switch-drag
           exit $LASTEXITCODE
       - name: Verify headphone isolation and succession in a four-DJ room
         run: |
@@ -281,6 +287,9 @@ jobs:
             ci-evidence/shared-replacement/result.json
             ci-evidence/receiver-admission/result.json
             ci-evidence/library-input/result.json
+            ci-evidence/library-missing-audio/result.json
+            ci-evidence/library-source-switch-drag/result.json
+            ci-evidence/superseded-registration/result.json
             ci-evidence/room-code.json
             ci-evidence/room-entry/result.json
             ci-evidence/room-exit/result.json

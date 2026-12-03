@@ -1,5 +1,5 @@
 """Drop a listed prepared library track after its audio file is removed."""
-import argparse, array, hashlib, importlib, json, os, pathlib, struct, subprocess, time
+import argparse, hashlib, importlib, json, pathlib, subprocess, time
 
 probe = importlib.import_module("mixed-analysis-playback-acceptance")
 prepared = importlib.import_module("shared-track-replacement-acceptance").prepared
@@ -10,32 +10,7 @@ parser.add_argument("--exe", type=pathlib.Path, required=True)
 parser.add_argument("--out", type=pathlib.Path, required=True)
 args = parser.parse_args()
 exe, out = args.exe.resolve(strict=True), args.out.resolve()
-out.mkdir(parents=True, exist_ok=True)
-
-def read_float_wav(path):
-    data = path.read_bytes()
-    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
-        raise AssertionError("programme is not RIFF/WAVE")
-    at = 12
-    fmt = payload = None
-    while at + 8 <= len(data):
-        chunk = data[at:at + 4]
-        size = struct.unpack_from("<I", data, at + 4)[0]
-        body = at + 8
-        if chunk == b"fmt ":
-            fmt = struct.unpack_from("<HHIIHH", data, body)
-        elif chunk == b"data":
-            payload = data[body:body + size]
-            break
-        at = body + size + (size & 1)
-    if fmt is None or payload is None:
-        raise AssertionError("programme WAV has no fmt/data")
-    audio_format, channels, rate, _, _, bits = fmt
-    if audio_format != 3 or bits != 32:
-        raise AssertionError(f"unexpected programme format {audio_format}/{bits}")
-    samples = array.array("f")
-    samples.frombytes(payload[:len(payload) // 4 * 4])
-    return channels, rate, samples
+out.mkdir(parents=True, exist_ok=False)
 
 def fields(booth, index):
     row = booth.report()["decks"][index]
@@ -160,14 +135,13 @@ try:
     b.command(t="finish-probe")
     assert b.process.wait(timeout=20) == 0
     final = b.report()
-    assert final["status"] == "CAPTURED"
-    channels, rate, samples = read_float_wav(out / "a.wav")
-    frames = len(samples) // channels
-    report = final["recordingReport"]
-    assert report["acceptedFrames"] == report["writtenFrames"] == frames, (report, frames)
-    assert report["droppedFrames"] == 0
+    assert final["status"] == "CAPTURED" and final["sourceSoftware"] and not final["audioDeviceOpened"]
+    assert final["commandId"] == len(b.commands) and not final["errors"]
+    samples, report = probe.finalized_programme(b)
+    frames = len(samples) // 2
+    assert max(map(abs, samples)) > .001
     evidence["probeStatus"] = final["status"]
-    evidence["finalWav"] = {"channels": channels, "rate": rate, "frames": frames,
+    evidence["finalWav"] = {"channels": 2, "rate": 48000, "frames": frames,
         "acceptedFrames": report["acceptedFrames"], "writtenFrames": report["writtenFrames"],
         "droppedFrames": report["droppedFrames"]}
     evidence["status"] = "PASS"

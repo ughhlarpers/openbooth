@@ -93,6 +93,7 @@ def pcm_chunk(path):
         assert source.read(4) == b"RIFF"
         source.read(4)
         assert source.read(4) == b"WAVE"
+        format_seen = False
         while header := source.read(8):
             key, size = struct.unpack("<4sI", header)
             if key == b"fmt ":
@@ -100,7 +101,9 @@ def pcm_chunk(path):
                 codec, channels, rate, _, stride, bits = struct.unpack_from("<HHIIHH", fmt)
                 assert (channels, rate, stride, bits) == (2, 48000, 8, 32)
                 assert codec == 3 or (codec == 0xfffe and fmt[24:26] == b"\x03\0")
+                format_seen = True
             elif key == b"data":
+                assert format_seen and size % 8 == 0, "Invalid programme WAV frame alignment"
                 pcm = array.array("f")
                 pcm.fromfile(source, size // 4)
                 return pcm
@@ -110,12 +113,17 @@ def pcm_chunk(path):
     raise AssertionError("Missing programme audio")
 
 
-def programme_evidence(booth, start, end):
+def finalized_programme(booth):
     report = booth.report()["recordingReport"]
     assert report["status"] == "PASS" and report["droppedFrames"] == 0, report
     pcm = pcm_chunk(booth.out / f"{booth.name}.wav")
-    assert len(pcm) // 2 == report["writtenFrames"] == report["acceptedFrames"], report
+    assert len(pcm) // 2 == report["writtenFrames"] == report["acceptedFrames"] > 0, report
     assert all(math.isfinite(value) for value in pcm)
+    return pcm, report
+
+
+def programme_evidence(booth, start, end):
+    pcm, report = finalized_programme(booth)
     assert 0 < start < end <= len(pcm) // 2 and end - start >= 48000
     block = 960  # Stereo, 10 ms.
     block_peaks = [max(map(abs, pcm[at:at + block]))
