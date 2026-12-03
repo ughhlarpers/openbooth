@@ -115,6 +115,14 @@ jobs:
             $proc.Kill()
             throw 'Audio output feedback test exceeded 25 seconds'
           }
+          if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
+          $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path $dir 'refresh-profile'
+          $out = Join-Path $dir 'refresh.json'
+          $proc = Start-Process -FilePath $exe -ArgumentList @('--audio-preferences-test', ('"' + $out + '"'), 'refresh') -WindowStyle Hidden -PassThru
+          if (-not $proc.WaitForExit(15000)) {
+            $proc.Kill()
+            throw 'Audio output refresh test exceeded 15 seconds'
+          }
           exit $proc.ExitCode
       - name: Verify native playback, private CUE and recording recovery
         run: |
@@ -288,7 +296,7 @@ jobs:
           path: |
             ci-evidence/policy/journal.json
             ci-evidence/playback/result.json
-            ci-evidence/audio-output/result.json
+            ci-evidence/audio-output/*.json
             ci-evidence/pcm-retirement/*.json
             ci-evidence/wav-recovery/result.json
             ci-evidence/shared-direct/result.json
