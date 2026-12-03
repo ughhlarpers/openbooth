@@ -1,5 +1,6 @@
 """Create an immutable portable archive after source/runtime identity checks."""
 import argparse,hashlib,json,pathlib,subprocess,zipfile,sys,tempfile
+from windows_runtime import required_windows_crt
 native=pathlib.Path(__file__).resolve().parents[1]
 root=native.parent
 p=argparse.ArgumentParser()
@@ -12,6 +13,7 @@ p.add_argument('--source-policy',type=pathlib.Path,default=root/'provenance/prod
 a=p.parse_args()
 app=a.app.resolve()
 dest=a.output.resolve()
+if (app/'Syzygy Native Preview.exe').is_file():required_windows_crt(app)
 digest=lambda f:hashlib.sha256(f.read_bytes()).hexdigest()
 if subprocess.check_output(['git','status','--porcelain','--untracked-files=all','--','native-frontend'],cwd=root,text=True).strip():raise SystemExit('Commit native sources before packaging')
 manifest=app/'build-evidence.json';data=json.loads(manifest.read_text(encoding='utf-8'))
