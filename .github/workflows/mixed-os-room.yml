@@ -171,10 +171,37 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: '*-evidence'
-      - run: |
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: 'wan-runtime-*'
+          path: prepared-runtimes
+      - name: Compare both reports against their prepared executables
+        shell: bash
+        run: |
+          archive_executable_sha() {
+            python3 - "$1" "$2" <<'PY'
+          import hashlib
+          import sys
+          import zipfile
+
+          archive, member = sys.argv[1:]
+          with zipfile.ZipFile(archive) as runtime:
+              matches = [entry for entry in runtime.infolist() if entry.filename == member]
+              if len(matches) != 1:
+                  sys.exit(f"Expected one executable {member} in {archive}; found {len(matches)}")
+              with runtime.open(matches[0]) as executable:
+                  print(hashlib.file_digest(executable, "sha256").hexdigest())
+          PY
+          }
+          host_sha=$(archive_executable_sha prepared-runtimes/wan-runtime-mac/runtime.zip \
+            'Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview')
+          guest_sha=$(archive_executable_sha prepared-runtimes/wan-runtime-windows/runtime.zip \
+            'Release/Syzygy Native Preview.exe')
           status=0
-          python3 native-frontend/tools/mixed-room-acceptance.py compare --host host-evidence/result.json --guest guest-evidence/result.json --out alignment.json --expect-succession || status=$?
-          cat alignment.json
+          python3 native-frontend/tools/mixed-room-acceptance.py compare \
+            --host host-evidence/result.json --guest guest-evidence/result.json --out alignment.json \
+            --expect-succession --expect-host-sha256 "$host_sha" --expect-guest-sha256 "$guest_sha" || status=$?
+          if [[ -f alignment.json ]]; then cat alignment.json; fi
           exit "$status"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
