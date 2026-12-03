@@ -71,9 +71,22 @@ inline bool nextBox(const juce::uint8* data, size_t end, size_t offset, Box& box
     return true;
 }
 
-inline juce::int64 primingSamples(const juce::File& file, double rate) {
+struct RawEdit {
+    bool empty = false;
+    juce::int64 segmentDuration = 0;
+    juce::int64 mediaTime = 0;
+};
+
+struct RawEdits {
+    juce::uint32 movieTimescale = 0;
+    juce::uint32 mediaTimescale = 0;
+    std::vector<RawEdit> edits;
+};
+
+inline RawEdits readEdits(const juce::File& file) {
+    RawEdits result;
     juce::FileInputStream input(file);
-    if (!input.openedOk()) return 0;
+    if (!input.openedOk()) return result;
     const auto fileSize = input.getTotalLength();
     juce::MemoryBlock moov;
     juce::int64 position = 0;
@@ -90,55 +103,35 @@ inline juce::int64 primingSamples(const juce::File& file, double rate) {
         } else if (size == 0) {
             total = static_cast<size_t>(fileSize - position);
         }
-        if (total < headerSize || position + static_cast<juce::int64>(total) > fileSize) return 0;
+        if (total < headerSize || position + static_cast<juce::int64>(total) > fileSize) return result;
         if (std::memcmp(header + 4, "moov", 4) == 0) {
-            if (total > 64u * 1024u * 1024u) return 0;
+            if (total > 64u * 1024u * 1024u) return result;
             moov.setSize(total - headerSize);
             input.setPosition(position + headerSize);
             if (input.read(moov.getData(), static_cast<int>(moov.getSize())) != static_cast<int>(moov.getSize()))
-                return 0;
+                return result;
             break;
         }
         position += static_cast<juce::int64>(total);
     }
-    if (moov.isEmpty()) return 0;
+    if (moov.isEmpty()) return result;
 
     const auto* data = static_cast<const juce::uint8*>(moov.getData());
     const auto end = moov.getSize();
     for (size_t top = 0; top < end;) {
         Box trak;
         if (!nextBox(data, end, top, trak)) break;
+        if (std::memcmp(trak.type, "mvhd", 4) == 0 && trak.start + 8 < trak.start + trak.size) {
+            const auto* p = data + trak.start + 8;
+            const auto limit = trak.start + trak.size;
+            if (*p == 1 && trak.start + 28 <= limit) result.movieTimescale = be32(p + 20);
+            else if (*p == 0 && trak.start + 20 <= limit) result.movieTimescale = be32(p + 12);
+        }
         if (std::memcmp(trak.type, "trak", 4) == 0) {
-            bool audio = false, found = false;
-            juce::uint32 timescale = 0;
-            juce::int64 mediaTime = -1;
+            bool audio = false, hasEdits = false;
+            juce::uint32 mediaTimescale = 0;
             size_t mdiaStart = 0, mdiaEnd = 0;
-            const auto parseEdts = [&](const Box& edts) {
-                for (size_t e = edts.start + 8; e < edts.start + edts.size;) {
-                    Box elst;
-                    if (!nextBox(data, edts.start + edts.size, e, elst)) break;
-                    if (std::memcmp(elst.type, "elst", 4) == 0 && elst.start + 16 <= elst.start + elst.size) {
-                        const auto* p = data + elst.start + 8;
-                        const auto version = p[0];
-                        const auto count = be32(p + 4);
-                        size_t q = elst.start + 16;
-                        for (juce::uint32 i = 0; i < count && q < elst.start + elst.size; ++i) {
-                            juce::int64 value = -1;
-                            if (version == 1) {
-                                if (q + 20 > elst.start + elst.size) break;
-                                value = be64s(data + q + 8);
-                                q += 20;
-                            } else {
-                                if (q + 8 > elst.start + elst.size) break;
-                                value = be32s(data + q + 4);
-                                q += 8;
-                            }
-                            if (value >= 0) { mediaTime = value; found = true; break; }
-                        }
-                    }
-                    e += elst.size;
-                }
-            };
+            std::vector<RawEdit> edits;
             for (size_t o = trak.start + 8; o < trak.start + trak.size;) {
                 Box child;
                 if (!nextBox(data, trak.start + trak.size, o, child)) break;
@@ -146,7 +139,36 @@ inline juce::int64 primingSamples(const juce::File& file, double rate) {
                     mdiaStart = child.start + 8;
                     mdiaEnd = child.start + child.size;
                 }
-                if (std::memcmp(child.type, "edts", 4) == 0) parseEdts(child);
+                if (std::memcmp(child.type, "edts", 4) == 0) {
+                    for (size_t e = child.start + 8; e < child.start + child.size;) {
+                        Box elst;
+                        if (!nextBox(data, child.start + child.size, e, elst)) break;
+                        if (std::memcmp(elst.type, "elst", 4) == 0 && elst.start + 16 <= elst.start + elst.size) {
+                            const auto* p = data + elst.start + 8;
+                            const auto version = p[0];
+                            const auto count = be32(p + 4);
+                            size_t q = elst.start + 16;
+                            for (juce::uint32 i = 0; i < count && q < elst.start + elst.size; ++i) {
+                                RawEdit edit;
+                                if (version == 1) {
+                                    if (q + 20 > elst.start + elst.size) break;
+                                    edit.segmentDuration = be64s(data + q);
+                                    edit.mediaTime = be64s(data + q + 8);
+                                    q += 20;
+                                } else {
+                                    if (q + 8 > elst.start + elst.size) break;
+                                    edit.segmentDuration = be32(data + q);
+                                    edit.mediaTime = be32s(data + q + 4);
+                                    q += 12;
+                                }
+                                edit.empty = edit.mediaTime < 0;
+                                edits.push_back(edit);
+                                hasEdits = true;
+                            }
+                        }
+                        e += elst.size;
+                    }
+                }
                 o += child.size;
             }
             for (size_t o = mdiaStart; o < mdiaEnd;) {
@@ -158,22 +180,54 @@ inline juce::int64 primingSamples(const juce::File& file, double rate) {
                     const auto* p = data + child.start + 8;
                     const auto limit = child.start + child.size;
                     if (child.start + 8 < limit) {
-                        if (*p == 1 && child.start + 28 <= limit) timescale = be32(p + 20);
-                        else if (*p == 0 && child.start + 20 <= limit) timescale = be32(p + 12);
+                        if (*p == 1 && child.start + 28 <= limit) mediaTimescale = be32(p + 20);
+                        else if (*p == 0 && child.start + 20 <= limit) mediaTimescale = be32(p + 12);
                     }
-                }
-                if (std::memcmp(child.type, "edts", 4) == 0) {
-                    // edts is a child of trak, handled above.
                 }
                 o += child.size;
             }
-            if (audio && found && timescale > 0) {
-                return static_cast<juce::int64>(mediaTime * rate / timescale);
+            if (audio && hasEdits) {
+                result.mediaTimescale = mediaTimescale;
+                result.edits = std::move(edits);
+                return result;
             }
         }
         top += trak.size;
     }
-    return 0;
+    return result;
+}
+
+using MFStartupFn = HRESULT (STDAPICALLTYPE*)(ULONG, DWORD);
+using MFCreateMediaTypeFn = HRESULT (STDAPICALLTYPE*)(IMFMediaType**);
+using MFCreateSourceReaderFromURLFn = HRESULT (STDAPICALLTYPE*)(LPCWSTR, IMFAttributes*, IMFSourceReader**);
+
+struct Api {
+    HMODULE platform = nullptr;
+    HMODULE reader = nullptr;
+    MFStartupFn startup = nullptr;
+    MFCreateMediaTypeFn createMediaType = nullptr;
+    MFCreateSourceReaderFromURLFn createSourceReader = nullptr;
+};
+
+inline Api& mediaFoundation() {
+    static Api api;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        if (juce::SystemStats::getEnvironmentVariable("SYZYGY_DISABLE_MEDIA_FOUNDATION", "") == "1")
+            throw std::runtime_error("Media Foundation is unavailable on this Windows installation");
+        api.platform = LoadLibraryW(L"mfplat.dll");
+        if (api.platform == nullptr)
+            throw std::runtime_error("Media Foundation is unavailable on this Windows installation");
+        api.reader = LoadLibraryW(L"mfreadwrite.dll");
+        if (api.reader == nullptr)
+            throw std::runtime_error("Media Foundation is unavailable on this Windows installation");
+        api.startup = reinterpret_cast<MFStartupFn>(GetProcAddress(api.platform, "MFStartup"));
+        api.createMediaType = reinterpret_cast<MFCreateMediaTypeFn>(GetProcAddress(api.platform, "MFCreateMediaType"));
+        api.createSourceReader = reinterpret_cast<MFCreateSourceReaderFromURLFn>(GetProcAddress(api.reader, "MFCreateSourceReaderFromURL"));
+        if (api.startup == nullptr || api.createMediaType == nullptr || api.createSourceReader == nullptr)
+            throw std::runtime_error("Media Foundation is unavailable on this Windows installation");
+    });
+    return api;
 }
 } // namespace m4a_detail
 
@@ -181,28 +235,46 @@ inline M4aDecoded decodeM4a(const juce::File& source, const juce::File& tempRoot
                             const std::shared_ptr<std::atomic_bool>& cancelled,
                             juce::int64* reads, double* milliseconds) {
     M4aDecoded decoded;
-    static std::once_flag mfOnce;
+    const auto started = juce::Time::getMillisecondCounterHiRes();
     const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool uninitializeCom = SUCCEEDED(comResult);
-    const auto started = juce::Time::getMillisecondCounterHiRes();
     try {
-        std::call_once(mfOnce, [] {
-            if (FAILED(MFStartup(MF_VERSION))) throw std::runtime_error("Media Foundation is unavailable");
+        auto& mf = m4a_detail::mediaFoundation();
+        static std::once_flag mfStartup;
+        std::call_once(mfStartup, [&] {
+            if (FAILED(mf.startup(MF_VERSION, 0)))
+                throw std::runtime_error("Media Foundation is unavailable on this Windows installation");
         });
         using Microsoft::WRL::ComPtr;
         ComPtr<IMFSourceReader> reader;
-        if (FAILED(MFCreateSourceReaderFromURL(source.getFullPathName().toWideCharPointer(), nullptr, &reader)))
-            throw std::runtime_error("Media Foundation cannot open this AAC/M4A file");
+        if (FAILED(mf.createSourceReader(source.getFullPathName().toWideCharPointer(), nullptr, &reader)))
+            throw std::runtime_error("Media Foundation cannot open this M4A file");
+        ComPtr<IMFMediaType> native;
+        if (FAILED(reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &native)))
+            throw std::runtime_error("Media Foundation cannot read the M4A audio type");
+        UINT32 nativeRate = 0, nativeChannels = 0;
+        native->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &nativeRate);
+        native->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &nativeChannels);
+        if (nativeRate == 0 || nativeChannels == 0 || nativeChannels > 2)
+            throw std::runtime_error("Unsupported M4A channel layout");
         ComPtr<IMFMediaType> type;
-        if (FAILED(MFCreateMediaType(&type))) throw std::runtime_error("Media Foundation type creation failed");
+        if (FAILED(mf.createMediaType(&type))) throw std::runtime_error("Media Foundation type creation failed");
         type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
         type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_Float);
+        type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, nativeRate);
+        type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, nativeChannels);
+        type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 32);
+        type->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, nativeChannels * 4u);
+        type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, nativeRate * nativeChannels * 4u);
         HRESULT hr = reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, type.Get());
         bool floating = SUCCEEDED(hr);
         if (!floating) {
             type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+            type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+            type->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, nativeChannels * 2u);
+            type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, nativeRate * nativeChannels * 2u);
             if (FAILED(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, type.Get())))
-                throw std::runtime_error("Media Foundation cannot produce PCM for this AAC/M4A file");
+                throw std::runtime_error("Media Foundation cannot produce PCM for this M4A file");
         }
         ComPtr<IMFMediaType> current;
         if (FAILED(reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, &current)))
@@ -213,9 +285,8 @@ inline M4aDecoded decodeM4a(const juce::File& source, const juce::File& tempRoot
         current->GetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, &bits);
         current->GetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, &block);
         if (rate == 0 || channels == 0 || channels > 2 || block == 0)
-            throw std::runtime_error("Unsupported AAC/M4A channel layout");
-        if (!floating && bits != 16 && bits != 32)
-            throw std::runtime_error("Unsupported Media Foundation PCM depth");
+            throw std::runtime_error("Unsupported M4A output layout");
+        if (!floating && bits != 16) throw std::runtime_error("Unsupported Media Foundation PCM depth");
         PROPVARIANT duration;
         PropVariantInit(&duration);
         hr = reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &duration);
@@ -225,69 +296,117 @@ inline M4aDecoded decodeM4a(const juce::File& source, const juce::File& tempRoot
             else if (duration.vt == VT_I8) seconds = static_cast<double>(duration.hVal.QuadPart) / 1.0e7;
         }
         PropVariantClear(&duration);
-        const auto frames = static_cast<juce::int64>(std::llround(seconds * rate));
-        if (frames <= 0 || frames > 100000000) throw std::runtime_error("Unsupported AAC/M4A duration");
-        const auto priming = m4a_detail::primingSamples(source, rate);
-        const auto skip = juce::jlimit<juce::int64>(0, priming, frames);
+        const auto containerFrames = static_cast<juce::int64>(std::llround(seconds * rate));
+        if (containerFrames <= 0 || containerFrames > 100000000)
+            throw std::runtime_error("Unsupported M4A duration");
+
+        const auto rawEdits = m4a_detail::readEdits(source);
+        struct Segment { bool empty; juce::int64 mediaStart; juce::int64 frames; };
+        std::vector<Segment> plan;
+        if (!rawEdits.edits.empty()) {
+            if (rawEdits.movieTimescale == 0 || rawEdits.mediaTimescale == 0)
+                throw std::runtime_error("Unsupported M4A edit list");
+            int normalSegments = 0;
+            for (const auto& edit : rawEdits.edits) {
+                const auto frames = static_cast<juce::int64>(std::llround(
+                    edit.segmentDuration * static_cast<double>(rate) / rawEdits.movieTimescale));
+                if (frames <= 0) continue;
+                if (edit.empty) {
+                    plan.push_back({true, 0, frames});
+                } else {
+                    if (++normalSegments > 1) throw std::runtime_error("Unsupported M4A edit list");
+                    const auto mediaStart = static_cast<juce::int64>(std::llround(
+                        edit.mediaTime * static_cast<double>(rate) / rawEdits.mediaTimescale));
+                    plan.push_back({false, juce::jmax<juce::int64>(0, mediaStart), frames});
+                }
+            }
+            if (normalSegments != 1) throw std::runtime_error("Unsupported M4A edit list");
+        }
+        if (plan.empty()) plan.push_back({false, 0, containerFrames});
+        juce::int64 totalFrames = 0;
+        for (const auto& segment : plan) totalFrames += segment.frames;
+        if (totalFrames <= 0 || totalFrames > 100000000)
+            throw std::runtime_error("Unsupported M4A duration");
+
         decoded.pcm = tempRoot.getNonexistentChildFile("decoded", ".f32");
         juce::FileOutputStream output(decoded.pcm);
         if (!output.openedOk()) throw std::runtime_error("Cannot create private PCM file");
-        juce::int64 decodedPosition = 0, written = 0;
-        while (written < frames) {
-            if (cancelled && cancelled->load()) throw std::runtime_error("Load cancelled");
-            DWORD flags = 0, streamIndex = 0;
-            LONGLONG timestamp = 0;
-            ComPtr<IMFSample> sample;
-            hr = reader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &streamIndex, &flags, &timestamp, &sample);
-            if (FAILED(hr)) throw std::runtime_error("Media Foundation audio decode failed");
-            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
-            if (!sample) continue;
-            if (reads) ++*reads;
-            ComPtr<IMFMediaBuffer> buffer;
-            if (FAILED(sample->ConvertToContiguousBuffer(&buffer)))
-                throw std::runtime_error("Media Foundation sample conversion failed");
-            BYTE* bytes = nullptr;
-            DWORD length = 0;
-            if (FAILED(buffer->Lock(&bytes, nullptr, &length))) throw std::runtime_error("Media Foundation sample lock failed");
-            const auto count = static_cast<juce::int64>(length / block);
-            const auto start = decodedPosition < skip ? static_cast<juce::int64>(skip - decodedPosition) : 0;
-            const auto take = start < count && written < frames ? juce::jmin(count - start, frames - written) : 0;
-            if (take > 0) {
-                std::vector<float> left(static_cast<size_t>(take)), right(static_cast<size_t>(take));
-                for (juce::int64 i = 0; i < take; ++i) {
-                    const auto index = static_cast<size_t>(start + i);
-                    if (floating) {
-                        const auto* samples = reinterpret_cast<const float*>(bytes);
-                        left[static_cast<size_t>(i)] = samples[index * channels];
-                        right[static_cast<size_t>(i)] = channels > 1 ? samples[index * channels + 1] : left[static_cast<size_t>(i)];
-                    } else if (bits == 16) {
-                        const auto* samples = reinterpret_cast<const juce::int16*>(bytes);
-                        left[static_cast<size_t>(i)] = samples[index * channels] / 32768.0f;
-                        right[static_cast<size_t>(i)] = channels > 1 ? samples[index * channels + 1] / 32768.0f : left[static_cast<size_t>(i)];
-                    } else {
-                        const auto* samples = reinterpret_cast<const juce::int32*>(bytes);
-                        left[static_cast<size_t>(i)] = samples[index * channels] / 2147483648.0f;
-                        right[static_cast<size_t>(i)] = channels > 1 ? samples[index * channels + 1] / 2147483648.0f : left[static_cast<size_t>(i)];
-                    }
-                }
-                for (int channel = 0; channel < channels; ++channel) {
-                    const auto destination = (static_cast<juce::int64>(channel) * frames + written) * static_cast<juce::int64>(sizeof(float));
-                    const auto& source = channel == 0 ? left : right;
+        juce::int64 written = 0;
+        const auto writeZeros = [&](juce::int64 count) {
+            std::vector<float> zeros(static_cast<size_t>(juce::jmin<juce::int64>(count, 8192)), 0.0f);
+            while (count > 0) {
+                const auto take = juce::jmin<juce::int64>(count, static_cast<juce::int64>(zeros.size()));
+                for (UINT32 channel = 0; channel < channels; ++channel) {
+                    const auto destination = (static_cast<juce::int64>(channel) * totalFrames + written) * static_cast<juce::int64>(sizeof(float));
                     if (!output.setPosition(destination)
-                        || !output.write(source.data(), static_cast<size_t>(take) * sizeof(float)))
+                        || !output.write(zeros.data(), static_cast<size_t>(take) * sizeof(float)))
                         throw std::runtime_error("PCM disk write failed");
                 }
                 written += take;
+                count -= take;
             }
-            decodedPosition += count;
-            buffer->Unlock();
+        };
+        for (const auto& segment : plan) {
+            if (segment.empty) {
+                writeZeros(segment.frames);
+                continue;
+            }
+            juce::int64 decodedPosition = 0, remaining = segment.frames;
+            while (remaining > 0) {
+                if (cancelled && cancelled->load()) throw std::runtime_error("Load cancelled");
+                DWORD flags = 0, streamIndex = 0;
+                LONGLONG timestamp = 0;
+                ComPtr<IMFSample> sample;
+                hr = reader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &streamIndex, &flags, &timestamp, &sample);
+                if (FAILED(hr)) throw std::runtime_error("Media Foundation audio decode failed");
+                if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
+                if (!sample) continue;
+                if (reads) ++*reads;
+                ComPtr<IMFMediaBuffer> buffer;
+                if (FAILED(sample->ConvertToContiguousBuffer(&buffer)))
+                    throw std::runtime_error("Media Foundation sample conversion failed");
+                BYTE* bytes = nullptr;
+                DWORD length = 0;
+                if (FAILED(buffer->Lock(&bytes, nullptr, &length))) throw std::runtime_error("Media Foundation sample lock failed");
+                const auto count = static_cast<juce::int64>(length / block);
+                const auto start = decodedPosition < segment.mediaStart
+                    ? static_cast<juce::int64>(segment.mediaStart - decodedPosition) : 0;
+                const auto take = start < count ? juce::jmin(count - start, remaining) : 0;
+                if (take > 0) {
+                    std::vector<float> left(static_cast<size_t>(take)), right(static_cast<size_t>(take));
+                    for (juce::int64 i = 0; i < take; ++i) {
+                        const auto index = static_cast<size_t>(start + i);
+                        if (floating) {
+                            const auto* samples = reinterpret_cast<const float*>(bytes);
+                            left[static_cast<size_t>(i)] = samples[index * channels];
+                            right[static_cast<size_t>(i)] = channels > 1 ? samples[index * channels + 1] : left[static_cast<size_t>(i)];
+                        } else {
+                            const auto* samples = reinterpret_cast<const juce::int16*>(bytes);
+                            left[static_cast<size_t>(i)] = samples[index * channels] / 32768.0f;
+                            right[static_cast<size_t>(i)] = channels > 1 ? samples[index * channels + 1] / 32768.0f : left[static_cast<size_t>(i)];
+                        }
+                    }
+                    for (UINT32 channel = 0; channel < channels; ++channel) {
+                        const auto destination = (static_cast<juce::int64>(channel) * totalFrames + written) * static_cast<juce::int64>(sizeof(float));
+                        const auto& sourceSamples = channel == 0 ? left : right;
+                        if (!output.setPosition(destination)
+                            || !output.write(sourceSamples.data(), static_cast<size_t>(take) * sizeof(float)))
+                            throw std::runtime_error("PCM disk write failed");
+                    }
+                    written += take;
+                    remaining -= take;
+                }
+                decodedPosition += count;
+                buffer->Unlock();
+            }
+            if (remaining > 0) writeZeros(remaining);
         }
-        if (written < frames) throw std::runtime_error("Audio stream ended before its duration");
+        if (written != totalFrames) throw std::runtime_error("M4A decode length mismatch");
         output.flush();
-        decoded.frames = frames;
+        decoded.frames = totalFrames;
         decoded.rate = rate;
         decoded.channels = static_cast<int>(channels);
-        decoded.seconds = static_cast<double>(frames) / rate;
+        decoded.seconds = static_cast<double>(totalFrames) / rate;
     } catch (...) {
         if (uninitializeCom) CoUninitialize();
         throw;
