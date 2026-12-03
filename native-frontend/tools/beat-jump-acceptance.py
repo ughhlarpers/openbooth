@@ -1,7 +1,7 @@
 from audio_tone_presence import tone_presence,present
 """Actual native hot-cue deadlines, loop audio and resolved-target identity."""
 import argparse,array,base64,hashlib,json,math,os,pathlib,subprocess,time,wave
-p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);p.add_argument('--shared',action='store_true');a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
+p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);p.add_argument('--shared',action='store_true');p.add_argument('--retained-loop-only',action='store_true',help='Check retained loop resizing using the source engine without opening devices');a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
 source=out/'tone.wav';samples=array.array('h')
 for i in range(24000*40):
  frequency=220 if i<12*24000 else 660 if i<14*24000 else 1100
@@ -34,9 +34,10 @@ def command(n,c):
    if time.monotonic()>end:raise
    time.sleep(.005)
 def launch(n,config):
- cfg=out/(n+'.config.json');cfg.write_text(json.dumps(dict(durationMs=40000,sharedTracks=True,**config)));commands[n]=[]
+ cfg=out/(n+'.config.json');cfg.write_text(json.dumps(dict(durationMs=14000 if a.retained_loop_only else 40000,sharedTracks=True,sourceSoftware=a.retained_loop_only,**config)));commands[n]=[]
  clients[n]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(cfg),str(out/(n+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(n+'-profile'))},creationflags=subprocess.CREATE_NO_WINDOW)
  wait(lambda:report(n)['audioReady'])
+ if a.retained_loop_only:assert report(n)['sourceSoftware'] and not report(n)['audioDeviceOpened']
 def capture(label):events[label]={n:report(n) for n in clients}
 def load(n):command(n,dict(t='load',deck=0,source=str(source),preparation=prepared))
 def q(n,on):command(n,dict(t='quantize',deck=0,on=on))
@@ -101,10 +102,36 @@ def settled_pair():
   delta=abs(positions[0]-positions[1]);errors.append(min(delta,4-delta));time.sleep(.02)
  events['settledVariableLoopAlignment']=dict(foldedErrorSeconds=errors,maximumMs=max(errors)*1000,scope='Native render-clock samples projected to common session time; whole-loop offsets folded; no capture-buffer or DAC alignment claim')
  assert max(errors)<.03,errors
+
+def verify_retained_loop():
+ gradient={**prepared,'bpm':120.,'variable':True,'beats':[dict(timeSec=v) for v in [0,1,2,3,4]+[4.2+.2*i for i in range(180)]]}
+ load_fixture(gradient);q(driver,False);loop(4.,4.8,4.1)
+ def retained(active,end,beats):
+  return all((geometry:=d(n)['loop'])['active']==active and geometry['hasLoop']
+             and abs(geometry['start']-4)<1e-8 and abs(geometry['end']-end)<1e-8
+             and abs(geometry['beats']-beats)<1e-8 for n in names)
+ wait(lambda:retained(True,4.8,4));command(driver,dict(t='reloop',deck=0));wait(lambda:retained(False,4.8,4))
+ paused_positions={n:d(n)['position'] for n in names}
+ def still_paused():
+  rows={n:d(n) for n in names}
+  return all(not row['nativePlaying'] and not row['playing'] and abs(row['uiPosition']-4.1)<.002
+             and abs(row['position']-paused_positions[n])<.002 for n,row in rows.items())
+ assert still_paused();command(driver,dict(t='loop-resize',deck=0,factor=.5))
+ wait(lambda:all(abs(d(n)['loop']['beats']-2)<1e-8 for n in names));capture('inactiveResize')
+ assert retained(False,4.4,2) and still_paused(),'Resize left stale boundaries on the retained loop or moved transport'
+ command(driver,dict(t='reloop',deck=0));wait(lambda:retained(True,4.4,2));assert still_paused();capture('resizedReloop')
+ command(driver,dict(t='loop-resize',deck=0,factor=.5));wait(lambda:retained(True,4.2,1));assert still_paused();capture('activeResizeAfterReloop')
+ play();wait(lambda:all(d(n)['rawPosition']>4.45 and 4<=d(n)['renderedPosition']<4.2 for n in names));capture('resizedNativeWrap')
+ assert all(not report(n)['errors'] and report(n)['mainsPeak']==0 for n in names)
+
 try:
  if a.shared:
   service=subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW);url=json.loads(service.stdout.readline())['url'];launch('a',dict(service=url,mode='host',peer='aaaa',name='A'));wait(lambda:report('a')['session']['phase']=='joined');launch('b',dict(service=url,mode='join',code=report('a')['session']['room'],peer='bbbb',name='B'));wait(lambda:report('b')['session']['clockSynced'] and report('a')['session']['compatiblePeers']==1);names=['a','b'];driver='b'
- else:launch('s',dict(offlineSolo=True));names=['s'];driver='s'
+ else:launch('s',dict(offlineSolo=True,**({'service':'http://127.0.0.1:1'} if a.retained_loop_only else {})));names=['s'];driver='s'
+ if a.retained_loop_only:
+  verify_retained_loop()
+  (out/'result.json').write_text(json.dumps(dict(status='PASS',shared=a.shared,checks=list(events),scope='Native source software playback without audio devices'),indent=2))
+  raise SystemExit(0)
  variable={**prepared,'bpm':120.,'variable':True,'beats':[dict(timeSec=v) for v in [0,.5,1.1,1.9,2.7,3.6]+[4.1+.5*i for i in range(72)]]};load_fixture(variable);seek(.8);button(1,3);wait(lambda:all_at(1.5));command(driver,dict(t='midi-button',target='d0@cdj-3000x:beatjumpl',upperBank=False));wait(lambda:all_at(.8));capture('variablePausedButtonAndMIDI')
  if a.shared:
   at=report('a')['session']['sessionNow']+1800;command('a',dict(t='scheduled-transport',deck=0,pos=25.,rate=1.,playing=True,launch=False,seamless=False,ramp=False,at=at));old=wait(lambda:next((v for v in report('b')['session']['deckFacts'] if v['t']=='deck-transport' and abs(v['at']-at)<.01),None));begin();button(1,3);wait(lambda:all_at(1.5));command('a',dict(t='plan-replay',facts=[old]));wait(lambda:report('b')['session']['sessionNow']>at+350);audio('retiredOtherAuthorLaunch',0);assert all(not d(n)['nativePlaying'] for n in names);capture('manualJumpRetiresQueuedLaunch')

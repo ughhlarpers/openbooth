@@ -587,7 +587,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     }
     void resizeBeatLoop(double beats){
         if(!std::isfinite(beats)||beats<=0||std::abs(loopBeats-beats)<=1e-8)return;
-        if(wave.loopActive){
+        if(wave.loopActive||hasLoop){
             const auto end=loopEndAt(wave.loopStart,beats);
             if(!end)return;
             wave.loopEnd=*end;
