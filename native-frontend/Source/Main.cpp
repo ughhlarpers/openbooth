@@ -1055,14 +1055,16 @@ public:
         }
     }
     void saveSoloCue(size_t index,size_t slot,const var& cue){
-        const auto& track=decks[index].track;
+        auto& activeDeck=decks[index];
+        const auto& track=activeDeck.track;
         if(!track||!syzygy::validSoloCue(cue,track->duration))return;
+        activeDeck.applyHotSlot(slot,cue);
         const auto identity=track->identity;
         const auto folder=syzygy::soloCueFolder(identity);
         if(folder==File{})return;
         sessionSoloCueEdits[identity][slot]=cue;
         for(auto& deck:decks)
-            if(deck.track&&deck.track->identity==identity)deck.applyHotSlot(slot,cue);
+            if(&deck!=&activeDeck&&deck.track&&deck.track->identity==identity)deck.applyHotSlot(slot,cue);
         saves.addJob(new Job([folder,slot,cue,safe=Component::SafePointer<Booth>(this)]{
             try{syzygy::writeSoloCue(folder,slot,cue);}
             catch(const std::exception& e){
