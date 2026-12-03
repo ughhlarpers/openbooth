@@ -11,7 +11,7 @@ $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path $env:TEMP ("SyzygyBooth-" + [guid]::
 
 ## Solo and controller pass
 
-1. In **AUDIO**, select the intended device. With **Stereo output**, load a track and press PLAY. Verify the correct output, pause and resume, then stop audio and reopen it from PLAY. If the booth exposes at least four output channels, repeat with **Speakers 1-2 / headphones 3-4**.
+1. In **AUDIO**, select the intended device. With **Stereo output**, load a track and press PLAY. Verify the correct output, pause and resume, then choose **Disable audio** and reopen it from PLAY. If the booth exposes at least four output channels, repeat with **Speakers 1-2 / headphones 3-4**.
 2. In **MIDI**, connect each player and mixer separately. Verify that each player's PLAY, held CUE, tempo, jog touch and direction affect the intended deck. Test **Pick on Screen** with a spare mapping, then reopen the app and verify the mapping still works. With the CDJ presets, try TRACK FILTER plus a hot-cue pad to swap two players. Confirm the new routing and match the physical pitch fader before moving the destination tempo.
 3. On a prepared track, verify the waveform, beatgrid and existing cues. Try a quantized hot cue, a fractional loop, a beat jump, and one temporary grid edit. Undo the edit or use a disposable profile.
 4. While a test track plays at a comfortable level, try trim, EQ, channel level, crossfader assignment and one Beat FX. Verify the intended channel changes and listen for discontinuities. Disconnect and reconnect one controller at a time. Confirm a held CUE or scratch releases on disconnect, and that automatic reconnect does not jump the channel or master to the physical position before pickup.
