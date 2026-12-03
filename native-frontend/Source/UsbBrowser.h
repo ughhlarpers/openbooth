@@ -14,6 +14,7 @@ inline bool isUsbTrackDrag(const juce::var& value){
 }
 class UsbBrowser final : public juce::Component, public juce::TableListBoxModel {
     juce::File catalogueSource;
+    juce::String catalogueNotice;
     double encoderRemainder=0;
 public:
     juce::ComboBox drives,playlists,target;
@@ -43,7 +44,7 @@ public:
         target.addItemList({"DECK A","DECK B","DECK C","DECK D"},1);target.setSelectedId(1);
         refresh.onClick=[this]{if(refreshRequested)refreshRequested();};load.onClick=[this]{loadSelected();};choose.setTooltip("Locate your Rekordbox collection (master.db)");choose.onClick=[this]{if(chooseRequested)chooseRequested();};
         drives.onChange=[this]{const auto source=selectedSource();if(source!=juce::File{}&&openRequested)openRequested(source);};
-        playlists.onChange=[this]{filter();};status.setText("Select an installed collection or USB export",juce::dontSendNotification);
+        playlists.onChange=[this]{filter();};showCatalogueNotice("Select an installed collection or USB export");
     }
     ~UsbBrowser()override{table.setModel(nullptr);}
     juce::File selectedSource()const{
@@ -51,6 +52,10 @@ public:
         return index>=0&&static_cast<size_t>(index)<roots.size()?roots[static_cast<size_t>(index)]:juce::File{};
     }
     bool catalogueMatches(const juce::File& source)const{return source!=juce::File{}&&source==catalogueSource;}
+    void showCatalogueNotice(juce::String text){
+        catalogueNotice=std::move(text);
+        status.setText(catalogueNotice,juce::dontSendNotification);
+    }
     void setRoots(std::vector<juce::File> files,bool preserve=false){
         const auto previous=selectedSource();
         preserve=preserve&&catalogueMatches(previous)&&std::find(files.begin(),files.end(),previous)!=files.end();
@@ -58,7 +63,7 @@ public:
         roots=std::move(files);
         drives.clear(juce::dontSendNotification);
         for(size_t i=0;i<roots.size();++i)drives.addItem(roots[i].hasFileExtension("db")?"Rekordbox collection ("+roots[i].getFullPathName()+")":roots[i].getVolumeLabel()+" ("+roots[i].getFullPathName()+")",static_cast<int>(i+1));
-        status.setText(roots.empty()?"No collection or USB export detected. Use LOCATE or connect a USB.":"Select a library source",juce::dontSendNotification);
+        if(!preserve)showCatalogueNotice(roots.empty()?"No collection or USB export detected. Use LOCATE or connect a USB.":"Select a library source");
         for(size_t i=0;i<roots.size();++i)if(roots[i]==previous){
             drives.setSelectedId(static_cast<int>(i+1),preserve?juce::dontSendNotification:juce::sendNotificationAsync);
             return;
@@ -101,6 +106,7 @@ public:
         const bool sameCatalog=data.isObject()&&data.getDynamicObject()==catalog.getDynamicObject();
         catalogueSource=data.isObject()?selectedSource():juce::File{};
         catalog=std::move(data);
+        catalogueNotice.clear();
         if(preparedSearch&&preparedIds){
             searchIndex=std::move(*preparedSearch);trackIndexById=std::move(*preparedIds);
             searchIndexValid=true;trackIndexValid=true;
@@ -141,7 +147,8 @@ public:
         if(selectedRow!=previousRow)table.deselectAllRows();
         table.updateContent();
         if(selectedRow>=0&&selectedRow!=previousRow)table.selectRow(selectedRow,true);
-        table.repaint();status.setText(juce::String(static_cast<int>(visible.size()))+" tracks | read-only "+juce::String(catalog["sourceKind"].toString()=="collection"?"rekordbox collection":catalog["sourceKind"].toString()=="onelibrary"?"OneLibrary export":"rekordbox export"),juce::dontSendNotification);}
+        table.repaint();
+        if(catalogueNotice.isEmpty())status.setText(juce::String(static_cast<int>(visible.size()))+" tracks | read-only "+juce::String(catalog["sourceKind"].toString()=="collection"?"rekordbox collection":catalog["sourceKind"].toString()=="onelibrary"?"OneLibrary export":"rekordbox export"),juce::dontSendNotification);}
     int getNumRows()override{return static_cast<int>(visible.size());}
     void paintRowBackground(juce::Graphics& g,int row,int,int height,bool selected)override{g.fillAll(selected?juce::Colour(0xff73312e):juce::Colour(row%2?0xff17191c:0xff111316));g.setColour(juce::Colour(0xff292b2e));g.drawHorizontalLine(height-1,0,2000);}
     void paintCell(juce::Graphics& g,int row,int column,int width,int height,bool)override{auto* tracks=catalog["tracks"].getArray();if(!tracks||row<0||row>=getNumRows())return;
