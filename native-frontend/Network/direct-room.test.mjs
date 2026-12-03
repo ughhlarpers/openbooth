@@ -83,8 +83,8 @@ test('real service and native peers: direct payloads, in-flight replay, relay fa
   }finally{a.stop(false);b.stop(false);await service.close();}
 });
 test('missing native library and relay-only peer remain usable',async()=>{
-  const service=await startPrivateService();const events=[];
-  const a=new RoomClient(()=>{},{rtcLoader:async()=>{throw Error('Private installation path');}}),b=new RoomClient(e=>events.push(e),{direct:false});
+  const service=await startPrivateService();const events=[],hostEvents=[];
+  const a=new RoomClient(e=>hostEvents.push(e),{rtcLoader:async()=>{throw Error('Private installation path');}}),b=new RoomClient(e=>events.push(e),{direct:false});
   try{
     await a.start({...config,service:service.url,mode:'host',peer:'aaaa'});await wait(()=>a.phase==='joined');
     await b.start({...config,service:service.url,mode:'join',code:a.room,peer:'bbbb'});await wait(()=>b.phase==='joined'&&a.peers.has('bbbb'));
@@ -93,6 +93,9 @@ test('missing native library and relay-only peer remain usable',async()=>{
     a.sendBinary('bbbb',bytes);await wait(()=>events.some(e=>e.t==='binary'));
     assert.deepEqual(a.transportEvidence().bulk,{directBytes:0,relayBytes:bytes.length});
     assert.deepEqual(a.transportEvidence().directSetup,{enabled:true,libraryReady:false,errorStage:'load-native-library',links:[{helloSent:false,helloReceived:false,connection:null}]});
+    assert.deepEqual(hostEvents.filter(e=>e.t==='state').at(-1).directSetup,a.transportEvidence().directSetup);
+    a.stop();
+    assert.equal(hostEvents.at(-1).directSetup,null);
   }finally{a.stop(false);b.stop(false);await service.close();}
 });
 test('native-capable client does not start a connection for a relay-only peer',async()=>{

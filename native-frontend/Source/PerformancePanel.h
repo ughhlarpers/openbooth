@@ -42,6 +42,10 @@ public:
         text<<"CPU: "<<number(p["cpuPercentHostCapacity"])<<"% of host capacity    Private committed RAM: ";
         text<<(p["privateCommittedBytes"].isVoid()?juce::String("unavailable"):juce::String(static_cast<double>(p["privateCommittedBytes"])/1048576.,1)+" MiB");
         text<<"\nUI callback p95: "<<number(r["ui"]["callbackIntervalMs"]["p95"])<<" ms    Gaps over 50 ms: "<<juce::String(static_cast<juce::int64>(stalls));
+        auto connection=n["transport"].toString();
+        if(n["phase"].toString()=="offline")connection="Offline Solo";
+        else if(n["phase"].toString()=="joined"&&static_cast<int>(n["peers"])==0)connection="Waiting for another DJ";
+        text<<"\nConnection: "<<connection;
         text<<"\nNetwork RTT p50: "<<number(n["roundTripMs"]["p50"])<<" ms    Clock jitter: "<<number(n["clockJitterMs"])<<" ms";
         text<<"\nFresh control lateness p95: "<<number(n["freshControlLatenessMs"]["p95"])<<" ms";
         text<<"\nAudio buffer: "<<number(a["bufferDurationMs"])<<" ms    Queued audio: "<<number(a["queueDurationMs"])<<" ms";

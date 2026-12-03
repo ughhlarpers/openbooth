@@ -6,8 +6,10 @@ clean idle performance benchmarks. No physical MIDI or clipboard is touched.
 import argparse, array, json, math, os, pathlib, struct, subprocess, sys, time
 p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path)
 p.add_argument('--source-software',action='store_true',help='Use the compiled-in engine with device-free software output')
+p.add_argument('--direct',action='store_true',help='Require native direct peers in the local software-audio room')
 p.add_argument('--require-gpu-counter',action='store_true',help='Require a Windows GPU sample for the visible booth')
 a=p.parse_args()
+if a.direct and not a.source_software:p.error('--direct requires --source-software')
 exe=a.exe.resolve();out=a.out.resolve();root=pathlib.Path(__file__).resolve().parents[2]
 if a.source_software and (exe.parent/'syzygy-engine-x64.exe').exists():
  p.error('Use an isolated source-only runtime')
@@ -66,12 +68,13 @@ def recorded_panel_window(n,start,end):
    else:wav.seek(size+(size&1),1)
  raise AssertionError(f'No data chunk in {path.name}')
 def launch(n,mode,code=None):
- config=out/(n+'.config.json');config.write_text(json.dumps(dict(service=url,mode=mode,code=code,peer=n*4,name='Private diagnostic name '+n,durationMs=36000,sharedTracks=False,sourceSoftware=a.source_software)),encoding='utf-8');commands[n]=[]
+ config=out/(n+'.config.json');config.write_text(json.dumps(dict(service=url,mode=mode,code=code,peer=n*4,name='Private diagnostic name '+n,durationMs=36000,sharedTracks=False,sourceSoftware=a.source_software,sourceDirect=a.direct)),encoding='utf-8');commands[n]=[]
  clients[n]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(n+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(n+'-profile'))},creationflags=subprocess.CREATE_NO_WINDOW)
  wait(lambda:report(n)['ready'] and report(n)['session']['phase']=='joined' and report(n)['recording'])
 try:
  url=json.loads(service.stdout.readline())['url'];launch('a','host');code=report('a')['session']['room'];launch('b','join',code)
  wait(lambda:report('b')['session']['clockSynced'] and report('a')['session']['compatiblePeers']==1)
+ if a.direct:wait(lambda:all(report(n)['session']['transportPath']=='direct' for n in clients))
  for n in clients:command(n,dict(t='performance-ui',action='open'))
  wait(lambda:all(perf(n)['processes']['samples']>=3 and perf(n)['processes']['cpuPercentHostCapacity'] is not None for n in clients))
  for n in clients:
@@ -95,6 +98,21 @@ try:
   assert not any(x in r['network'] for x in ('room','peer','names','facts','deckFacts'))
   assert r['network']['roundTripMs']['count']>0 and r['network']['roundTripMs']['p50']>=0
   assert all(x['paintsPerSecond'] is None for x in r['waveforms']['decks'])
+  if a.source_software:
+   setup=r['network']['directSetup']
+   assert set(setup)=={'enabled','libraryReady','errorStage','links'}
+   assert setup['enabled'] is a.direct and setup['libraryReady'] is a.direct and not setup['errorStage']
+   [link]=setup['links']
+   assert set(link)=={'helloSent','helloReceived','connection'}
+   assert link['helloSent'] is a.direct and link['helloReceived'] is a.direct
+   if a.direct:
+    connection=link['connection']
+    assert set(connection)=={'role','localDescription','remoteDescription','localCandidates','remoteCandidates','openChannels','closeReason'}
+    assert connection['localDescription'] and connection['remoteDescription'] and connection['openChannels']==2
+    assert r['network']['transport']=='Native direct peer'
+   else:
+    assert link['connection'] is None and r['network']['transport']=='WebSocket application relay'
+ if a.source_software:evidence['SanitizedDirectSetup']={n:perf(n)['network']['directSetup'] for n in clients}
  capture('activePanelAndProcessCounters')
  command('a',dict(t='performance-ui',action='show-booth'));wait(lambda:any(x['paintsPerSecond'] is not None and x['paintsPerSecond']>0 for x in perf('a')['waveforms']['decks']));capture('VisibleWaveformPaints')
  if a.require_gpu_counter:
@@ -137,8 +155,8 @@ try:
  assert all(not report(n)['errors'] and report(n)['mainsPeak']==0 for n in clients)
  if a.source_software:
   evidence['ActualNonzeroProgrammeWhilePanelOpen']={n:recorded_panel_window(n,*panel_frames[n]) for n in clients}
- result=dict(status='PASS',checks=list(evidence),sourceSoftware=a.source_software,
-             scope='Two native apps and local application relay; real programme taps, process counters and panel lifecycle. Probe overhead excludes clean idle benchmark claims. Clipboard read/write not exercised. No physical listening, WAN or macOS acceptance.')
+ result=dict(status='PASS',checks=list(evidence),sourceSoftware=a.source_software,direct=a.direct,
+             scope='Two native apps on one PC; real programme taps, process counters and panel lifecycle. Probe overhead excludes clean idle benchmark claims. Clipboard read/write not exercised. No physical listening, WAN or macOS acceptance.')
  (out/'result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
 except Exception as e:
  (out/'result.json').write_text(json.dumps(dict(status='FAIL',error=repr(e)),indent=2));raise

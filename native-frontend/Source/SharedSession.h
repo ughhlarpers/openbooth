@@ -18,6 +18,7 @@ class SharedSession final : private juce::Timer {
     juce::String self,authority,room,phase="offline",transportPath="relay";
     juce::var memberNames;
     juce::var transportEvidence;
+    juce::var directSetup;
     std::map<juce::String,juce::String> boots;
     std::set<juce::String> peers,compatible,jogModePeers,crossfaderPeers;
     bool enabled=false,connected=false,seeded=false;
