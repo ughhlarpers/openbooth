@@ -36,6 +36,14 @@ def main():
     corrupt.write_bytes(b"invalid WAV")
     original_id = hashlib.sha256(original.read_bytes()).hexdigest()
     valid_id = hashlib.sha256(valid.read_bytes()).hexdigest()
+    profile = out / "b-profile" / "SyzygyNativePreview"
+    grid = profile / "grids-v1" / f"{valid_id}.json"
+    grid.parent.mkdir(parents=True)
+    grid.write_text(json.dumps(dict(bpm=128, origin=.375, variable=False, beats=[])), encoding="utf-8")
+    cue = profile / "solo-cues-v1" / valid_id / "1.json"
+    cue.parent.mkdir(parents=True)
+    saved_cue = dict(timeSec=2., comment="Saved entry", color=dict(r=40, g=180, b=160))
+    cue.write_text(json.dumps(dict(cue=saved_cue)), encoding="utf-8")
 
     def deck(booth):
         return booth.report()["decks"][0]
@@ -71,7 +79,8 @@ def main():
                      "original installed in both booths")
             host.command(t="seek", deck=0, position=4.25)
             wait_for(lambda: all(abs(deck(booth)["position"] - 4.25) < .001 for booth in booths), "original positioned")
-            fields = ("identity", "nativeTrackId", "gridBpm", "cueBank", "waveBytes", "loop", "unloadCalls", "uploadCalls", "publishCalls")
+            fields = ("identity", "nativeTrackId", "gridBpm", "gridOrigin", "cueBank", "waveBytes", "loop",
+                      "unloadCalls", "uploadCalls", "publishCalls")
 
             def snapshot():
                 rows = {booth.name: deck(booth) for booth in booths}
@@ -105,14 +114,34 @@ def main():
 
             host.command(t="play", deck=0)
             wait_for(lambda: playback(False), "previous deck paused")
+            paused = {booth.name: deck(booth)["position"] for booth in booths}
+            guest.command(t="simulate-registration-failure", deck=0)
+            guest.command(t="load", deck=0, source=str(valid), preparation=prepared("Replacement", 126))
+            rejected = wait_for(lambda: next((e for e in guest.report()["transferEvents"]
+                                             if e["t"] == "track-error" and e["operation"] == "register"), None),
+                                "replacement registration rejected")
+            wait_for(lambda: deck(guest)["ready"] and deck(guest)["metadata"].startswith("Load failed"),
+                     "registration error displayed on retained deck")
+            after_registration_error = snapshot()
+            checks["failedRegistration"] = {"before": before, "after": after_registration_error,
+                                            "pausedPositions": paused, "event": rejected}
+            assert all(after_registration_error[name][field] == before[name][field]
+                       for name in before for field in fields if field != "publishCalls"), \
+                "Registration failure replaced or re-uploaded the native deck"
+            assert all(abs(deck(booth)["position"] - paused[booth.name]) < .001 for booth in booths)
+            guest.command(t="simulate-registration-replay", deck=0, event=rejected)
             guest.command(t="load", deck=0, source=str(valid), preparation=prepared("Replacement", 126))
             wait_for(lambda: all(deck(booth)["ready"] and deck(booth)["identity"] == valid_id for booth in booths),
                      "next valid replacement installed")
             checks["validReplacement"] = snapshot()
-            assert all(row["gridBpm"] == 126 and row["cueBank"][0]["comment"] == "Replacement" and
+            assert all(row["gridBpm"] == 128 and row["gridOrigin"] == .375 and row["cueBank"][0] == saved_cue and
                        row["nativeTrackId"] != before[name]["nativeTrackId"]
                        for name, row in checks["validReplacement"].items())
             assert playback(False)
+            host.command(t="load", deck=0, source=str(valid), preparation=prepared("Different library", 121))
+            wait_for(lambda: "already loaded" in host.report()["message"], "same room track recognized")
+            assert snapshot() == checks["validReplacement"]
+            checks["sameTrackKeepsDeckAndGrid"] = snapshot()
             guest.command(t="load", deck=0, source=str(exit_candidate))
             wait_for(lambda: "Preparing replacement" in guest.report()["message"], "leave candidate staged")
             guest.command(t="leave-room")
