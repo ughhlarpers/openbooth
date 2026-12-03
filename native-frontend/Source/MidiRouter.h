@@ -52,7 +52,7 @@ class MidiRouter {
     struct Held {juce::String target;std::optional<MidiPacket> modifier;};
     std::map<size_t,Held> held;
     // Physical presses survive cancellation of their routed action.
-    struct ButtonPress {size_t binding;int threshold;bool invert;};
+    struct ButtonPress {std::optional<size_t> binding;int threshold;bool invert;};
     using InputKey=std::pair<juce::String,juce::String>;
     std::map<InputKey,ButtonPress> physicalPresses;
     std::map<InputKey,int> values;
@@ -97,6 +97,15 @@ class MidiRouter {
             const auto targetId=it->second.target;
             it=held.erase(it);
             output(targetId,"up");
+        }
+    }
+
+    template<class Map>
+    static void shiftRowsAfterRemoval(Map& rows,size_t removed){
+        for(auto it=rows.upper_bound(removed);it!=rows.end();){
+            auto row=rows.extract(it++);
+            --row.key();
+            rows.insert(std::move(row));
         }
     }
 
@@ -166,8 +175,10 @@ public:
         for(auto it=held.begin();it!=held.end();)if(belongs(bindings[it->first])&&it->second.modifier&&*it->second.modifier==m&&m.value<it->second.modifier->value){output(it->second.target,"up");pressed[it->first]=false;it=held.erase(it);}else ++it;
         if(const auto press=physicalPresses.find(key);press!=physicalPresses.end()){
             const auto owner=press->second;if((m.value>=owner.threshold)!=owner.invert)return;
-            physicalPresses.erase(press);pressed[owner.binding]=false;
-            if(const auto active=held.find(owner.binding);active!=held.end()){const auto targetId=active->second.target;held.erase(active);output(targetId,"up");}return;
+            physicalPresses.erase(press);
+            if(!owner.binding)return;
+            pressed[*owner.binding]=false;
+            if(const auto active=held.find(*owner.binding);active!=held.end()){const auto targetId=active->second.target;held.erase(active);output(targetId,"up");}return;
         }
         std::optional<size_t> selected;
         for(size_t i=0;i<bindings.size();++i){const auto& b=bindings[i];const bool match=b.source==m||(b.lsb>=0&&m.type==1&&b.source.channel==m.channel&&m.number==b.lsb);if(!belongs(b)||!match)continue;
@@ -225,6 +236,26 @@ public:
             releaseBindings([&](size_t index){return index==*replace;});
             bindings[*replace]=std::move(b);
         }else bindings.push_back(std::move(b));}
+    bool removeBinding(size_t index){
+        if(index>=bindings.size())return false;
+        releaseBindings([&](size_t row){return row==index;});
+        // A deleted button still owns its physical press until it is released.
+        for(auto& [key,press]:physicalPresses){
+            if(press.binding==index)press.binding.reset();
+            else if(press.binding&&*press.binding>index)--*press.binding;
+        }
+        shiftRowsAfterRemoval(held,index);
+        shiftRowsAfterRemoval(pairs,index);
+        shiftRowsAfterRemoval(pressed,index);
+        shiftRowsAfterRemoval(positions,index);
+        for(auto it=activeJogTargets.lower_bound({index,{}});it!=activeJogTargets.end();){
+            auto row=activeJogTargets.extract(it++);
+            --row.value().first;
+            activeJogTargets.insert(std::move(row));
+        }
+        bindings.erase(bindings.begin()+static_cast<std::ptrdiff_t>(index));
+        return true;
+    }
     juce::var save()const{juce::Array<juce::var> rows;const auto packet=[](const MidiPacket& m){return object({{"type",m.type==0?"note":m.type==1?"cc":"pb"},{"channel",m.channel},{"number",m.number},{"threshold",m.value}});};
         for(size_t i=0;i<bindings.size();++i){const auto& b=bindings[i];auto row=packet(b.source);auto* o=row.getDynamicObject();o->setProperty("id",juce::String(static_cast<int>(i)));o->setProperty("target",b.target);if(b.inputId.isNotEmpty())o->setProperty("inputId",b.inputId);o->setProperty("mode",b.mode);o->setProperty("threshold",b.threshold);o->setProperty("sensitivity",b.sensitivity);o->setProperty("invert",b.invert);if(b.fixedDeck)o->setProperty("fixedDeck",true);if(b.lsb>=0)o->setProperty("lsb",b.lsb);if(b.modifier)o->setProperty("modifier",packet(*b.modifier));rows.add(row);}
         return object({{"schemaVersion",1},{"profile",object({{"name",name},{"deckRouting",layered?"layered":"fixed"},{"device",object({{"name","Select MIDI input in Syzygy"}})},{"bindings",rows}})}});}

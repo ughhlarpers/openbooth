@@ -352,7 +352,13 @@ public:
         };
         learn.onClick=[arm]{arm(1);};learnModifier.onClick=[arm]{arm(2);};clearModifier.onClick=[this]{modifier.reset();modifierPort.clear();learnModifier.setButtonText("LEARN SHIFT");};cancel.onClick=[this]{learning=0;status.setText("Learn cancelled",juce::dontSendNotification);};
         pick.onClick=[this]{learning=0;if(pickControl)pickControl();};
-        remove.onClick=[this]{const auto row=table.getSelectedRow();if(row>=0&&static_cast<size_t>(row)<router.bindings.size()){router.releaseAll();router.bindings.erase(router.bindings.begin()+row);persist();refreshTable();}};
+        remove.onClick=[this]{
+            const auto row=table.getSelectedRow();
+            if(row>=0&&router.removeBinding(static_cast<size_t>(row))){
+                persist();
+                refreshTable();
+            }
+        };
         importButton.onClick=[this]{choose(false);};exportButton.onClick=[this]{choose(true);};
         device.setTooltip("Select each device and Connect. Old unassigned mappings use the first connected device.");learn.setTooltip("Select a target and input mode, then Learn. Learn SHIFT first for a chord. 14-bit CC learns MSB 0-31 with LSB +32.");
         monitor.onClick=[this]{showMonitor(!monitorVisible);};
