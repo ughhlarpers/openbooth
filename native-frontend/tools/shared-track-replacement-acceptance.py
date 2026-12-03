@@ -31,6 +31,7 @@ def main():
     original = make_track(out / "original.wav", 24000, 45, 220)
     valid = make_track(out / "replacement.wav", 24000, 35, 440)
     slow = make_track(out / "unprepared.wav", 48000, 180, 330)
+    exit_candidate = make_track(out / "unprepared-on-exit.wav", 48000, 180, 550)
     corrupt = out / "corrupt.wav"
     corrupt.write_bytes(b"invalid WAV")
     original_id = hashlib.sha256(original.read_bytes()).hexdigest()
@@ -112,10 +113,18 @@ def main():
                        row["nativeTrackId"] != before[name]["nativeTrackId"]
                        for name, row in checks["validReplacement"].items())
             assert playback(False)
+            guest.command(t="load", deck=0, source=str(exit_candidate))
+            wait_for(lambda: "Preparing replacement" in guest.report()["message"], "leave candidate staged")
+            guest.command(t="leave-room")
+            wait_for(lambda: guest.report()["session"]["phase"] == "offline" and
+                     not guest.report()["session"]["networkWorkerRunning"], "leave cancels staged replacement")
+            assert snapshot() == checks["validReplacement"] and playback(False)
+            checks["leaveRetainsLoadedDeck"] = snapshot()
             for booth in booths:
                 assert booth.process.wait(timeout=38) == 0
                 final = booth.report()
                 assert not final["errors"] and final["status"] == "CAPTURED"
+                assert deck(booth)["identity"] == valid_id
             result.update(status="PASS", transport=expected_path,
                           programme={booth.name: programme_evidence(booth, first[booth.name], last[booth.name])
                                      for booth in booths})
