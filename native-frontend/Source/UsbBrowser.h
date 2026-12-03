@@ -187,9 +187,40 @@ private:
             loadRequested(catalogueSource,track["id"],deck,track["contentId"].toString());
         }}
 public:
-    void resized()override{const bool compact=getHeight()<140;auto r=getLocalBounds().reduced(5,compact?2:5);
-        auto top=r.removeFromTop(compact?26:30);drives.setBounds(top.removeFromLeft(210).reduced(2));refresh.setBounds(top.removeFromLeft(80).reduced(2));choose.setBounds(top.removeFromLeft(80).reduced(2));
-        playlists.setBounds(top.removeFromLeft(200).reduced(2));target.setBounds(top.removeFromRight(100).reduced(2));load.setBounds(top.removeFromRight(130).reduced(2));search.setBounds(top.reduced(2));
-        status.setBounds(r.removeFromBottom(compact?14:20));table.setHeaderHeight(compact?20:28);table.setBounds(r);const auto width=r.getWidth();table.getHeader().setColumnWidth(1,static_cast<int>((width-180)*.55));table.getHeader().setColumnWidth(2,static_cast<int>((width-180)*.45));table.getHeader().setColumnWidth(3,90);table.getHeader().setColumnWidth(4,75);}
+    static bool narrowToolbar(int width) noexcept { return width < 1000; }
+
+    void resized() override {
+        const bool compact=getHeight()<140;
+        const int rowHeight=compact?26:30;
+        auto r=getLocalBounds().reduced(5,compact?2:5);
+        auto top=r.removeFromTop(rowHeight);
+        const bool narrow=narrowToolbar(getWidth());
+        if(narrow&&getHeight()>=120){
+            choose.setBounds(top.removeFromRight(80).reduced(2));
+            refresh.setBounds(top.removeFromRight(80).reduced(2));
+            drives.setBounds(top.removeFromLeft(top.getWidth()/2).reduced(2));
+            playlists.setBounds(top.reduced(2));
+            auto actions=r.removeFromTop(rowHeight);
+            load.setBounds(actions.removeFromRight(130).reduced(2));
+            target.setBounds(actions.removeFromRight(100).reduced(2));
+            search.setBounds(actions.reduced(2));
+        }else{
+            drives.setBounds(top.removeFromLeft(narrow?132:210).reduced(2));
+            refresh.setBounds(top.removeFromLeft(narrow?64:80).reduced(2));
+            choose.setBounds(top.removeFromLeft(narrow?64:80).reduced(2));
+            playlists.setBounds(top.removeFromLeft(narrow?124:200).reduced(2));
+            target.setBounds(top.removeFromRight(narrow?86:100).reduced(2));
+            load.setBounds(top.removeFromRight(narrow?112:130).reduced(2));
+            search.setBounds(top.reduced(2));
+        }
+        status.setBounds(r.removeFromBottom(compact?14:20));
+        table.setHeaderHeight(compact?20:28);
+        table.setBounds(r);
+        const auto width=r.getWidth();
+        table.getHeader().setColumnWidth(1,static_cast<int>((width-180)*.55));
+        table.getHeader().setColumnWidth(2,static_cast<int>((width-180)*.45));
+        table.getHeader().setColumnWidth(3,90);
+        table.getHeader().setColumnWidth(4,75);
+    }
 };
 }
