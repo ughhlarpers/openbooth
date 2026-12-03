@@ -149,18 +149,26 @@ def main():
             content_id = "fixture-library-selection"
             selection = dict(t="library-load", deck=0, root=root, id=1, contentId=content_id)
             guest.batch(
+                dict(t="hold-room-registration"),
+                dict(t="load", deck=0, source=str(original), preparation=prepared("Superseded file", 120)),
+            )
+            wait_for(lambda: any(e["t"] == "track-registered" and e["identity"] == original_id
+                                 for e in guest.report()["transferEvents"]),
+                     "old file registration has returned and is held")
+            before_library = snapshot()
+            assert all(row["identity"] == valid_id for row in before_library.values())
+            guest.batch(
                 dict(t="library-resolve", root=root, map={"1": dict(contentId=content_id,
                      preparation=dict(prepared("Library selection", 134), audio=str(library_track)))}),
                 dict(t="library-hold"),
-                dict(t="load", deck=0, source=str(original), preparation=prepared("Superseded file", 120)),
                 selection,
+                dict(t="release-room-registration"),
             )
             wait_for(lambda: guest.report()["commandId"] == len(guest.commands)
                      and deck(guest)["preflightStarts"] > 0, "latest library request held before resolving")
-            time.sleep(1.5)
             while_held = snapshot()
             checks["librarySupersedesStagedFile"] = {"whileHeld": while_held}
-            assert while_held == checks["validReplacement"], "Superseded file replaced the deck during library lookup"
+            assert while_held == before_library, "Superseded file replaced the deck during library lookup"
             guest.command(t="library-release")
             wait_for(lambda: all(deck(booth)["ready"] and deck(booth)["identity"] == library_id for booth in booths),
                      "latest library choice installed on both booths")

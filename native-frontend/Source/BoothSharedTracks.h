@@ -100,6 +100,11 @@ void Booth::sharedTrackEvent(const var& event){
     }
     if(observeSharedTrack)observeSharedTrack(event);
     if(type=="track-registered"){
+        if(holdRegistrationForTest&&event["requestId"].toString().isNotEmpty()){
+            holdRegistrationForTest=false;
+            heldRegistrationForTest=event;
+            return;
+        }
         const auto it=sharedAssets.find(key);if(it==sharedAssets.end())return;auto& asset=it->second;const auto request=event["requestId"].toString();
         if(request.isNotEmpty()){if(request!=asset.registrationId)return;}else if(!asset.registered&&!asset.received)return;
         asset.registered=true;asset.registrationFailed=false;asset.registrationId.clear();const auto owner=asset.owner;
