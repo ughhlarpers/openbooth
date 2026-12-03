@@ -5,8 +5,10 @@ var Booth::roomPanelStatus()const{
     return shared?shared->connectionStatus():syzygy::object({{"phase","offline"}});
 }
 void Booth::refreshRoom(){
-    const auto r=roomPanelStatus();const auto phase=r["phase"].toString();roomState.setText(phase=="joined"?"Room "+r["room"].toString()+(r["legacyJogMode"]==var(true)?" | VINYL local":""):phase=="offline"?"Offline Solo":phase=="failed"?"Room unavailable":phase=="preparing"?"Preparing room tracks...":"Room: "+phase,dontSendNotification);
-    roomState.setTooltip(r["legacyJogMode"]==var(true)?"Match VINYL manually on the older DJ build":String{});
+    const auto r=roomPanelStatus();const auto phase=r["phase"].toString();
+    const bool mismatch=phase=="joined"&&static_cast<int>(r["incompatiblePeers"])>0;
+    roomState.setText(mismatch?"Room | Version mismatch":phase=="joined"?"Room "+r["room"].toString()+(r["legacyJogMode"]==var(true)?" | VINYL local":""):phase=="offline"?"Offline Solo":phase=="failed"?"Room unavailable":phase=="preparing"?"Preparing room tracks...":"Room: "+phase,dontSendNotification);
+    roomState.setTooltip(mismatch?"Open Room for details":r["legacyJogMode"]==var(true)?"Match VINYL manually on the older DJ build":String{});
     if(roomWindow)roomWindow->panel->refresh();
 }
 void Booth::showRoom(){

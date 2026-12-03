@@ -228,13 +228,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/superseded-registration-cleanup-acceptance.py --exe "$exe" --out ci-evidence/superseded-registration
           exit $LASTEXITCODE
-      - name: Verify room-code copy feedback and fallback
+      - name: Verify room-code copy and peer compatibility feedback
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path $PWD 'ci-evidence/room-code-profile'
           $out = Join-Path $PWD 'ci-evidence/room-code.json'
           $proc = Start-Process -FilePath $exe -ArgumentList @('--room-code-copy-test', ('"' + $out + '"')) -WindowStyle Hidden -Wait -PassThru
-          exit $proc.ExitCode
+          if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
+          python native-frontend/tools/room-compatibility-acceptance.py --exe "$exe" --out ci-evidence/room-compatibility
+          exit $LASTEXITCODE
       - name: Verify room entry and exit with the native source engine
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
@@ -323,6 +325,7 @@ jobs:
             ci-evidence/library-catalogue-supersession/result.json
             ci-evidence/superseded-registration/result.json
             ci-evidence/room-code.json
+            ci-evidence/room-compatibility/result.json
             ci-evidence/room-entry/result.json
             ci-evidence/room-exit/result.json
             ci-evidence/helper-loss/result.json
