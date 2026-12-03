@@ -5,6 +5,13 @@ const CHANNELS=['syzygy-control-1','syzygy-bulk-1'];
 const validId=id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id);
 const libraries=new WeakMap();
 
+export function validNativeSignal(type,data,id){
+  if(!data||data.id!==id)return false;
+  if(type==='ice')return typeof data.candidate==='string'&&data.candidate.length<=4096
+    &&typeof data.mid==='string'&&data.mid.length<=64;
+  return (type==='offer'||type==='answer')&&typeof data.sdp==='string'&&data.sdp.length<=65536;
+}
+
 export class NativePeer {
   constructor({rtc,id,initiator,signal,receive,changed,iceServers=[]}){
     if(!validId(id))throw Error('Invalid direct connection identity');
@@ -30,13 +37,12 @@ export class NativePeer {
     channel.onMessage(packet=>{if(!this.closed&&Buffer.isBuffer(packet)&&packet.length<=4*1024*1024)this.receive(index,packet);});
   }
   accept(type,data){
-    if(this.closed||!data||data.id!==this.id)return;
+    if(this.closed||!validNativeSignal(type,data,this.id))return;
     try{
       if(type==='ice'){
-        if(typeof data.candidate!=='string'||data.candidate.length>4096||typeof data.mid!=='string'||data.mid.length>64)return;
         if(this.remote)this.pc.addRemoteCandidate(data.candidate,data.mid);
         else if(this.candidates.length<64)this.candidates.push(data);
-      }else if((type==='offer'&&!this.initiator||type==='answer'&&this.initiator)&&!this.remote&&typeof data.sdp==='string'&&data.sdp.length<=65536){
+      }else if((type==='offer'&&!this.initiator||type==='answer'&&this.initiator)&&!this.remote){
         this.pc.setRemoteDescription(data.sdp,type);this.remote=true;
         for(const c of this.candidates)this.pc.addRemoteCandidate(c.candidate,c.mid);this.candidates=[];
       }
