@@ -76,8 +76,10 @@ def sample_carrier_after_timeout(names,seconds=3.0):
  deadline=time.monotonic()+seconds
  pending={};results={}
  for n in names:
-  report_now=read_now(n);before=bool((report_now or {}).get('transportEvidence'))
-  pending[n]={'before':before,'requestId':None}
+  report_now=read_now(n);before_evidence=(report_now or {}).get('transportEvidence')
+  before=bool(before_evidence)
+  before_bulk=before_evidence.get('bulk') if isinstance(before_evidence,dict) else None
+  pending[n]={'before':before,'beforeBulk':before_bulk,'requestId':None}
   try:pending[n]['requestId']=request_carrier_sample(n)
   except Exception as error:pending[n]['error']=repr(error)
  while pending and time.monotonic()<deadline:
@@ -90,7 +92,7 @@ def sample_carrier_after_timeout(names,seconds=3.0):
    if report_now.get('commandId',0)<info['requestId']:continue
    evidence=report_now.get('transportEvidence')
    if evidence:
-    results[n]=route_diagnostics.fresh_sample(evidence,expected_path);del pending[n]
+    results[n]=route_diagnostics.classify_sample(info['before'],True,evidence,expected_path,info['beforeBulk']);del pending[n]
   if pending:time.sleep(.05)
  for n,info in pending.items():
   report_now=read_now(n)
@@ -98,7 +100,7 @@ def sample_carrier_after_timeout(names,seconds=3.0):
    results[n]=route_diagnostics.unavailable('missing-report','report unreadable during bounded sample')
   else:
    processed=report_now.get('commandId',0)>=info['requestId']
-   results[n]=route_diagnostics.classify_sample(info['before'],processed,report_now.get('transportEvidence'),expected_path)
+   results[n]=route_diagnostics.classify_sample(info['before'],processed,report_now.get('transportEvidence'),expected_path,info['beforeBulk'])
  return results
 
 def collect_failure_diagnostics(names,label,reason):
@@ -289,14 +291,9 @@ def transport_bulk(names,label):
 
 
 def carrier_delta(before,after,label):
- required=expected_path+'Bytes'
- other='directBytes' if a.relay else 'relayBytes'
  rows={}
  for name,bulk in after.items():
-  previous=before.get(name,{'directBytes':0,'relayBytes':0})
-  required_delta=bulk[required]-previous.get(required,0)
-  other_delta=bulk[other]-previous.get(other,0)
-  rows[name]=dict(bulk=bulk,requiredDelta=required_delta,otherDelta=other_delta,fallback=other_delta>0)
+  rows[name]=route_diagnostics.counter_delta(before.get(name),bulk,expected_path)
  return rows
 
 
