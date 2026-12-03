@@ -40,6 +40,8 @@
 #include <map>
 #include <filesystem>
 
+#include "WindowsM4aDecoder.h"
+
 using namespace juce;
 namespace {
 File executableDirectory() { return File::getSpecialLocation(File::currentExecutableFile).getParentDirectory(); }
@@ -109,6 +111,9 @@ struct Track {
     ~Track() { if (!pcmOwner&&pcm.existsAsFile()) pcm.deleteFile();if(!pcmOwner&&ownsSource&&source.existsAsFile())source.deleteFile();if(sharedRecordFile.existsAsFile())sharedRecordFile.deleteFile(); }
 };
 struct LocalAnalysis {double bpm=0,origin=0,confidence=0;String key;std::vector<unsigned char> bands;};
+// Room admission and room loads are local-only for M4A until transfer and
+// mixed-OS decoding are qualified. Keep the check in one place.
+bool localOnlyM4a(const File& file){return file.getFileExtension().equalsIgnoreCase(".m4a");}
 LocalAnalysis readLocalAnalysis(const File& file,const Track& track){
     const auto require=[](bool okay,const char* why){if(!okay)throw std::runtime_error(why);};
     require(file.existsAsFile()&&file.getSize()>0&&file.getSize()<=48*1024*1024,"Invalid native analysis file size");
@@ -136,6 +141,14 @@ std::shared_ptr<Track> decodeTrack(const File& source, const File& tempRoot, con
     if(authoritative&&result->identity!=authoritative->identity)throw std::runtime_error("Received audio identity changed before decoding");
     result->title=prepared["title"].toString();result->artist=prepared["artist"].toString();result->prepared=static_cast<bool>(prepared["prepared"]);
     result->hotCues=prepared["hotCues"];
+#if JUCE_WINDOWS
+    if(syzygy::isM4aFile(source)){
+        auto decoded=syzygy::decodeM4a(source,tempRoot,cancelled,
+            observation?&observation->reads:nullptr,observation?&observation->milliseconds:nullptr);
+        result->frames=decoded.frames;result->sampleRate=decoded.rate;result->channels=decoded.channels;
+        result->duration=decoded.seconds;result->pcm=decoded.pcm;check();return result;
+    }
+#endif
     AudioFormatManager formats; formats.registerBasicFormats();
     std::unique_ptr<AudioFormatReader> reader(formats.createReaderFor(source));
     if (!reader || reader->sampleRate <= 0 || reader->lengthInSamples <= 0
@@ -321,6 +334,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     std::array<Colour,8> hotColors{Colour(0xffe7463d),Colour(0xfff28c32),Colour(0xffffd85a),Colour(0xfff2e9c8),Colour(0xff5db1d1),Colour(0xff3567ad),Colour(0xff65528d),Colour(0xff4e8b78)};
     Label title,metadata,cueLabel,badge;
     String loadError;
+    File loadSource;
     Slider cue;
     std::shared_ptr<Track> track,pendingAnalysis;
     bool analysisInFlight=false;
@@ -414,7 +428,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             hot[i].setTooltip("Set or trigger cue; Ctrl replaces at playhead; Shift deletes");hot[i].onClick=[this,i]{
                 const auto modifiers=ModifierKeys::getCurrentModifiersRealtime();
                 activateHot(i,modifiers.isCtrlDown(),modifiers.isShiftDown());};}
-        unload.onClick=[this]{if(jog.active())return;pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();metadata.setTooltip({});wave.endGesture();++generation;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();if(onUnload)onUnload();track.reset();playing=false;cueHeld=cueWasPlaying=false;engineReady=false;wave.clearWaveData();overview.clearWaveData();
+        unload.onClick=[this]{if(jog.active())return;pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();loadSource=File{};metadata.setTooltip({});wave.endGesture();++generation;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();if(onUnload)onUnload();track.reset();playing=false;cueHeld=cueWasPlaying=false;engineReady=false;wave.clearWaveData();overview.clearWaveData();
             wave.duration=overview.duration=0;wave.hotCues={};overview.hotCues={};hotLoopEnds={};hotLabels={};applyCuePoint(0);settingGrid=true;grid.setGrid({});settingGrid=false;grid.setEnabled(false);metadata.setText({},dontSendNotification);wave.loopActive=false;wave.status=syzygy::Waveform::dropHint;play.setButtonText("PLAY");title.setText("No track loaded",dontSendNotification);
             refreshLoopButtons();cue.setRange(0,1);cue.setValue(0,dontSendNotification);repaint();};
     }
@@ -548,7 +562,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     void applyLoopState(const var& state){if(!syzygy::validLoopState(state))return;wave.loopActive=state["active"];hasLoop=state["hasLoop"];wave.loopStart=state["start"];wave.loopEnd=state["end"];loopBeats=state["beats"];if(!wave.loopActive)loopAdjust=0;
         wave.loopInMark=state["pending"].isVoid()?std::nullopt:std::optional<double>{static_cast<double>(state["pending"])};overview.loopInMark=wave.loopInMark;overview.loopStart=wave.loopStart;overview.loopEnd=wave.loopEnd;overview.loopActive=wave.loopActive;refreshLoopButtons();wave.repaint();overview.repaint();}
     void sendLoop(String kind="edit"){if(wave.loopActive)hasLoop=true;else loopAdjust=0;refreshLoopButtons();overview.loopStart=wave.loopStart;overview.loopEnd=wave.loopEnd;overview.loopActive=wave.loopActive;overview.loopInMark=wave.loopInMark;wave.repaint();overview.repaint();if(onLoop)onLoop(kind);}
-    void show(std::shared_ptr<Track> value){pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();wave.status.clear();wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);track=std::move(value);playing=false;cueHeld=cueWasPlaying=false;applyCuePoint(track->grid.origin>=0&&track->grid.origin<track->duration?track->grid.origin:0.);wave.loopActive=false;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();refreshLoopButtons();unload.setEnabled(true);load.setEnabled(true);usb.setEnabled(true);
+    void show(std::shared_ptr<Track> value){pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();loadSource=File{};wave.status.clear();wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);track=std::move(value);playing=false;cueHeld=cueWasPlaying=false;applyCuePoint(track->grid.origin>=0&&track->grid.origin<track->duration?track->grid.origin:0.);wave.loopActive=false;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();refreshLoopButtons();unload.setEnabled(true);load.setEnabled(true);usb.setEnabled(true);
         grid.setEnabled(true);
         hotColors={Colour(0xffe7463d),Colour(0xfff28c32),Colour(0xffffd85a),Colour(0xfff2e9c8),Colour(0xff5db1d1),Colour(0xff3567ad),Colour(0xff65528d),Colour(0xff4e8b78)};
         for(auto& h:hot)h.setTooltip("Set or trigger cue; Ctrl replaces at playhead; Shift deletes");
@@ -759,6 +773,19 @@ public:
     void publishSharedLoop(size_t,const String&);bool triggerSharedHot(size_t,size_t);
     std::array<bool,4> localPreparing{};
     std::array<double,4> localLoadAt{};
+    // A shared library/USB selection is resolved in the background before any
+    // deck state changes. The serial/cancel pair makes later selections and
+    // unloads supersede an in-flight preflight.
+    std::array<uint64_t,4> loadRequestSerial{};
+    std::array<std::shared_ptr<std::atomic_bool>,4> loadPreflightCancel;
+    std::function<var(const File&,int,const String&)> libraryPreflightForTest;
+    std::function<void(size_t,std::shared_ptr<std::atomic_bool>&)> libraryPreflightGateForTest;
+    std::shared_ptr<std::atomic_bool> heldLibraryPreflightForTest;
+    std::array<uint64_t,4> deckUnloadCalls{},deckUploadCalls{},deckPublishCalls{},loadPreflightStarts{};
+    void cancelLoadPreflight(size_t i){
+        if(loadPreflightCancel[i]){loadPreflightCancel[i]->store(true);loadPreflightCancel[i].reset();}
+        ++loadRequestSerial[i];
+    }
     struct ServoRuntime{syzygy::ServoState policy;int trackId=0;double notBeforeHostNs=0;uint64_t samples=0,trims=0,snaps=0,deferred=0,ignoredReadiness=0,ignoredJog=0,ignoredLoop=0,ignoredOld=0,ignoredClock=0;double maxDriftMs=0,lastSampleAgeMs=0,reportedTrim=std::numeric_limits<double>::quiet_NaN();Array<var> sourceSnaps;};
     std::array<ServoRuntime,4> sharedServo;
     bool servoWasShared=false;
@@ -854,7 +881,7 @@ public:
             decks[i].onUsbDrop=[this,i](File root,int id,String contentId){loadUsb(i,root,id,contentId);};
             decks[i].positionNow=[this,i]{return position(i);};
             decks[i].onJog=[this,i](bool active,bool scratch,double hand,bool deadStop){if(applyingShared){localJog[i].active=false;return;}if(sharedTrackMode()){publishSharedJog(i,active,scratch,hand,deadStop);return;}if(!audioReady||!decks[i].engineReady)return;if(active)cancelSoloSyncForJog(i);displayAnchors[i].valid=false;if(getTimerInterval()!=16)startTimerHz(60);engine.send(syzygy::object({{"t","jog"},{"deck",static_cast<int>(i)},{"active",active},{"scratch",scratch},{"hand",hand},{"deadStop",deadStop}}));};
-            decks[i].onUnload=[this,i]{decks[i].stagingSoloReplacement=false;decks[i].cancelActiveAnalysis();cancelAudioPlay(i);soloImported[i]=false;soloLoopStages[i].clear();if(cancelled[i])cancelled[i]->store(true);if(engine.running())engine.unload(static_cast<int>(i));if(sharedTrackMode()&&!applyingShared){shared->loadTrack(static_cast<int>(i),"",0);MessageManager::callAsync([safe=Component::SafePointer<Booth>(this),i]{if(safe)safe->reconcileSharedDeck(i);});}};
+            decks[i].onUnload=[this,i]{++deckUnloadCalls[i];cancelLoadPreflight(i);decks[i].stagingSoloReplacement=false;decks[i].cancelActiveAnalysis();cancelAudioPlay(i);soloImported[i]=false;soloLoopStages[i].clear();if(cancelled[i])cancelled[i]->store(true);if(engine.running())engine.unload(static_cast<int>(i));if(sharedTrackMode()&&!applyingShared){shared->loadTrack(static_cast<int>(i),"",0);MessageManager::callAsync([safe=Component::SafePointer<Booth>(this),i]{if(safe)safe->reconcileSharedDeck(i);});}};
             decks[i].vinyl.onClick=[this,i]{
                 decks[i].jog.end(Time::getMillisecondCounterHiRes(),true);
                 const bool vinyl=decks[i].vinyl.getToggleState();
@@ -920,7 +947,7 @@ public:
             };
             mt[i].onClick=[this,i]{if(sharedTrackMode()){shared->control("deck"+String(static_cast<int>(i))+".masterTempo",mt[i].getToggleState()?1.:0.);return;}if(engine.running())engine.send(syzygy::object({{"t","mt"},{"deck",static_cast<int>(i)},{"on",mt[i].getToggleState()},{"studio",true}}));};
             decks[i].load.onClick=[this,i] {
-                chooser=std::make_unique<FileChooser>("Load audio into native preview",File{},"*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg");
+                chooser=std::make_unique<FileChooser>("Load audio into native preview",File{},"*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg;*.m4a");
                 chooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles,
                     [safe=Component::SafePointer<Booth>(this),i](const FileChooser& c){if(safe && c.getResult().existsAsFile())safe->load(i,c.getResult());});
             };
@@ -1010,6 +1037,7 @@ public:
         programmeWindow.reset();performanceWindow.reset();roomWindow.reset();audioWindow.reset();midiWindow.reset();midiPanel=nullptr;stopTimer();engine.stop();
         for(auto& flag:cancelled)if(flag)flag->store(true);
         for(auto& deck:decks)deck.cancelActiveAnalysis();
+        for(size_t i=0;i<4;++i)cancelLoadPreflight(i);
         recordingJobs.removeAllJobs(true,190000);engine.recorder.stop();preparationJobs.removeAllJobs(true,190000);analysisJobs.removeAllJobs(true,190000);jobs.removeAllJobs(true,190000);const auto wait=Time::getMillisecondCounter();while(saves.getNumJobs()>0&&Time::getMillisecondCounter()-wait<2000)Thread::sleep(5);saves.removeAllJobs(true,2000);setLookAndFeel(nullptr);
         // This generated application-owned directory is the only recursive target.
         if(tempRoot.getParentDirectory()==File::getSpecialLocation(File::tempDirectory)&&tempRoot.getFileName().startsWith("SyzygyNative-")&&!tempRoot.isSymbolicLink())tempRoot.deleteRecursively();
@@ -1020,7 +1048,7 @@ public:
         d.cancelActiveAnalysis();
         localPreparing[index]=sharedTrackMode();localLoadAt[index]=sharedTrackMode()?shared->now():0;installedAsset[index].clear();
         displayAnchors[index].valid=false;
-        if(engine.running())engine.unload(static_cast<int>(index));d.engineReady=false;d.playing=false;
+        if(engine.running()){++deckUnloadCalls[index];engine.unload(static_cast<int>(index));}d.engineReady=false;d.playing=false;
         const auto token=++d.generation;
         if(!sharedTrackMode()){soloImported[index]=false;soloLoopStages[index].clear();d.playbackRate=d.nominalRate=rate[index].getValue();soloTimeline.reset(static_cast<int>(index),token,0,d.playbackRate);soloProjectedAt[index]=0;}
         d.pendingAnalysis.reset();d.analysisInFlight=true;d.analysisError.clear();d.showTransferRetry(false);d.grid.setEnabled(false);d.autoLoop.setEnabled(false);
@@ -1033,6 +1061,7 @@ public:
         if(d.playing||d.queuedStart||d.cueHeld||d.jog.active()||pendingAudioPlays[index]||
            soloTimeline.pending(static_cast<int>(index),engine.nowNs()*1e-6)||
            (engine.running()&&engine.snapshot().decks[index].playing)){
+            d.loadSource=File{};
             status.setText("Replacement cancelled because the deck is in use",dontSendNotification);
             return false;
         }
@@ -1040,11 +1069,18 @@ public:
         return true;
     }
     void load(size_t index,const File& file,var preparation={},File usbRoot={},int usbId=0,String contentId={}) {
+        const bool sharedLoad=sharedTrackMode();
+        if(sharedLoad&&localOnlyM4a(file)){
+            status.setText("M4A is local-only; room transfer is not enabled yet",dontSendNotification);
+            return;
+        }
+        cancelLoadPreflight(index);
         cancelAudioPlay(index);
         auto& d=decks[index];
         if(d.playing||d.jog.active()){status.setText("Pause this deck before loading another track",dontSendNotification);return;}
-        if(sharedTrackMode()&&!shared->clock.synced()){status.setText("Wait for the shared clock before loading",dontSendNotification);return;}
-        const bool keepCurrent=!sharedTrackMode()&&d.track;
+        if(sharedLoad&&!shared->clock.synced()){status.setText("Wait for the shared clock before loading",dontSendNotification);return;}
+        const bool keepCurrent=!sharedLoad&&d.track;
+        d.loadSource=file;
         if(cancelled[index]&&(!keepCurrent||cancelled[index]!=d.activeAnalysisCancellation))
             cancelled[index]->store(true);
         const auto cancellation=cancelled[index]=std::make_shared<std::atomic_bool>(false);
@@ -1062,7 +1098,7 @@ public:
             return safe&&!cancellation->load()&&(safe->decks[index].generation==token||pendingReplacement());
         };
         const auto root=tempRoot;
-        preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),index,file,root,cancellation,preparation,usbRoot,usbId,contentId,currentRequest,pendingReplacement]()mutable {
+        preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),index,file,root,cancellation,preparation,usbRoot,usbId,contentId,currentRequest,pendingReplacement,sharedLoad]()mutable {
             const auto completed=[safe,index,currentRequest,pendingReplacement](std::shared_ptr<Track> track,String error,bool workerInvoked=false){
                 MessageManager::callAsync([safe,index,currentRequest,pendingReplacement,track,error,workerInvoked]{
                     if(!currentRequest())return;
@@ -1100,9 +1136,18 @@ public:
                 });
             };
             try{
-                if(usbId)preparation=libraryRead("track",usbRoot,usbId,root,{},cancellation,contentId);
+                if(usbId&&!preparation.isObject())preparation=libraryRead("track",usbRoot,usbId,root,{},cancellation,contentId);
                 else if(!preparation.isObject()){auto volume=file;for(int depth=0;depth<64&&volume.getParentDirectory()!=volume;++depth)volume=volume.getParentDirectory();
                     if(hasUsbExport(volume))try{preparation=libraryRead("track-file",volume,0,root,file,cancellation);}catch(...) {}}
+                // Room decks are replaced only after this resolved-file check.
+                // A catalog hint can be absent or stale, so the loader validates
+                // the actual path returned by the library reader as well.
+                if(sharedLoad){
+                    const File resolved=usbId?File(preparation["audio"].toString()):file;
+                    const File preparedAudio(preparation["audio"].toString());
+                    if(localOnlyM4a(resolved)||localOnlyM4a(preparedAudio))
+                        throw std::runtime_error("M4A is local-only; room transfer is not enabled yet");
+                }
                 auto track=decodeTrack(usbId?File(preparation["audio"].toString()):file,root,cancellation,preparation);
                 track->savedSoloCues=syzygy::readSoloCues(syzygy::soloCueFolder(track->identity),track->duration);
                 if(completeTrack(track,root,cancellation,preparation,{},false)){completed(track,{});return;}
@@ -1141,7 +1186,7 @@ public:
         reportDeckLoadError(index,error);
     }
     void reportDeckLoadError(size_t index,const String& error){
-        auto& deck=decks[index];deck.loadError=error;deck.wave.status=error;
+        auto& deck=decks[index];deck.loadError=error;deck.loadSource=File{};deck.wave.status=error;
         if(deck.track)deck.refreshMetadata();else deck.metadata.setText("Load failed | choose another track",dontSendNotification);deck.metadata.setTooltip(error);
         status.setText("Cannot load track: "+error,dontSendNotification);deck.repaint();
     }
@@ -1188,7 +1233,58 @@ public:
             syzygy::Grid g{bpm,origin,{},static_cast<bool>(v["variable"])};if(auto* b=v["beats"].getArray())for(const auto& x:*b){const double n=x;if(!std::isfinite(n)||(!g.beats.empty()&&n<=g.beats.back()))return;g.beats.push_back(n);}
             d.settingGrid=true;d.grid.value=std::move(g);d.grid.notify();d.settingGrid=false;
         }catch(...) {}}
-    void loadUsb(size_t index,const File& root,int id,String contentId={}){load(index,{}, {},root,id,contentId);}
+    // Shared library/USB selections resolve their audio in the background
+    // before load() is allowed to clear a room deck. The request is frozen to
+    // the selecting root/id/contentId; a later catalogue cannot redirect it.
+    void startSharedLibraryPreflight(size_t index,const File& root,int id,const String& contentId){
+        auto& d=decks[index];
+        if(d.playing||d.jog.active()){status.setText("Pause this deck before loading another track",dontSendNotification);return;}
+        if(!shared->clock.synced()){status.setText("Wait for the shared clock before loading",dontSendNotification);return;}
+        status.setText("Resolving library selection...",dontSendNotification);
+        cancelLoadPreflight(index);
+        auto cancel=std::make_shared<std::atomic_bool>(false);
+        loadPreflightCancel[index]=cancel;
+        ++loadPreflightStarts[index];
+        const auto serial=loadRequestSerial[index];
+        const auto roomEpoch=sharedEpoch;
+        const auto deckGeneration=d.generation;
+        const auto roomLoad=loadStamp(shared->timelines.load(static_cast<int>(index)));
+        const auto temporary=tempRoot;
+        const auto resolution=libraryPreflightForTest;
+        std::shared_ptr<std::atomic_bool> gate;
+        if(libraryPreflightGateForTest)libraryPreflightGateForTest(index,gate);
+        preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),index,cancel,serial,roomEpoch,deckGeneration,roomLoad,
+            root,id,contentId,temporary,resolution,gate]{
+            while(gate&&!gate->load()&&!cancel->load())Thread::sleep(1);
+            var preparation;File audio;String error;
+            try{
+                if(cancel->load())return;
+                preparation=resolution?resolution(root,id,contentId)
+                    :libraryRead("track",root,id,temporary,{},cancel,contentId);
+                const auto path=preparation["audio"].toString();
+                if(!File::isAbsolutePath(path))throw std::runtime_error("Library selection has no resolved audio file");
+                audio=File(path);
+                if(localOnlyM4a(audio))throw std::runtime_error("M4A is local-only; room transfer is not enabled yet");
+                if(!audio.existsAsFile())throw std::runtime_error("Library audio file is no longer available");
+            }catch(const std::exception& e){error=e.what();}
+            if(cancel->load())return;
+            MessageManager::callAsync([safe,index,cancel,serial,roomEpoch,deckGeneration,roomLoad,audio,preparation,error]{
+                if(!safe||cancel->load())return;
+                if(!safe->sharedTrackMode()||safe->sharedEpoch!=roomEpoch)return;
+                if(safe->loadRequestSerial[index]!=serial)return;
+                safe->loadPreflightCancel[index].reset();
+                const auto& deck=safe->decks[index];
+                if(deck.generation!=deckGeneration||deck.playing||deck.jog.active()||
+                   deck.queuedStart||deck.cueHeld||safe->pendingAudioPlays[index]||
+                   loadStamp(safe->shared->timelines.load(static_cast<int>(index)))!=roomLoad)return;
+                if(!error.isEmpty()){safe->status.setText(error,dontSendNotification);return;}
+                safe->load(index,audio,preparation);
+            });
+        }),true);
+    }
+    void loadUsb(size_t index,const File& root,int id,String contentId={}){
+        if(sharedTrackMode()){startSharedLibraryPreflight(index,root,id,contentId);return;}
+        load(index,{}, {},root,id,contentId);}
     bool libraryNeedsDeckFocus() const {
         return !singleDeck&&(getHeight()<740||(fxOpen&&getHeight()<850))
             &&std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
@@ -1221,7 +1317,7 @@ public:
         const auto root=library.roots[static_cast<size_t>(selected)];if(!root.hasFileExtension("db"))return;const auto generation=libraryGeneration;libraryStampPending=true;
         jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),root,generation]{const auto stamp=collectionFileStamp(root);MessageManager::callAsync([safe,root,generation,stamp]{if(!safe)return;safe->libraryStampPending=false;if(safe->libraryGeneration==generation&&safe->library.isVisible()&&!safe->libraryReadPending&&stamp!=safe->libraryLoadedStamp)safe->openUsb(root,true);});}),true);
     }
-    void upload(size_t i){auto& d=decks[i];if(!d.track)return;const auto token=d.generation;auto track=d.track;
+    void upload(size_t i){++deckUploadCalls[i];auto& d=decks[i];if(!d.track)return;const auto token=d.generation;auto track=d.track;
         const auto epoch=audioEpoch;
         engine.load(static_cast<int>(i),track->pcm,track->frames,track->sampleRate,track->channels,track,[safe=Component::SafePointer<Booth>(this),i,token,epoch](bool ok){MessageManager::callAsync([safe,i,token,epoch,ok]{if(safe&&safe->decks[i].generation==token&&safe->audioEpoch==epoch&&safe->audioReady&&safe->engine.running()){
             if(ok){safe->engine.send(syzygy::object({{"t","gain"},{"deck",static_cast<int>(i)},{"value",1}}));safe->engine.send(syzygy::object({{"t","mt"},{"deck",static_cast<int>(i)},{"on",safe->mt[i].getToggleState()},{"studio",true}}));}
@@ -1295,7 +1391,7 @@ public:
             cancelAudioPlay(i);if(!request.followRoom)d.transport(request.position,true,false);
         }
     }
-    void stopAudio(){for(size_t i=0;i<4;++i)cancelAudioPlay(i);for(size_t i=0;i<4;++i)flushSharedGrid(i);finishSharedJogForStop();ScopedValueSetter<bool> suppress(applyingShared,true);sharedJog={};localJog={};appliedTransport={};submittedTransports={};submittedLoops={};for(size_t i=0;i<4;++i)resetSharedServo(i);if(shared)shared->clock.audioLive=false;for(auto& d:decks){d.wave.endGesture();d.jog.end(Time::getMillisecondCounterHiRes(),true);}finishRecording();recordButton.setEnabled(false);stopTimer();++audioEpoch;engine.stop();audioReady=false;outputDevice.setEnabled(true);routing.setEnabled(true);refreshDevice.setEnabled(true);for(auto& c:channels)c.meter.update(0);masterMeter.update(0);for(auto& a:displayAnchors)a.valid=false;refreshAudioSummary();for(auto& d:decks){d.playing=false;d.engineReady=false;d.play.setButtonText("PLAY");d.load.setEnabled(true);d.usb.setEnabled(true);d.unload.setEnabled(true);}for(size_t i=0;i<4;++i){soloImported[i]=false;soloLoopStages[i].clear();decks[i].playbackRate=decks[i].nominalRate=rate[i].getValue();soloTimeline.reset(static_cast<int>(i),decks[i].generation,decks[i].wave.position,rate[i].getValue());soloProjectedAt[i]=0;}for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();status.setText("Native audio stopped",dontSendNotification);}
+    void stopAudio(){for(size_t i=0;i<4;++i){cancelLoadPreflight(i);cancelAudioPlay(i);}for(size_t i=0;i<4;++i)flushSharedGrid(i);finishSharedJogForStop();ScopedValueSetter<bool> suppress(applyingShared,true);sharedJog={};localJog={};appliedTransport={};submittedTransports={};submittedLoops={};for(size_t i=0;i<4;++i)resetSharedServo(i);if(shared)shared->clock.audioLive=false;for(auto& d:decks){d.wave.endGesture();d.jog.end(Time::getMillisecondCounterHiRes(),true);}finishRecording();recordButton.setEnabled(false);stopTimer();++audioEpoch;engine.stop();audioReady=false;outputDevice.setEnabled(true);routing.setEnabled(true);refreshDevice.setEnabled(true);for(auto& c:channels)c.meter.update(0);masterMeter.update(0);for(auto& a:displayAnchors)a.valid=false;refreshAudioSummary();for(auto& d:decks){d.playing=false;d.engineReady=false;d.play.setButtonText("PLAY");d.load.setEnabled(true);d.usb.setEnabled(true);d.unload.setEnabled(true);}for(size_t i=0;i<4;++i){soloImported[i]=false;soloLoopStages[i].clear();decks[i].playbackRate=decks[i].nominalRate=rate[i].getValue();soloTimeline.reset(static_cast<int>(i),decks[i].generation,decks[i].wave.position,rate[i].getValue());soloProjectedAt[i]=0;}for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();status.setText("Native audio stopped",dontSendNotification);}
     void applyChannel(size_t i){if(!engine.running())return;auto& c=channels[i];const auto node="strip"+String(static_cast<int>(i));
         for(const auto& value:std::initializer_list<std::pair<String,double>>{{"model",2},{"trim",c.trim.getValue()},{"eqHi",c.hi.getValue()},{"eqMidHi",c.mid.getValue()},{"eqLo",c.low.getValue()},{"colorType",fx.color.selectedType},{"colorOn",1},{"color",c.filter.getValue()},{"fader",c.fader.getValue()}})engine.send(syzygy::mixerParam(node,value.first,value.second));applySoundColorFx();}
     Slider* sharedSlider(const String& path){if(!syzygy::mixerControlPath(path))return nullptr;auto& c=channels[static_cast<size_t>(path[2]-'0')];const auto name=path.substring(4);return name=="trim"?&c.trim:name=="eqHi"?&c.hi:name=="eqMidHi"?&c.mid:name=="eqLo"?&c.low:name=="color"?&c.filter:&c.fader;}
@@ -1797,7 +1893,7 @@ public:
     void initialise(const String& commandLine) override {
         StringArray args;args.addTokens(commandLine,true);args.trim();for(auto& a:args)a=a.unquoted();
         // Explicit acceptance modes never fall through to the user's profile.
-        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--probe-writer-test","--probe-writer-failure-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--wave-columns","--wave-raster-tests","--wave-window-profile","--library-window-profile","--library-source-profile"};
+        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--file-picker-test","--m4a-reject-retry-test","--room-m4a-guard-test","--probe-writer-test","--probe-writer-failure-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--wave-columns","--wave-raster-tests","--wave-window-profile","--library-window-profile","--library-source-profile"};
         if(!args.isEmpty()&&(acceptanceModes.contains(args[0])||args[0]=="--solo-cue-test"||args[0]=="--audio-preferences-test")&&SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","").isEmpty()){
             temporaryTestProfile=File::getSpecialLocation(File::tempDirectory).getChildFile("SyzygyNative-acceptance-"+Uuid().toString());
             if(temporaryTestProfile.createDirectory().failed()){setApplicationReturnValue(1);quit();return;}
@@ -3223,7 +3319,99 @@ public:
             const File out(args[1]);Timer::callAfterDelay(30000,[this,out]{
                 syzygy::writeJson(out,syzygy::object({{"nativeJUCE",true},{"chromium",false},{"audioDeviceOpened",false}}));quit();});
         }
-        if(args.size()>=2 && (args[0]=="--capture" || args[0]=="--capture-render" || args[0]=="--capture-four")) {
+        if(args.size()==2 && args[0]=="--file-picker-test"){
+        auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);
+        auto finished=std::make_shared<std::atomic_bool>(false);
+        auto finish=[this,booth,out,finished](const String& status){if(finished->exchange(true))return;const auto& track=booth->decks[0].track;Array<var> errors;if(!track)errors.add(booth->decks[0].wave.status);
+            syzygy::writeJson(out,syzygy::object({{"status",status},{"loaded",track!=nullptr},{"source",track?track->source.getFullPathName():String{}},{"duration",track?track->duration:0.},{"sampleRate",track?track->sampleRate:0.},{"channels",track?track->channels:0},{"errors",errors}}));
+            if(status!="PASS")setApplicationReturnValue(1);quit();};
+        booth->afterLoad=[booth,finish]{finish(booth->decks[0].track?"PASS":"FAIL");};
+        Timer::callAfterDelay(20000,[finish]{finish("FAIL");});
+        Timer::callAfterDelay(1000,[booth]{booth->decks[0].load.onClick();});return;
+    }
+    if(args.size()==6 && args[0]=="--m4a-reject-retry-test"){
+        auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);
+        auto index=std::make_shared<int>(0);auto rejections=std::make_shared<Array<var>>();
+        auto rejectedPcm=std::make_shared<Array<var>>();auto rejectedPcmCount=std::make_shared<int>(-1);
+        auto retried=std::make_shared<bool>(false);
+        auto next=std::make_shared<std::function<void()>>();
+        *next=[this,booth,out,index,rejections,rejectedPcm,rejectedPcmCount,retried,next,args]{
+            if(*index<3){
+                const auto slot=(*index)++;
+                const File file(args[2+slot]);
+                booth->load(0,file);
+                return;
+            }
+            if(!*retried){
+                Array<File> pcm;booth->tempRoot.findChildFiles(pcm,File::findFiles,true,"*.f32");
+                *rejectedPcmCount=pcm.size();for(const auto& file:pcm)rejectedPcm->add(file.getFullPathName());
+                if(*rejectedPcmCount!=0||booth->decks[0].track!=nullptr){
+                    syzygy::writeJson(out,syzygy::object({{"status","FAIL"},{"stage","rejections"},{"loads",3},
+                        {"loaded",booth->decks[0].track!=nullptr},{"pcmFiles",*rejectedPcm},{"pcmFileCount",*rejectedPcmCount},
+                        {"rejections",*rejections}}));
+                    setApplicationReturnValue(1);quit();return;
+                }
+                *retried=true;booth->load(0,File(args[5]));return;
+            }
+            const auto& retry=booth->decks[0];
+            const bool pass=retry.track!=nullptr;
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"stage","retry"},{"loads",4},
+                {"rejectedLoads",3},{"retryLoaded",pass},{"retryFrames",retry.track?retry.track->frames:0},
+                {"retryDuration",retry.track?retry.track->duration:0.0},{"retrySampleRate",retry.track?retry.track->sampleRate:0.0},
+                {"retryChannels",retry.track?retry.track->channels:0},{"pcmFiles",*rejectedPcm},{"pcmFileCount",*rejectedPcmCount},
+                {"rejections",*rejections}}));
+            if(!pass)setApplicationReturnValue(1);quit();
+        };
+        booth->afterLoad=[booth,index,rejections,retried,next]{
+            if(!*retried&&*index<=3){
+                Array<File> pcm;booth->tempRoot.findChildFiles(pcm,File::findFiles,true,"*.f32");
+                rejections->add(syzygy::object({{"load",*index},{"loaded",booth->decks[0].track!=nullptr},
+                    {"pcmFileCount",pcm.size()},
+                    {"message",booth->decks[0].analysisError.isEmpty()?booth->decks[0].wave.status:booth->decks[0].analysisError}}));
+            }
+            (*next)();
+        };
+        (*next)();
+        return;
+    }
+    if(args.size()==2 && args[0]=="--room-m4a-guard-test"){
+        auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);
+        const auto m4a=File::getSpecialLocation(File::tempDirectory).getChildFile("room-guard-local.m4a");
+        Array<var> checks;bool pass=true;
+        const auto record=[&](const String& name,bool ok,var detail={}){
+            checks.add(syzygy::object({{"name",name},{"pass",ok},{"detail",detail}}));pass&=ok;};
+
+        // A loaded local M4A blocks Host and Join before session state changes.
+        auto local=std::make_shared<Track>();local->source=m4a;local->title="Local M4A";local->duration=2.0;
+        local->frames=96000;local->sampleRate=48000;local->channels=2;
+        local->identity=String::repeatedString(String::charToString('m'),64);
+        booth->decks[0].track=local;booth->decks[0].loadSource=File{};
+        const auto epoch=booth->sharedEpoch;
+        for(const auto* mode:{"host","join"}){
+            const bool accepted=booth->enterRoom(syzygy::object({{"name","Guard"},{"service","offline"},
+                {"room","LOCAL"},{"mode",String(mode)}}));
+            record(String("loaded-")+mode,!accepted&&booth->status.getText().contains("M4A is local-only")
+                &&booth->decks[0].track==local&&booth->sharedEpoch==epoch
+                &&(!booth->shared||!booth->shared->active()),
+                syzygy::object({{"accepted",accepted},{"status",booth->status.getText()}}));
+        }
+        booth->decks[0].track.reset();
+
+        // A local M4A that is still preparing blocks admission the same way.
+        booth->decks[0].loadSource=m4a;
+        const auto preparingGeneration=booth->decks[0].generation;
+        const bool loadingAccepted=booth->enterRoom(syzygy::object({{"name","Guard"},{"service","offline"},
+            {"room","LOCAL"},{"mode","host"}}));
+        record("loading-host",!loadingAccepted&&booth->status.getText().contains("M4A is local-only")
+            &&booth->decks[0].generation==preparingGeneration&&booth->decks[0].loadSource==m4a,
+            syzygy::object({{"accepted",loadingAccepted},{"status",booth->status.getText()}}));
+        booth->decks[0].loadSource=File{};
+
+        syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"checks",checks}}));
+        if(!pass)setApplicationReturnValue(1);
+        quit();return;
+    }
+    if(args.size()>=2 && (args[0]=="--capture" || args[0]=="--capture-render" || args[0]=="--capture-four")) {
             probe=std::make_unique<EventLoopProbe>();
             auto* booth=static_cast<Booth*>(window->getContentComponent());const File image(args[1]);
             const auto capture=[this,booth,image] {
@@ -3314,7 +3502,7 @@ private:
                     if(failTerminal&&snapshot["status"].toString()=="CAPTURED")
                         throw std::runtime_error("Injected terminal probe write failure");
                 });
-                const auto write=[booth,checks,responsiveness,transferEvents,deviceFree,sourceSoftware,sourceMeasured,stateWriter](const String& state){Array<var> rows;const auto snapshot=booth->engine.snapshot();const auto nativeNow=booth->engine.nowNs();const auto sessionNow=booth->shared->now();for(size_t i=0;i<4;++i){const auto& d=booth->decks[i];const auto& p=snapshot.decks[i];rows.add(syzygy::object({{"identity",d.track?d.track->identity:String{}},{"analysisHash",d.track?d.track->analysisHash:String{}},{"quantization",d.quantization().encode()},{"quantizeDivision",d.quantizeDivision.getSelectedId()},{"masterTempo",booth->mt[i].getToggleState()},{"vinyl",d.vinyl.getToggleState()},{"sharedAnalysis",d.track&&d.track->fromSharedAnalysis},{"analysisWorker",d.track&&d.track->analysisWorkerInvoked},{"analysisInFlight",d.analysisInFlight},{"analysisReadyPending",d.pendingAnalysis!=nullptr},{"analysisError",d.analysisError},{"localPreparing",booth->localPreparing[i]},{"retryVisible",d.retryTransfer.isVisible()},{"metadata",d.metadata.getText()},{"metadataTooltip",booth->decks[i].metadata.getTooltip()},{"prepared",d.track&&d.track->prepared},{"ready",d.engineReady},{"playing",d.playing},{"nativePlaying",p.playing},{"nativeTrackId",booth->engine.expectedTrackId(static_cast<int>(i))},{"position",p.pos},{"sessionAtPosition",sessionNow+(p.hostNs-nativeNow)*1e-6},{"gridBpm",d.grid.value.bpm},{"gridOrigin",d.grid.value.origin},{"gridText",d.grid.bpm.getText()},{"gridVariable",d.grid.value.variable},{"gridBeatCount",static_cast<int>(d.grid.value.beats.size())},{"gridFirstBeat",d.grid.value.beats.empty()?var{}:var(d.grid.value.beats.front())},{"gridLastBeat",d.grid.value.beats.empty()?var{}:var(d.grid.value.beats.back())},{"baseGridBpm",d.grid.original.bpm},{"baseGridOrigin",d.grid.original.origin},{"gridPackets",static_cast<int64>(booth->sharedGridSent[i])},{"rate",d.playbackRate},{"nominalRate",d.nominalRate},{"pitchValue",booth->rate[i].getValue()},{"pitchRange",booth->rate[i].rangeText()},{"tempoReset",booth->rate[i].resetActive()},{"syncOn",d.syncButton.getToggleState()},{"tempoMaster",d.masterButton.getToggleState()},{"syncEnabled",d.syncButton.isEnabled()},{"startupPending",d.startupPending},{"queuedStart",d.queuedStart},{"playText",d.play.getButtonText()},{"localPending",[booth,i,nativeNow]{const auto p=booth->soloTimeline.pending(static_cast<int>(i),nativeNow*1e-6);return p?syzygy::object({{"at",p->at},{"pos",p->position},{"rate",p->rate},{"playing",p->playing}}):var{};}()},{"localTransport",[booth,i,nativeNow]{const auto p=booth->soloTimeline.at(static_cast<int>(i),nativeNow*1e-6);return syzygy::object({{"at",p.at},{"pos",p.position},{"rate",p.rate},{"playing",p.playing},{"slide",p.slide}});}()},{"waveBytes",static_cast<int>(d.wave.bandBytes())},{"rgbBytes",static_cast<int>(d.wave.rgbBytes())},{"cueBank",[&d]{Array<var> slots;for(size_t slot=0;slot<8;++slot)slots.add(d.hotRecord(slot));return var(slots);}()},{"loop",d.loopRecord()},{"loopAtNow",booth->shared->timelines.loopAt(static_cast<int>(i),sessionNow)},{"transportAtNow",booth->shared->timelines.transportAt(static_cast<int>(i),sessionNow)},{"uiPosition",d.wave.position},{"mainCuePoint",d.cuePoint},{ "cueHeld",d.cueHeld},{"cueWasPlaying",d.cueWasPlaying},{"cueA",d.wave.hotCues[0]?var(*d.wave.hotCues[0]):var{}},{"cueLabelA",d.hotLabels[0]},{"cueColorA",static_cast<int64>(d.hotColors[0].getARGB())},{"status",d.wave.status},{"anchorPos",booth->displayAnchors[i].pos},{"anchorNs",booth->displayAnchors[i].at},{"nativeNs",p.hostNs},{"renderedPosition",snapshot.servoLatest[i].position},{ "rawPosition",snapshot.servoLatest[i].rawPosition},{"rawHostNs",snapshot.servoLatest[i].renderHostNs},{"nativeJogging",snapshot.servoLatest[i].jogging&&(snapshot.anchorLatest[i].trackId!=snapshot.servoLatest[i].trackId||snapshot.anchorLatest[i].contextSeconds<snapshot.servoLatest[i].contextSeconds)},{"nativeAnchor",syzygy::object({{"sequence",static_cast<int64>(snapshot.anchorLatest[i].sequence)},{"pos",snapshot.anchorLatest[i].position},{"hostNs",snapshot.anchorLatest[i].renderHostNs},{"trackId",snapshot.anchorLatest[i].trackId},{"correlated",snapshot.anchorLatest[i].correlated}})},{"anchorValid",booth->displayAnchors[i].valid}}));}Array<var> cue;for(const auto& c:booth->channels)cue.add(c.cue.getToggleState());stateWriter->post(syzygy::object({{"status",state},{"commandId",checks->command},{"audioDeviceOpened",booth->audioReady&&!deviceFree},{"engineSimulation",deviceFree&&!sourceSoftware},{"sourceSoftware",sourceSoftware},{"sourceMeasuredCallback",sourceMeasured},{"engineRunning",booth->engine.running()},{"audiblePlayback",false},{"outputGates",sourceSoftware?"SOURCE SOFTWARE - NO DEVICE":deviceFree?"SIMULATED - NO DEVICE":"hold=0/mainOut=0"},{"mainsPeak",checks->mainsPeak},{"session",booth->shared->diagnostics()},{"transportEvidence",booth->shared->readTransportEvidence()},{"errors",checks->errors},{"ready",booth->audioReady&&std::all_of(booth->decks.begin(),booth->decks.end(),[](const Deck& d){return d.engineReady;})},{"recording",booth->recording},{"recordFinalizing",booth->recordFinalizing},{"recordingFinalizerHeld",booth->recordingGateEnteredForTest&&booth->recordingGateEnteredForTest->load()},{"acceptanceProfile",SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","")},{"recordingReport",booth->engine.recorder.report()},{"programmeOutput",booth->engine.programmeOutput.report()},{"programmePanel",booth->programmeWindow?booth->programmeWindow->panel->report():var{}},{"privateCue",cue},{"master",booth->master.getValue()},{"phonesLevel",booth->phonesLevel.getValue()},{"phonesMix",booth->phonesMix.getValue()},{"servo",booth->sharedServoDiagnostics()},{"fxGrid",booth->fxGridObservation},{"colorControls",booth->sharedColorValues()},{"fxControls",booth->sharedFxValues()},{"jogRuntime",booth->sharedJogDiagnostics()},{"capturedAudio",checks->capturedAudio},{"nativeNowNs",nativeNow},{"nativeServoSamples",static_cast<int64>(snapshot.servoSamples)},{"nativeServoDropped",static_cast<int64>(snapshot.servoDropped)},{"nativeAnchorSamples",static_cast<int64>(snapshot.anchorSamples)},{"nativeAnchorDropped",static_cast<int64>(snapshot.anchorDropped)},{"nativeProtocol",booth->engine.protocolTrace()},{"nativeRenderClockReady",booth->engine.renderClockReady()},{"message",booth->status.getText()},{"messageLoop",responsiveness->report()},{"transferEvents",*transferEvents},{"performance",booth->performanceWindow?booth->performanceWindow->panel->report():var{}},{"performancePolling",booth->performanceWindow&&booth->performanceWindow->panel->polling()},{"audioPanel",booth->audioWindow?booth->audioWindow->panel->report():var{}},{"audioPanelVisible",booth->audioWindow&&booth->audioWindow->isVisible()},{"deviceInToolbar",booth->outputDevice.getParentComponent()==booth&&booth->outputDevice.isVisible()},{"audioSummary",booth->audioSummary.getText()},{"roomPanel",booth->roomWindow?syzygy::object({{"visible",booth->roomWindow->isVisible()},{"polling",booth->roomWindow->panel->polling()},{"connection",booth->roomWindow->panel->connectionText()},{"name",booth->roomWindow->panel->djName.getText()},{"hostEnabled",booth->roomWindow->panel->host.isEnabled()},{"joinEnabled",booth->roomWindow->panel->join.isEnabled()},{"leaveEnabled",booth->roomWindow->panel->leave.isEnabled()}}):var{}},{"libraryState",[booth]{Array<var> rows;auto& browser=booth->library;if(auto* tracks=browser.catalog["tracks"].getArray())for(int i=0;i<jmin(200,static_cast<int>(browser.visible.size()));++i)rows.add((*tracks)[browser.visible[static_cast<size_t>(i)]]);SparseSet<int> selected;const int row=browser.table.getSelectedRow();if(row>=0)selected.addRange({row,row+1});return syzygy::object({{"tracks",browser.getNumRows()},{"rows",rows},{"kind",browser.catalog["sourceKind"]},{"watching",booth->libraryWatch.isTimerRunning()},{"reading",booth->libraryReadPending},{"generation",static_cast<int64>(booth->libraryGeneration)},{"drag",browser.getDragSourceDescription(selected)},{"status",browser.status.getText()}});}()},{"sharedTracksEnabled",booth->sharedTracks},{"pendingPublications",static_cast<int>(booth->publications.size())},{"sharedAssetCount",static_cast<int>(booth->sharedAssets.size())},{"preparationHeld",booth->heldSharedPreparationForTest&&!booth->heldSharedPreparationForTest->load()},{"preparationCallbacks",booth->sharedPreparationCallbacksForTest},{"decks",rows},{"audioReady",booth->audioReady},{"musicalTimelineShared",booth->sharedTracks},{"outputChannels",booth->engine.snapshot().channels},{"temporaryDirectory",booth->tempRoot.getFullPathName()}}));};
+                const auto write=[booth,checks,responsiveness,transferEvents,deviceFree,sourceSoftware,sourceMeasured,stateWriter](const String& state){Array<var> rows;const auto snapshot=booth->engine.snapshot();const auto nativeNow=booth->engine.nowNs();const auto sessionNow=booth->shared->now();for(size_t i=0;i<4;++i){const auto& d=booth->decks[i];const auto& p=snapshot.decks[i];rows.add(syzygy::object({{"unloadCalls",static_cast<int64>(booth->deckUnloadCalls[i])},{"uploadCalls",static_cast<int64>(booth->deckUploadCalls[i])},{"publishCalls",static_cast<int64>(booth->deckPublishCalls[i])},{"preflightStarts",static_cast<int64>(booth->loadPreflightStarts[i])},{"loadSource",d.loadSource.getFullPathName()},{"identity",d.track?d.track->identity:String{}},{"analysisHash",d.track?d.track->analysisHash:String{}},{"quantization",d.quantization().encode()},{"quantizeDivision",d.quantizeDivision.getSelectedId()},{"masterTempo",booth->mt[i].getToggleState()},{"vinyl",d.vinyl.getToggleState()},{"sharedAnalysis",d.track&&d.track->fromSharedAnalysis},{"analysisWorker",d.track&&d.track->analysisWorkerInvoked},{"analysisInFlight",d.analysisInFlight},{"analysisReadyPending",d.pendingAnalysis!=nullptr},{"analysisError",d.analysisError},{"localPreparing",booth->localPreparing[i]},{"retryVisible",d.retryTransfer.isVisible()},{"metadata",d.metadata.getText()},{"metadataTooltip",booth->decks[i].metadata.getTooltip()},{"prepared",d.track&&d.track->prepared},{"ready",d.engineReady},{"playing",d.playing},{"nativePlaying",p.playing},{"nativeTrackId",booth->engine.expectedTrackId(static_cast<int>(i))},{"position",p.pos},{"sessionAtPosition",sessionNow+(p.hostNs-nativeNow)*1e-6},{"gridBpm",d.grid.value.bpm},{"gridOrigin",d.grid.value.origin},{"gridText",d.grid.bpm.getText()},{"gridVariable",d.grid.value.variable},{"gridBeatCount",static_cast<int>(d.grid.value.beats.size())},{"gridFirstBeat",d.grid.value.beats.empty()?var{}:var(d.grid.value.beats.front())},{"gridLastBeat",d.grid.value.beats.empty()?var{}:var(d.grid.value.beats.back())},{"baseGridBpm",d.grid.original.bpm},{"baseGridOrigin",d.grid.original.origin},{"gridPackets",static_cast<int64>(booth->sharedGridSent[i])},{"rate",d.playbackRate},{"nominalRate",d.nominalRate},{"pitchValue",booth->rate[i].getValue()},{"pitchRange",booth->rate[i].rangeText()},{"tempoReset",booth->rate[i].resetActive()},{"syncOn",d.syncButton.getToggleState()},{"tempoMaster",d.masterButton.getToggleState()},{"syncEnabled",d.syncButton.isEnabled()},{"startupPending",d.startupPending},{"queuedStart",d.queuedStart},{"playText",d.play.getButtonText()},{"localPending",[booth,i,nativeNow]{const auto p=booth->soloTimeline.pending(static_cast<int>(i),nativeNow*1e-6);return p?syzygy::object({{"at",p->at},{"pos",p->position},{"rate",p->rate},{"playing",p->playing}}):var{};}()},{"localTransport",[booth,i,nativeNow]{const auto p=booth->soloTimeline.at(static_cast<int>(i),nativeNow*1e-6);return syzygy::object({{"at",p.at},{"pos",p.position},{"rate",p.rate},{"playing",p.playing},{"slide",p.slide}});}()},{"waveBytes",static_cast<int>(d.wave.bandBytes())},{"rgbBytes",static_cast<int>(d.wave.rgbBytes())},{"cueBank",[&d]{Array<var> slots;for(size_t slot=0;slot<8;++slot)slots.add(d.hotRecord(slot));return var(slots);}()},{"loop",d.loopRecord()},{"loopAtNow",booth->shared->timelines.loopAt(static_cast<int>(i),sessionNow)},{"transportAtNow",booth->shared->timelines.transportAt(static_cast<int>(i),sessionNow)},{"uiPosition",d.wave.position},{"mainCuePoint",d.cuePoint},{ "cueHeld",d.cueHeld},{"cueWasPlaying",d.cueWasPlaying},{"cueA",d.wave.hotCues[0]?var(*d.wave.hotCues[0]):var{}},{"cueLabelA",d.hotLabels[0]},{"cueColorA",static_cast<int64>(d.hotColors[0].getARGB())},{"status",d.wave.status},{"anchorPos",booth->displayAnchors[i].pos},{"anchorNs",booth->displayAnchors[i].at},{"nativeNs",p.hostNs},{"renderedPosition",snapshot.servoLatest[i].position},{ "rawPosition",snapshot.servoLatest[i].rawPosition},{"rawHostNs",snapshot.servoLatest[i].renderHostNs},{"nativeJogging",snapshot.servoLatest[i].jogging&&(snapshot.anchorLatest[i].trackId!=snapshot.servoLatest[i].trackId||snapshot.anchorLatest[i].contextSeconds<snapshot.servoLatest[i].contextSeconds)},{"nativeAnchor",syzygy::object({{"sequence",static_cast<int64>(snapshot.anchorLatest[i].sequence)},{"pos",snapshot.anchorLatest[i].position},{"hostNs",snapshot.anchorLatest[i].renderHostNs},{"trackId",snapshot.anchorLatest[i].trackId},{"correlated",snapshot.anchorLatest[i].correlated}})},{"anchorValid",booth->displayAnchors[i].valid}}));}Array<var> cue;for(const auto& c:booth->channels)cue.add(c.cue.getToggleState());stateWriter->post(syzygy::object({{"status",state},{"commandId",checks->command},{"audioDeviceOpened",booth->audioReady&&!deviceFree},{"engineSimulation",deviceFree&&!sourceSoftware},{"sourceSoftware",sourceSoftware},{"sourceMeasuredCallback",sourceMeasured},{"engineRunning",booth->engine.running()},{"audiblePlayback",false},{"outputGates",sourceSoftware?"SOURCE SOFTWARE - NO DEVICE":deviceFree?"SIMULATED - NO DEVICE":"hold=0/mainOut=0"},{"mainsPeak",checks->mainsPeak},{"session",booth->shared->diagnostics()},{"transportEvidence",booth->shared->readTransportEvidence()},{"errors",checks->errors},{"ready",booth->audioReady&&std::all_of(booth->decks.begin(),booth->decks.end(),[](const Deck& d){return d.engineReady;})},{"recording",booth->recording},{"recordFinalizing",booth->recordFinalizing},{"recordingFinalizerHeld",booth->recordingGateEnteredForTest&&booth->recordingGateEnteredForTest->load()},{"acceptanceProfile",SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","")},{"recordingReport",booth->engine.recorder.report()},{"programmeOutput",booth->engine.programmeOutput.report()},{"programmePanel",booth->programmeWindow?booth->programmeWindow->panel->report():var{}},{"privateCue",cue},{"master",booth->master.getValue()},{"phonesLevel",booth->phonesLevel.getValue()},{"phonesMix",booth->phonesMix.getValue()},{"servo",booth->sharedServoDiagnostics()},{"fxGrid",booth->fxGridObservation},{"colorControls",booth->sharedColorValues()},{"fxControls",booth->sharedFxValues()},{"jogRuntime",booth->sharedJogDiagnostics()},{"capturedAudio",checks->capturedAudio},{"nativeNowNs",nativeNow},{"nativeServoSamples",static_cast<int64>(snapshot.servoSamples)},{"nativeServoDropped",static_cast<int64>(snapshot.servoDropped)},{"nativeAnchorSamples",static_cast<int64>(snapshot.anchorSamples)},{"nativeAnchorDropped",static_cast<int64>(snapshot.anchorDropped)},{"nativeProtocol",booth->engine.protocolTrace()},{"nativeRenderClockReady",booth->engine.renderClockReady()},{"message",booth->status.getText()},{"messageLoop",responsiveness->report()},{"transferEvents",*transferEvents},{"performance",booth->performanceWindow?booth->performanceWindow->panel->report():var{}},{"performancePolling",booth->performanceWindow&&booth->performanceWindow->panel->polling()},{"audioPanel",booth->audioWindow?booth->audioWindow->panel->report():var{}},{"audioPanelVisible",booth->audioWindow&&booth->audioWindow->isVisible()},{"deviceInToolbar",booth->outputDevice.getParentComponent()==booth&&booth->outputDevice.isVisible()},{"audioSummary",booth->audioSummary.getText()},{"roomPanel",booth->roomWindow?syzygy::object({{"visible",booth->roomWindow->isVisible()},{"polling",booth->roomWindow->panel->polling()},{"connection",booth->roomWindow->panel->connectionText()},{"name",booth->roomWindow->panel->djName.getText()},{"hostEnabled",booth->roomWindow->panel->host.isEnabled()},{"joinEnabled",booth->roomWindow->panel->join.isEnabled()},{"leaveEnabled",booth->roomWindow->panel->leave.isEnabled()}}):var{}},{"libraryState",[booth]{Array<var> rows;auto& browser=booth->library;if(auto* tracks=browser.catalog["tracks"].getArray())for(int i=0;i<jmin(200,static_cast<int>(browser.visible.size()));++i)rows.add((*tracks)[browser.visible[static_cast<size_t>(i)]]);SparseSet<int> selected;const int row=browser.table.getSelectedRow();if(row>=0)selected.addRange({row,row+1});return syzygy::object({{"tracks",browser.getNumRows()},{"rows",rows},{"kind",browser.catalog["sourceKind"]},{"watching",booth->libraryWatch.isTimerRunning()},{"reading",booth->libraryReadPending},{"generation",static_cast<int64>(booth->libraryGeneration)},{"drag",browser.getDragSourceDescription(selected)},{"status",browser.status.getText()}});}()},{"sharedTracksEnabled",booth->sharedTracks},{"pendingPublications",static_cast<int>(booth->publications.size())},{"sharedAssetCount",static_cast<int>(booth->sharedAssets.size())},{"preparationHeld",booth->heldSharedPreparationForTest&&!booth->heldSharedPreparationForTest->load()},{"preparationCallbacks",booth->sharedPreparationCallbacksForTest},{"decks",rows},{"audioReady",booth->audioReady},{"musicalTimelineShared",booth->sharedTracks},{"outputChannels",booth->engine.snapshot().channels},{"temporaryDirectory",booth->tempRoot.getFullPathName()}}));};
                 const auto began=Time::getMillisecondCounterHiRes();const auto duration=jlimit(3000,60000,config["durationMs"].isVoid()?30000:static_cast<int>(config["durationMs"]));const auto controls=out.withFileExtension("commands.json");
                 testTimer=std::make_unique<CallbackTimer>();testTimer->action=[this,booth,out,checks,write,stateWriter,began,duration,controls,config,startProbeAudio,deviceFree]{const auto now=Time::getMillisecondCounterHiRes();checks->mainsPeak=std::max(checks->mainsPeak,booth->engine.snapshot().mainsPeak);
                     if(!checks->networkStarted&&booth->audioReady){const auto seed=config["seedSolo"];const auto i=static_cast<size_t>(jlimit(0,3,static_cast<int>(seed["deck"])));auto& d=booth->decks[i];if(d.track&&d.engineReady){d.seek(seed["cuePoint"]);if(d.setCueAtPlayhead()){if(syzygy::validLoopState(seed["loop"])){d.applyLoopState(seed["loop"]);d.sendLoop();}booth->startShared(config);checks->networkStarted=true;}}}
@@ -3331,6 +3519,17 @@ private:
                         else if(t=="servo-native-jog")booth->engine.command(syzygy::object({{"t","jog"},{"deck",m["deck"]},{"active",m["active"]},{"scratch",true},{"hand",0}}));
                         else if(t=="restart-audio"){booth->stopAudio();checks->restarting=true;}else if(t=="simulate-engine-failure"&&deviceFree)booth->engine.send(syzygy::object({{"t","test-truncated-tap"}}));else if(t=="simulate-registration-failure"&&deviceFree){const auto deck=static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])));auto armed=std::make_shared<bool>(true);booth->registrationSourceForTest=[booth,deck,armed](size_t i,File& source){if(i==deck&&*armed){*armed=false;source=booth->tempRoot.getNonexistentChildFile("missing-registration-source",".wav");}};}else if(t=="simulate-registration-replay"&&deviceFree){const auto deck=static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])));auto armed=std::make_shared<bool>(true);const auto event=m["event"].clone();booth->registrationSourceForTest=[booth,deck,armed,event](size_t i,File&){if(i==deck&&*armed){*armed=false;booth->sharedTrackEvent(event);}};}else if(t=="simulate-track-event"&&deviceFree&&(m["event"]["t"].toString()=="track-error"||m["event"]["t"].toString()=="track-registered"))booth->sharedTrackEvent(m["event"]);else if(t=="simulate-receive-failure"&&deviceFree){const int deck=m["deck"];auto armed=std::make_shared<bool>(true);booth->receiveRequestForTest=[booth,deck,armed](const var& request){if(*armed&&static_cast<int>(request["deck"])==deck){*armed=false;booth->shared->releaseTrack(request["identity"].toString(),request["analysisHash"].toString());booth->sharedTrackEvent(syzygy::object({{"t","track-error"},{"operation","receive"},{"from",request["peer"]},{"identity",request["identity"]},{"analysisHash",request["analysisHash"]},{"message","Interrupted receiving fixture"}}));}};}else if((t=="hold-shared-preparation"||t=="fail-shared-preparation")&&deviceFree){const int deck=m["deck"];const bool fail=t=="fail-shared-preparation";auto armed=std::make_shared<bool>(true);booth->sharedPreparationForTest=[booth,deck,fail,armed](size_t i,File& source,std::shared_ptr<std::atomic_bool>& gate){if(*armed&&static_cast<int>(i)==deck){*armed=false;if(fail)source=booth->tempRoot.getChildFile("missing-received-fixture.wav");else {gate=std::make_shared<std::atomic_bool>(false);booth->heldSharedPreparationForTest=gate;}}};}else if(t=="release-shared-preparation"&&deviceFree){if(booth->heldSharedPreparationForTest)booth->heldSharedPreparationForTest->store(true);}else if(t=="programme-output"&&deviceFree){const auto action=m["action"].toString();if(action=="start")booth->setProgrammeOutput(true);else if(action=="stop")booth->setProgrammeOutput(false);else if(action=="pressure")booth->engine.programmeOutput.push(nullptr,nullptr,65536);else if(action=="invalid"){const float invalid=std::numeric_limits<float>::quiet_NaN();booth->engine.programmeOutput.push(&invalid,&invalid,1);}else if(action=="record-stop")booth->finishRecording();else if(action=="show")booth->showProgrammeOutput();else if(action=="close"&&booth->programmeWindow)booth->programmeWindow->closeButtonPressed();else if(action=="snapshot"&&booth->programmeWindow){FileOutputStream image(out.getSiblingFile("programme-panel.png"));image.setPosition(0);image.truncate();PNGImageFormat().writeImageToStream(booth->programmeWindow->panel->createComponentSnapshot(booth->programmeWindow->panel->getLocalBounds()),image);}}else if(t=="fixture-tap"&&deviceFree)booth->engine.send(syzygy::object({{"t","test-chunked-tap"}}));else if(t=="hold-record-finalization"&&deviceFree){auto entered=std::make_shared<std::atomic_bool>(false);booth->recordingGateEnteredForTest=entered;booth->recordingJobs.addJob(new Job([entered,closing=booth->closing]{entered->store(true);while(!closing->load())Thread::sleep(1);}),true);booth->finishRecording();}else if(t=="close-app"&&deviceFree){write("CLOSING");testTimer->stopTimer();window->closeButtonPressed();return;}else if(t=="retry-transfer"&&deviceFree)booth->decks[static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])))].retryTransfer.onClick();else if(t=="capture-booth"&&deviceFree){FileOutputStream image(out.getSiblingFile(out.getFileNameWithoutExtension()+"-booth.png"));PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),image);}
                         else if(t=="load")booth->load(static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"]))),File(m["source"].toString()),m["preparation"]);
+                        else if(t=="library-catalog"&&deviceFree)booth->library.setCatalog(m["catalog"]);
+                        else if(t=="library-resolve"&&deviceFree){const auto map=m["map"].clone();const auto root=m["root"].toString();booth->libraryPreflightForTest=[map,root](const File& requestedRoot,int id,const String& contentId){
+                            const auto entry=map[Identifier(String(id))];
+                            if(requestedRoot.getFullPathName()!=root||entry["contentId"].toString()!=contentId)
+                                throw std::runtime_error("Frozen library selection changed");
+                            return entry["preparation"];
+                        };}
+                        else if(t=="library-hold"&&deviceFree){auto gate=std::make_shared<std::atomic_bool>(false);booth->heldLibraryPreflightForTest=gate;booth->libraryPreflightGateForTest=[gate](size_t,std::shared_ptr<std::atomic_bool>& out){out=gate;};}
+                        else if(t=="library-release"&&deviceFree){if(booth->heldLibraryPreflightForTest)booth->heldLibraryPreflightForTest->store(true);}
+                        else if(t=="library-unhold"&&deviceFree){booth->libraryPreflightGateForTest=nullptr;}
+                        else if(t=="library-load"&&deviceFree)booth->loadUsb(static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"]))),File(m["root"].toString()),static_cast<int>(m["id"]),m["contentId"].toString());
                         else if(t=="hot"){const auto d=static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])));booth->decks[d].activateHot(static_cast<size_t>(jlimit(0,7,static_cast<int>(m["slot"]))),static_cast<bool>(m["replace"]),static_cast<bool>(m["erase"]));}
                         else if(t=="cue-button"){const auto d=static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])));booth->decks[d].cuePress(m["held"],m["shift"]);}
                         else if(t=="manual-in"){const auto d=static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])));booth->decks[d].manualIn();}

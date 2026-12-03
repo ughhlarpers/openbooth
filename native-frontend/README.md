@@ -14,6 +14,10 @@ Use the large LEVEL knob at the top of a mixer channel to set its level. Double-
 
 Click the range beside a deck's pitch fader to cycle 6%, 10%, 16% and Wide. The same control can be learned or used from the CDJ preset. The fader retains its relative position as you change range. Tap RESET to use the original tempo, then tap again to restore the fader rate. Moving the fader also ends reset. Scroll adjusts 0.1 BPM, or 0.01 BPM with Shift. In a shared booth both DJs hear the same effective tempo. The range and reset buttons describe how your local fader behaves.
 
+## Local M4A playback on Windows
+
+Windows can load AAC audio in `.m4a` files through Media Foundation. M4A is available in Offline Solo. Unload local M4A tracks before hosting or joining a room. Standard WAV, MP3, FLAC, AIFF and Ogg files use the regular loading path. If Windows is missing Media Foundation, M4A reports that dependency and other formats remain available.
+
 ## Beat loops
 
 Click the beat-length button next to LOOP to choose a fixed length from 1/16 to 32 beats, including triplets and dotted lengths. Choosing a length starts a loop or resizes the active one while keeping its start. The CDJ-3000's 4 and 8 buttons start those lengths when idle, then halve or double the active loop. EXIT and RELOOP keep the last loop boundaries.
