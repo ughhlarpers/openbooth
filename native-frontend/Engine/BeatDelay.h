@@ -111,9 +111,9 @@ public:
             return true;
         }
         if(generating){
-            mobiusDuration=std::max(.025,seconds);
-            const auto anchor=static_cast<double>(firstFrame)-static_cast<double>(settings.gridFrame);
-            mobiusStart=anchor/rate+settings.phase*settings.beatSeconds;
+            mobiusDurationSeconds=std::max(.025,seconds);
+            mobiusStartFrame=static_cast<double>(firstFrame)-static_cast<double>(settings.gridFrame);
+            mobiusGridPhaseSeconds=settings.phase*settings.beatSeconds;
             sampleInBlock=0;
             return true;
         }
@@ -178,7 +178,10 @@ public:
         }
         if(settings.mode==Mode::mobius){
             // The sweep is a generated return, independent of input bands.
-            const auto cycles=(mobiusStart+sampleInBlock++/rate)/mobiusDuration;
+            // Convert the complete frame distance once. Converting a block's
+            // start and offset separately can round the same sample differently.
+            const auto elapsedFrames=mobiusStartFrame+sampleInBlock++;
+            const auto cycles=(elapsedFrames/rate+mobiusGridPhaseSeconds)/mobiusDurationSeconds;
             if(!settings.on&&gate<1e-20)gate=0;
             const auto wet=static_cast<float>(mobius.process(cycles-std::floor(cycles))*settings.depth*gate);
             left+=wet;
@@ -246,7 +249,7 @@ private:
     PlateReverb plate;
     Shimmer shimmer;
     Mobius mobius;
-    double mobiusStart=0,mobiusDuration=1;
+    double mobiusStartFrame=0,mobiusDurationSeconds=1,mobiusGridPhaseSeconds=0;
     Settings settings;
     // Two complementary triangular taps one half-window apart. The phase
     // advances by the difference between write and pitch-adjusted read speed.
