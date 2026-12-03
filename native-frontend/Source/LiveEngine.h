@@ -464,6 +464,7 @@ private:
         std::array<std::array<float,frames>,4> lanes{};
         float* output[]{lanes[0].data(),lanes[1].data(),lanes[2].data(),lanes[3].data()};
         auto deadline = std::chrono::steady_clock::now();
+        std::array<std::optional<std::uint64_t>,4> publishedJogLandings{};
         while(active){
             if(software){
                 if(scheduled)sourceCallback->renderAt(output,4,frames,
@@ -481,13 +482,25 @@ private:
                 phonesPeak = report.phones;
                 state.programmeFrames = static_cast<juce::int64>(report.frames);
                 sourceClock=report.clock;
-                if(roomTiming)frameAnchor={report.clock.hostNs,static_cast<double>(report.clock.frame),state.rate,true};
+                const NativeFrameAnchor reportAnchor{report.clock.hostNs,static_cast<double>(report.clock.frame),state.rate,true};
+                if(roomTiming)frameAnchor=reportAnchor;
                 ++state.positionReports;
                 for(std::size_t i=0;i<report.positions.size();++i){
                     const auto& p=report.positions[i];
                     state.decks[i]={p.seconds,p.playing,report.stamp,static_cast<int>(p.identity)};
                     sourceClassic[i]=p.classic;
                     sourceJog[i]=p.jogging;
+                    if(p.identity&&p.jogLanding&&publishedJogLandings[i]!=p.jogLanding->frame){
+                        const auto context=static_cast<double>(p.jogLanding->frame)/state.rate;
+                        if(const auto host=nativeRenderHostNs(reportAnchor,context)){
+                            const NativeAnchorSample sample{static_cast<int>(i),static_cast<int>(p.identity),
+                                ++state.anchorSamples,p.jogLanding->position,context,*host,monoNs(),true};
+                            state.anchorLatest[i]=sample;
+                            if(anchorQueue.size()>=32){anchorQueue.pop_front();++state.anchorDropped;}
+                            anchorQueue.push_back(sample);
+                            publishedJogLandings[i]=p.jogLanding->frame;
+                        }
+                    }
                     if(roomTiming&&p.identity&&p.playing){
                         NativeServoSample sample;
                         sample.deck=static_cast<int>(i);sample.trackId=static_cast<int>(p.identity);
