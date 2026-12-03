@@ -250,6 +250,33 @@ class LibrarySourceProfile final : private Timer {
             results.add(syzygy::object({{"operation","stale-generation"},{"rows",library.getNumRows()},
                 {"indexMatches",indexed},{"sourceMatches",sourceMatches},{"pass",latest&&indexed&&sourceMatches}}));
             profilePass&=latest&&indexed&&sourceMatches;
+
+            // Hold the second selection notification until the first read
+            // finishes. Generation alone still identifies the earlier read.
+            library.drives.setSelectedId(1,juce::sendNotificationSync);
+            library.drives.setSelectedId(2,juce::dontSendNotification);
+            phaseAt=now();phase=7;return;
+        }
+        if(phase==7){
+            if(current-phaseAt>30000){fail("Previous source read did not finish");return;}
+            if(booth.libraryReadPending)return;
+            const auto rows=library.getNumRows();
+            const bool discarded=rows==0&&library.searchIndexEntries()==0&&!booth.libraryWatch.isTimerRunning();
+            results.add(syzygy::object({{"operation","source-changed-before-notification"},
+                {"obsoleteRows",rows},{"pass",discarded}}));
+            profilePass&=discarded;
+            library.drives.onChange();
+            phaseAt=now();phase=8;return;
+        }
+        if(phase==8){
+            if(current-phaseAt>30000){fail("Selected source did not recover after notification");return;}
+            if(booth.libraryReadPending)return;
+            juce::SparseSet<int> selected;selected.addRange({0,1});
+            const auto payload=library.getDragSourceDescription(selected);
+            const bool recovered=library.getNumRows()==1&&library.searchIndexEntries()==100&&
+                syzygy::isUsbTrackDrag(payload)&&payload["root"].toString()==smallSource.getFullPathName();
+            results.add(syzygy::object({{"operation","source-matches-after-notification"},{"pass",recovered}}));
+            profilePass&=recovered;
             syzygy::writeJson(output,syzygy::object({{"status",profilePass?"PASS":"FAIL"},
                 {"simulation",true},{"audioDeviceOpened",false},{"engineDevice",state.device},
                 {"backingScale",booth.getPeer()?booth.getPeer()->getPlatformScaleFactor():0.},

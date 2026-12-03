@@ -1304,18 +1304,29 @@ public:
             for(const auto& root:File("/Volumes").findChildFiles(File::findDirectories,false))if(hasUsbExport(root))matches.push_back(root);
            #endif
             MessageManager::callAsync([safe,matches=std::move(matches)]()mutable{if(safe)safe->library.setRoots(std::move(matches));});}),true);}
-    void openUsb(const File& root,bool preserve=false){const auto generation=++libraryGeneration;const auto temporary=tempRoot;libraryReadPending=true;libraryWatch.stopTimer();if(!preserve)library.setCatalog({});library.status.setText("Reading rekordbox playlists...",dontSendNotification);
+    void openUsb(const File& root,bool preserve=false){const auto generation=++libraryGeneration;const auto temporary=tempRoot;libraryReadPending=true;libraryWatch.stopTimer();
+        preserve=preserve&&library.catalogueMatches(root);
+        if(!preserve)library.setCatalog({});
+        library.status.setText("Reading rekordbox playlists...",dontSendNotification);
         jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),generation,root,temporary,preserve,cancel=closing]{var data;String error;const auto stamp=collectionFileStamp(root);
             using PreparedIndex=std::pair<std::vector<juce::String>,std::unordered_map<int,int>>;
             auto prepared=std::make_shared<PreparedIndex>();
             try{data=libraryRead("catalog",root,0,temporary,{},cancel);syzygy::UsbBrowser::buildIndex(data,prepared->first,prepared->second);}catch(const std::exception& e){error=e.what();}
-            MessageManager::callAsync([safe,generation,data,error,stamp,preserve,prepared]{if(!safe||safe->libraryGeneration!=generation)return;safe->libraryReadPending=false;safe->libraryLoadedStamp=stamp;if(error.isEmpty())safe->library.setCatalog(data,preserve,&prepared->first,&prepared->second);else safe->library.status.setText(error,dontSendNotification);safe->updateLibraryWatch();});}),true);}
-    void updateLibraryWatch(){if(library.isVisible()&&!libraryReadPending&&library.catalog["sourceKind"].toString()=="collection"){if(!libraryWatch.isTimerRunning())libraryWatch.startTimer(3000);}else libraryWatch.stopTimer();}
+            MessageManager::callAsync([safe,generation,root,data,error,stamp,preserve,prepared]{
+                if(!safe||safe->libraryGeneration!=generation)return;
+                safe->libraryReadPending=false;
+                if(safe->library.selectedSource()==root){
+                    safe->libraryLoadedStamp=stamp;
+                    if(error.isEmpty())safe->library.setCatalog(data,preserve,&prepared->first,&prepared->second);
+                    else safe->library.status.setText(error,dontSendNotification);
+                }
+                safe->updateLibraryWatch();
+            });}),true);}
+    void updateLibraryWatch(){if(library.isVisible()&&!libraryReadPending&&library.catalogueMatches(library.selectedSource())&&library.catalog["sourceKind"].toString()=="collection"){if(!libraryWatch.isTimerRunning())libraryWatch.startTimer(3000);}else libraryWatch.stopTimer();}
     void pollLibraryStamp(){
         if(libraryStampPending||libraryReadPending||!isShowing()||(getPeer()&&getPeer()->isMinimised()))return;
-        const int selected=library.drives.getSelectedItemIndex();if(selected<0||static_cast<size_t>(selected)>=library.roots.size())return;
-        const auto root=library.roots[static_cast<size_t>(selected)];if(!root.hasFileExtension("db"))return;const auto generation=libraryGeneration;libraryStampPending=true;
-        jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),root,generation]{const auto stamp=collectionFileStamp(root);MessageManager::callAsync([safe,root,generation,stamp]{if(!safe)return;safe->libraryStampPending=false;if(safe->libraryGeneration==generation&&safe->library.isVisible()&&!safe->libraryReadPending&&stamp!=safe->libraryLoadedStamp)safe->openUsb(root,true);});}),true);
+        const auto root=library.selectedSource();if(!root.hasFileExtension("db")||!library.catalogueMatches(root))return;const auto generation=libraryGeneration;libraryStampPending=true;
+        jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),root,generation]{const auto stamp=collectionFileStamp(root);MessageManager::callAsync([safe,root,generation,stamp]{if(!safe)return;safe->libraryStampPending=false;if(safe->libraryGeneration==generation&&safe->library.selectedSource()==root&&safe->library.isVisible()&&!safe->libraryReadPending&&stamp!=safe->libraryLoadedStamp)safe->openUsb(root,true);});}),true);
     }
     void upload(size_t i){++deckUploadCalls[i];auto& d=decks[i];if(!d.track)return;const auto token=d.generation;auto track=d.track;
         const auto epoch=audioEpoch;
@@ -3282,6 +3293,24 @@ public:
             const bool refreshKeepsSelectedTrack=library.table.getSelectedRow()==1&&loads==std::vector<int>{22};
             loads.clear();library.setCatalog(syzygy::object({{"tracks",tracks}}));library.loadSelected();
             const bool catalogSwitchClearsSelection=library.table.getSelectedRow()==-1&&loads.empty();
+            const auto otherRoot=booth->tempRoot.getChildFile("second-export");
+            library.roots.push_back(otherRoot);
+            library.drives.addItem("SECOND USB",2);
+            library.table.selectRow(0);
+            // ComboBox changes its selection before delivering onChange.
+            library.drives.setSelectedId(2,sendNotificationAsync);
+            library.loadSelected();
+            const bool staleSourceLoadBlocked=loads.empty();
+            const bool staleSourceDragBlocked=library.getDragSourceDescription(selected).isVoid();
+            library.setCatalog(syzygy::object({{"tracks",tracks}}));
+            library.table.selectRow(0);
+            bool newSourceLoads=false;
+            library.loadRequested=[&](File root,int id,int deck,String){
+                newSourceLoads=root==otherRoot&&id==11&&deck==3;
+            };
+            library.loadSelected();
+            const auto newPayload=library.getDragSourceDescription(selected);
+            const bool newSourceDragValid=syzygy::isUsbTrackDrag(newPayload)&&newPayload["root"].toString()==otherRoot.getFullPathName();
             library.loadRequested=realLoad;
             bool routed=true,highlight=true;int calls=0;
             for(size_t i=0;i<4;++i){auto& d=booth->decks[i];const auto real=d.onUsbDrop;
@@ -3295,12 +3324,15 @@ public:
             const bool invalid=!d.isInterestedInDragSource({"unrelated",&library.table,{}})&&library.getDragSourceDescription({}).isVoid();
             const bool pass=routed&&calls==4&&highlight&&protectedDeck&&invalid&&static_cast<int>(payload["trackId"])==22
                 &&searchKeepsSelectedTrack&&searchClearsHiddenTrack&&playlistKeepsSelectedTrack&&playlistClearsHiddenTrack
-                &&refreshKeepsSelectedTrack&&catalogSwitchClearsSelection;
+                &&refreshKeepsSelectedTrack&&catalogSwitchClearsSelection&&staleSourceLoadBlocked&&staleSourceDragBlocked
+                &&newSourceLoads&&newSourceDragValid;
             syzygy::writeJson(output,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"scope","Native library selection, load and drag/drop component handlers"},
                 {"filteredTrackIdentity",static_cast<int>(payload["trackId"])==22},{"allFourDeckTargets",routed&&calls==4},{"highlightCleared",highlight},
                 {"searchKeepsSelectedTrack",searchKeepsSelectedTrack},{"searchClearsHiddenTrack",searchClearsHiddenTrack},
                 {"playlistKeepsSelectedTrack",playlistKeepsSelectedTrack},{"playlistClearsHiddenTrack",playlistClearsHiddenTrack},
                 {"refreshKeepsSelectedTrack",refreshKeepsSelectedTrack},{"catalogSwitchClearsSelection",catalogSwitchClearsSelection},
+                {"staleSourceLoadBlocked",staleSourceLoadBlocked},{"staleSourceDragBlocked",staleSourceDragBlocked},
+                {"newSourceLoads",newSourceLoads},{"newSourceDragValid",newSourceDragValid},
                 {"playingDeckProtected",protectedDeck},{"invalidPayloadRejected",invalid}}));if(!pass)setApplicationReturnValue(1);quit();return;
         }
         if(args.size()==4&&(args[0]=="--usb-capture"||args[0]=="--usb-render")){

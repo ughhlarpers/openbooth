@@ -13,6 +13,7 @@ inline bool isUsbTrackDrag(const juce::var& value){
         && std::isfinite(id) && id>0 && id<=2147483647 && id==std::floor(id);
 }
 class UsbBrowser final : public juce::Component, public juce::TableListBoxModel {
+    juce::File catalogueSource;
 public:
     juce::ComboBox drives,playlists,target;
     juce::TextEditor search;
@@ -35,11 +36,16 @@ public:
         search.setTextToShowWhenEmpty("Search library tracks...",juce::Colours::grey);search.onTextChange=[this]{filter();};
         target.addItemList({"DECK A","DECK B","DECK C","DECK D"},1);target.setSelectedId(1);
         refresh.onClick=[this]{if(refreshRequested)refreshRequested();};load.onClick=[this]{loadSelected();};choose.setTooltip("Locate your Rekordbox collection (master.db)");choose.onClick=[this]{if(chooseRequested)chooseRequested();};
-        drives.onChange=[this]{if(drives.getSelectedItemIndex()>=0&&openRequested)openRequested(roots[static_cast<size_t>(drives.getSelectedItemIndex())]);};
+        drives.onChange=[this]{const auto source=selectedSource();if(source!=juce::File{}&&openRequested)openRequested(source);};
         playlists.onChange=[this]{filter();};status.setText("Select an installed collection or USB export",juce::dontSendNotification);
     }
     ~UsbBrowser()override{table.setModel(nullptr);}
-    void setRoots(std::vector<juce::File> files){const int old=drives.getSelectedItemIndex();const auto previous=old>=0&&static_cast<size_t>(old)<roots.size()?roots[static_cast<size_t>(old)]:juce::File{};setCatalog({});roots=std::move(files);drives.clear(juce::dontSendNotification);
+    juce::File selectedSource()const{
+        const int index=drives.getSelectedItemIndex();
+        return index>=0&&static_cast<size_t>(index)<roots.size()?roots[static_cast<size_t>(index)]:juce::File{};
+    }
+    bool catalogueMatches(const juce::File& source)const{return source!=juce::File{}&&source==catalogueSource;}
+    void setRoots(std::vector<juce::File> files){const auto previous=selectedSource();setCatalog({});roots=std::move(files);drives.clear(juce::dontSendNotification);
         for(size_t i=0;i<roots.size();++i)drives.addItem(roots[i].hasFileExtension("db")?"Rekordbox collection ("+roots[i].getFullPathName()+")":roots[i].getVolumeLabel()+" ("+roots[i].getFullPathName()+")",static_cast<int>(i+1));
         status.setText(roots.empty()?"No collection or USB export detected. Use LOCATE or connect a USB.":"Select a library source",juce::dontSendNotification);
         for(size_t i=0;i<roots.size();++i)if(roots[i]==previous){drives.setSelectedId(static_cast<int>(i+1));return;}
@@ -79,6 +85,7 @@ public:
                     std::unordered_map<int,int>* preparedIds=nullptr){juce::String selectedPlaylist,selectedTrack;const int oldList=playlists.getSelectedId()-2;const int oldRow=table.getSelectedRow();if(preserve){if(auto* lists=catalog["playlists"].getArray())if(oldList>=0&&oldList<lists->size())selectedPlaylist=(*lists)[oldList]["contentId"].toString();if(auto* tracks=catalog["tracks"].getArray())if(oldRow>=0&&oldRow<getNumRows())selectedTrack=(*tracks)[visible[static_cast<size_t>(oldRow)]]["contentId"].toString();}
         table.deselectAllRows();
         const bool sameCatalog=data.isObject()&&data.getDynamicObject()==catalog.getDynamicObject();
+        catalogueSource=data.isObject()?selectedSource():juce::File{};
         catalog=std::move(data);
         if(preparedSearch&&preparedIds){
             searchIndex=std::move(*preparedSearch);trackIndexById=std::move(*preparedIds);
@@ -128,19 +135,24 @@ public:
         g.setColour(juce::Colour(0xffdedfe2));g.drawText(text,5,0,width-10,height,juce::Justification::centredLeft);}
     void cellDoubleClicked(int,int,const juce::MouseEvent&)override{loadSelected();}
     juce::var getDragSourceDescription(const juce::SparseSet<int>& selected)override{
-        const int drive=drives.getSelectedItemIndex();auto* tracks=catalog["tracks"].getArray();
-        if(selected.size()!=1||drive<0||static_cast<size_t>(drive)>=roots.size()||!tracks)return {};
+        auto* tracks=catalog["tracks"].getArray();
+        // The source selector updates immediately, while its callback and
+        // catalogue worker can still be pending.
+        if(selected.size()!=1||!catalogueMatches(selectedSource())||!tracks)return {};
         const int row=selected[0];if(row<0||row>=getNumRows())return {};
         const auto& track=(*tracks)[visible[static_cast<size_t>(row)]];
         // Freeze identity at drag start; filtering/selection changes cannot
         // turn a drop into a different track. Never transfer decoded audio here.
-        auto value=object({{"type","syzygy.usb-track"},{"root",roots[static_cast<size_t>(drive)].getFullPathName()},
+        auto value=object({{"type","syzygy.usb-track"},{"root",catalogueSource.getFullPathName()},
             {"trackId",track["id"]},{"title",track["title"]},{"sourceKind",catalog["sourceKind"]},{"contentId",track["contentId"]}});
         return isUsbTrackDrag(value)?value:juce::var{};
     }
     bool mayDragToExternalWindows()const override{return false;}
-    void loadSelected(){auto* tracks=catalog["tracks"].getArray();const int row=table.getSelectedRow(),drive=drives.getSelectedItemIndex();
-        if(tracks&&row>=0&&row<getNumRows()&&drive>=0&&loadRequested)loadRequested(roots[static_cast<size_t>(drive)],(*tracks)[visible[static_cast<size_t>(row)]]["id"],target.getSelectedId()-1,(*tracks)[visible[static_cast<size_t>(row)]]["contentId"].toString());}
+    void loadSelected(){auto* tracks=catalog["tracks"].getArray();const int row=table.getSelectedRow();
+        if(tracks&&row>=0&&row<getNumRows()&&catalogueMatches(selectedSource())&&loadRequested){
+            const auto& track=(*tracks)[visible[static_cast<size_t>(row)]];
+            loadRequested(catalogueSource,track["id"],target.getSelectedId()-1,track["contentId"].toString());
+        }}
     void resized()override{const bool compact=getHeight()<140;auto r=getLocalBounds().reduced(5,compact?2:5);
         auto top=r.removeFromTop(compact?26:30);drives.setBounds(top.removeFromLeft(210).reduced(2));refresh.setBounds(top.removeFromLeft(80).reduced(2));choose.setBounds(top.removeFromLeft(80).reduced(2));
         playlists.setBounds(top.removeFromLeft(200).reduced(2));target.setBounds(top.removeFromRight(100).reduced(2));load.setBounds(top.removeFromRight(130).reduced(2));search.setBounds(top.reduced(2));
