@@ -44,6 +44,26 @@ struct PreparedDeckPcm {
     virtual ~PreparedDeckPcm()=default;
 };
 
+// Transfer ownership only after validation. The source preparation worker may
+// create this token without accessing the control producer or render consumer.
+class ValidatedDeckPcm {
+public:
+    static ValidatedDeckPcm validate(std::unique_ptr<const PreparedDeckPcm> pcm) {
+        if(!pcm||!pcm->identity||!std::isfinite(pcm->sampleRate)
+            ||pcm->sampleRate<8000||pcm->sampleRate>192000||pcm->left.size()<4
+            ||(!pcm->right.empty()&&pcm->right.size()!=pcm->left.size()))return {};
+        for(const auto& channel:{std::span<const float>(pcm->left),std::span<const float>(pcm->right)})
+            for(const auto sample:channel)if(!std::isfinite(sample))return {};
+        return ValidatedDeckPcm(std::move(pcm));
+    }
+    ValidatedDeckPcm() = default;
+    const PreparedDeckPcm* get() const noexcept { return pcm.get(); }
+private:
+    friend class DeckRenderHost;
+    explicit ValidatedDeckPcm(std::unique_ptr<const PreparedDeckPcm> value) : pcm(std::move(value)) {}
+    std::unique_ptr<const PreparedDeckPcm> pcm;
+};
+
 class DeckRenderHost {
 public:
     static constexpr std::size_t deckCount=4,assetCapacity=32,commandCapacity=128;
@@ -64,14 +84,15 @@ public:
 
     // Control-thread API. Ownership is consumed, validated and destroyed here.
     std::optional<Asset> prepare(std::unique_ptr<const PreparedDeckPcm> pcm){
-        collect();if(!accept.load()||!pcm||!pcm->identity||!std::isfinite(pcm->sampleRate)
-            ||pcm->sampleRate<8000||pcm->sampleRate>192000||pcm->left.size()<4
-            ||(!pcm->right.empty()&&pcm->right.size()!=pcm->left.size()))return {};
-        if(pcm->left.capacity()>budget/sizeof(float)||pcm->right.capacity()>budget/sizeof(float)-pcm->left.capacity())return {};
+        collect();if(!accept.load()||!pcm||!fits(*pcm))return {};
+        return prepareValidated(ValidatedDeckPcm::validate(std::move(pcm)));
+    }
+    // Control-thread admission still checks actual allocation size and leases.
+    std::optional<Asset> prepareValidated(ValidatedDeckPcm validated){
+        collect();
+        auto pcm=std::move(validated.pcm);
+        if(!accept.load()||!pcm||!fits(*pcm)||nextGeneration==UINT64_MAX)return {};
         const auto bytes=(pcm->left.capacity()+pcm->right.capacity())*sizeof(float);
-        if(bytes>budget-resident||nextGeneration==UINT64_MAX)return {};
-        for(const auto& channel:{std::span<const float>(pcm->left),std::span<const float>(pcm->right)})
-            for(const auto sample:channel)if(!std::isfinite(sample))return {};
         for(std::size_t i=0;i<assets.size();++i)if(!assets[i].pcm){
             auto& slot=assets[i];slot.pcm=std::move(pcm);slot.generation=++nextGeneration;slot.bytes=bytes;slot.leases=0;slot.retiring=false;resident+=bytes;
             return Asset{static_cast<std::uint32_t>(i),slot.generation};
@@ -173,6 +194,10 @@ private:
     RenderHandoff<Asset,commandCapacity+deckCount+1> retired;
     const std::size_t budget;const double outputRate;const bool correct;
     std::size_t resident=0;std::uint64_t nextGeneration=0;
+    bool fits(const PreparedDeckPcm& pcm) const noexcept {
+        const auto available=(budget-resident)/sizeof(float);
+        return pcm.left.capacity()<=available && pcm.right.capacity()<=available-pcm.left.capacity();
+    }
     std::atomic<bool> accept{true};std::atomic<unsigned> inFlight{0};
     std::atomic<std::uint64_t> applied{0},stale{0},scopeMutes{0},queueFull{0};std::atomic<int> fault{0};
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);

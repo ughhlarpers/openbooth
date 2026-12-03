@@ -98,6 +98,9 @@ public:
     juce::int64 sourcePcmResidentBytes() const noexcept {
         return static_cast<juce::int64>(sourcePcmBytes.load(std::memory_order_relaxed));
     }
+    int sourcePcmPreparingDeck() const noexcept {
+        return sourcePreparingDeck.load(std::memory_order_relaxed);
+    }
 
     void startSourceDevice(juce::String name,int channels) {
         stop();
@@ -194,6 +197,7 @@ private:
         active = true;
         try {
             writer = std::thread([this]{writeLoop();});
+            sourceLoader = std::thread([this]{prepareSourceLoop();});
             reader = std::thread([this,driver]{sourceLoop(driver);});
         } catch(...) {
             stop();
@@ -218,14 +222,22 @@ public:
         intentionalStop=true;
        #if defined(SYZYGY_SOURCE_ONLY)
         if(source||sourceDevice||sourceType){
-            active = false;
+            {std::scoped_lock lock(queueMutex);active = false;}
             wake.notify_all();
+            sourceWake.notify_all();
+           #if JUCE_WINDOWS
+            if(sourceLoader.joinable())CancelSynchronousIo(sourceLoader.native_handle());
+           #endif
             if(sourceDevice){
                 sourceDevice->stop();
                 sourceDevice->close();
             }
+            if(sourceLoader.joinable()) sourceLoader.join();
             if(writer.joinable()) writer.join();
             if(reader.joinable()) reader.join();
+            // Any remaining requests are completed by Upload on destruction.
+            sourceRequests.clear();
+            sourcePrepared.reset();
             sourceCallback.reset();
             if(source){
                 source->requestStop();
@@ -272,7 +284,7 @@ private:
         if(!active||u->epoch!=epochs[static_cast<size_t>(u->deck)]){u->finish(false);return;}
         try{
            #if defined(SYZYGY_SOURCE_ONLY)
-            if(source){loadSource(u);return;}
+            if(source){queueSourceLoad(u);return;}
            #endif
             if(!u->input){u->input=std::make_unique<juce::FileInputStream>(u->pcm);if(!u->input->openedOk())throw std::runtime_error("Cannot read decoded PCM");
                 u->id=++nextTrack;expectedTracks[static_cast<size_t>(u->deck)]=u->id;writeJson(object({{"t","alloc"},{"deck",u->deck},{"id",u->id},{"frames",u->frames},{"rate",u->rate}}));}
@@ -290,7 +302,9 @@ private:
    #if defined(SYZYGY_SOURCE_ONLY)
     static constexpr std::size_t sourcePcmBudget = 512ull * 1024 * 1024;
     friend struct SourcePcmRetirementTest;
+    friend struct SourcePreparationTest;
     std::atomic<std::size_t> sourcePcmBytes{0};
+    std::atomic<int> sourcePreparingDeck{-1};
     std::unique_ptr<juce::AudioIODeviceType> sourceType;
     std::unique_ptr<juce::AudioIODevice> sourceDevice;
     std::unique_ptr<SourceDeviceCallback> sourceCallback;
@@ -303,33 +317,121 @@ private:
     experimental::SourceFrameClock sourceClock; // stateMutex
     std::array<bool,4> sourceClassic{},sourceJog{}; // stateMutex
 
-    void loadSource(const std::shared_ptr<Upload>& upload) {
-        const auto deck = static_cast<std::size_t>(upload->deck);
-        const auto frames = upload->frames;
-        const auto channels = upload->channels;
+    struct SourcePreparedLoad {
+        std::shared_ptr<Upload> upload;
+        experimental::ValidatedDeckPcm pcm;
+    };
+    // At most one pending request per deck and one PCM payload outside the engine.
+    // The slot remains occupied until the writer finishes installing the payload.
+    std::deque<std::shared_ptr<Upload>> sourceRequests; // queueMutex
+    std::optional<SourcePreparedLoad> sourcePrepared;  // queueMutex
+    std::condition_variable sourceWake;
+    std::thread sourceLoader;
+
+    bool currentSourceLoad(const Upload& upload) const {
+        return active && upload.epoch==epochs[static_cast<std::size_t>(upload.deck)];
+    }
+
+    void queueSourceLoad(const std::shared_ptr<Upload>& upload) {
+        std::shared_ptr<Upload> superseded;
+        {
+            std::scoped_lock lock(queueMutex);
+            if(!currentSourceLoad(*upload))return;
+            const auto prior=std::find_if(sourceRequests.begin(),sourceRequests.end(),
+                                         [&](const auto& item){return item->deck==upload->deck;});
+            if(prior!=sourceRequests.end()){
+                superseded=std::move(*prior);
+                sourceRequests.erase(prior);
+            }
+            upload->id=++nextTrack;
+            sourceRequests.push_back(upload);
+        }
+        if(superseded)superseded->finish(false);
+        sourceWake.notify_one();
+    }
+
+    experimental::ValidatedDeckPcm prepareSource(const Upload& upload) {
+        if(!currentSourceLoad(upload))return {};
+        const auto frames = upload.frames;
+        const auto channels = upload.channels;
         if(frames<4 || channels<1 || channels>2 ||
+           !std::isfinite(upload.rate) || upload.rate<8000 || upload.rate>192000 ||
            frames > static_cast<juce::int64>(sourcePcmBudget / (sizeof(float) * channels)) ||
-           upload->pcm.getSize() != frames * channels * static_cast<juce::int64>(sizeof(float))){
-            upload->finish(false);
-            return;
-        }
+           upload.pcm.getSize() != frames * channels * static_cast<juce::int64>(sizeof(float)))return {};
+        juce::FileInputStream input(upload.pcm);
+        if(!input.openedOk())return {};
         auto pcm = std::make_unique<experimental::PreparedDeckPcm>();
-        pcm->identity = static_cast<std::uint64_t>(++nextTrack);
-        pcm->sampleRate = upload->rate;
-        pcm->left.resize(static_cast<std::size_t>(frames));
-        if(channels==2) pcm->right.resize(static_cast<std::size_t>(frames));
-        juce::FileInputStream input(upload->pcm);
-        for(auto* lane : {&pcm->left,&pcm->right}){
-            const int bytes = static_cast<int>(lane->size()*sizeof(float));
-            if(bytes && input.read(lane->data(),bytes)!=bytes){upload->finish(false);return;}
+        pcm->identity = static_cast<std::uint64_t>(upload.id);
+        pcm->sampleRate = upload.rate;
+        const std::array lanes{&pcm->left,&pcm->right};
+        std::array<float,16384> samples;
+        for(int channel=0;channel<channels;++channel){
+            auto& lane=*lanes[static_cast<std::size_t>(channel)];
+            lane.reserve(static_cast<std::size_t>(frames));
+            while(lane.size()<static_cast<std::size_t>(frames)){
+                if(!currentSourceLoad(upload))return {};
+                const auto count=std::min(samples.size(),static_cast<std::size_t>(frames)-lane.size());
+                const auto bytes=static_cast<int>(count*sizeof(float));
+                if(input.read(samples.data(),bytes)!=bytes)return {};
+                lane.insert(lane.end(),samples.begin(),samples.begin()+static_cast<std::ptrdiff_t>(count));
+            }
         }
-        if(!active || upload->epoch!=epochs[deck]){upload->finish(false);return;}
-        const auto id = static_cast<int>(pcm->identity);
-        const auto epoch = source->load(deck,std::move(pcm));
+        return currentSourceLoad(upload)?experimental::ValidatedDeckPcm::validate(std::move(pcm))
+                                        :experimental::ValidatedDeckPcm{};
+    }
+
+    void prepareSourceLoop() {
+        for(;;){
+            std::shared_ptr<Upload> upload;
+            {
+                std::unique_lock lock(queueMutex);
+                sourceWake.wait(lock,[this]{return !active||(!sourceRequests.empty()&&!sourcePrepared);});
+                if(!active)return;
+                upload=std::move(sourceRequests.front());
+                sourceRequests.pop_front();
+                sourcePreparingDeck.store(upload->deck,std::memory_order_relaxed);
+            }
+            struct PreparingScope {
+                std::atomic<int>& deck;
+                ~PreparingScope(){deck.store(-1,std::memory_order_relaxed);}
+            } preparing{sourcePreparingDeck};
+            experimental::ValidatedDeckPcm pcm;
+            try{pcm=prepareSource(*upload);}catch(const std::exception&){upload->finish(false);continue;}
+            if(!pcm.get()||!currentSourceLoad(*upload)){upload->finish(false);continue;}
+            try{
+                std::scoped_lock lock(queueMutex);
+                if(!active)break;
+                if(queue.size()>=256)continue;
+                // Preserve ordering with controls already accepted by the writer.
+                queue.emplace_back([this]{installPendingSource();});
+                sourcePrepared.emplace(SourcePreparedLoad{std::move(upload),std::move(pcm)});
+            }catch(const std::exception&){continue;}
+            wake.notify_one();
+        }
+    }
+
+    void installPendingSource() {
+        auto pending=[this]{
+            std::scoped_lock lock(queueMutex);
+            return std::move(*sourcePrepared);
+        }();
+        try{installSource(std::move(pending));}catch(const std::exception&){}
+        {
+            std::scoped_lock lock(queueMutex);
+            sourcePrepared.reset();
+        }
+        sourceWake.notify_one();
+    }
+
+    void installSource(SourcePreparedLoad prepared) {
+        const auto& upload=prepared.upload;
+        if(!currentSourceLoad(*upload)){upload->finish(false);return;}
+        const auto deck=static_cast<std::size_t>(upload->deck);
+        const auto epoch = source->loadValidated(deck,std::move(prepared.pcm));
         sourcePcmBytes.store(source->residentBytes(),std::memory_order_relaxed);
         if(!epoch){upload->finish(false);return;}
         sourceTracks[deck] = epoch;
-        expectedTracks[deck] = id;
+        expectedTracks[deck] = upload->id;
         upload->finish(true);
     }
 

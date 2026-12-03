@@ -4,7 +4,7 @@
 #include <optional>
 
 namespace syzygy::experimental {
-// Continuous source engine. One control producer owns PCM preparation and
+// Continuous source engine. One control producer owns PCM admission and
 // retirement. One consumer owns samples and its frame clock. Commands are
 // applied to the next generated quantum, after any already-buffered audio.
 class SourcePlayback {
@@ -32,17 +32,30 @@ public:
     std::uint64_t load(std::size_t deck, std::unique_ptr<const PreparedDeckPcm> pcm) {
         if(deck >= DeckRenderHost::deckCount || !pcm || stopping.load()) return 0;
         const auto identity = pcm->identity;
-        const auto frames = pcm->left.size();
-        const auto rate = pcm->sampleRate;
+        const auto duration = static_cast<double>(pcm->left.size()) / pcm->sampleRate;
         const auto asset = host.prepare(std::move(pcm));
+        return activateLoad(deck, identity, duration, asset);
+    }
+    std::uint64_t loadValidated(std::size_t deck, ValidatedDeckPcm prepared) {
+        const auto* pcm=prepared.get();
+        if(deck >= DeckRenderHost::deckCount || !pcm || stopping.load()) return 0;
+        const auto identity=pcm->identity;
+        const auto duration=static_cast<double>(pcm->left.size()) / pcm->sampleRate;
+        const auto asset=host.prepareValidated(std::move(prepared));
+        return activateLoad(deck, identity, duration, asset);
+    }
+private:
+    std::uint64_t activateLoad(std::size_t deck, std::uint64_t identity, double duration,
+                               std::optional<DeckRenderHost::Asset> asset) {
         if(!asset) return 0;
         const auto epoch = host.beginLoad(deck, identity);
         const bool activated = epoch && host.activate(deck, epoch, *asset);
         // The render lease is now the last reader. Reap on the producer only.
         host.retire(*asset);
-        if(activated) sourceDuration[deck] = static_cast<double>(frames) / rate;
+        if(activated) sourceDuration[deck] = duration;
         return activated ? epoch : 0;
     }
+public:
     bool unload(std::size_t deck) {
         if(stopping.load()) return false;
         const auto epoch = host.beginUnload(deck);
