@@ -34,6 +34,7 @@ def main():
     rtc_dir = "darwin-arm64" if args.arch == "arm64" else "darwin-x64"
     prefix = args.app + "/Contents/"
     runtime = [
+        prefix + "Info.plist",
         prefix + "MacOS/Syzygy Native Preview",
         prefix + "MacOS/node",
         prefix + "Resources/Network/room-client.mjs",
@@ -68,6 +69,7 @@ def main():
             assert manifest.get("engineMode") == "source-only", "unexpected engine mode"
             assert manifest.get("chromium") is False, "Chromium runtime must not be bundled"
             required_manifest = [
+                "Contents/Info.plist",
                 "Contents/MacOS/Syzygy Native Preview",
                 "Contents/MacOS/node",
                 "Contents/Resources/Network/vendor/rtc/node_modules/@node-datachannel/" + rtc_dir + "/node_datachannel.node",
@@ -76,6 +78,16 @@ def main():
             ]
             for name in required_manifest:
                 assert name in manifest["files"], "required file missing from manifest: " + name
+            manifest_rel = "Contents/Resources/build-evidence.json"
+            app_prefix = args.app + "/"
+            actual = {name[len(app_prefix):] for name in entries
+                      if name.startswith(app_prefix) and not name.endswith("/")
+                      and name[len(app_prefix):] != manifest_rel}
+            recorded = set(manifest["files"])
+            missing = sorted(actual - recorded)
+            extra = sorted(recorded - actual)
+            assert not missing, "app file missing from manifest: " + missing[0]
+            assert not extra, "manifest references absent app file: " + extra[0]
             for name, expected in manifest["files"].items():
                 assert hashlib.sha256(archive.read(args.app + "/" + name)).hexdigest() == expected, name
             for name in ("MacOS/Syzygy Native Preview", "MacOS/node"):

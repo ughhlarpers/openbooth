@@ -95,6 +95,20 @@ def main():
             edit_manifest(entries, arch, mutate)
         case("empty-manifest", empty_manifest, "required file missing from manifest")
 
+        def omitted_helper(entries):
+            def mutate(manifest, _arch):
+                manifest["files"].pop("Contents/Resources/Network/room-client.mjs")
+            edit_manifest(entries, arch, mutate)
+        case("omitted-helper-digest", omitted_helper, "app file missing from manifest")
+
+        def missing_plist(entries):
+            entries[:] = [(info, data) for info, data in entries
+                          if info.filename != APP + "Contents/Info.plist"]
+            def mutate(manifest, _arch):
+                manifest["files"].pop("Contents/Info.plist", None)
+            edit_manifest(entries, arch, mutate)
+        case("missing-plist", missing_plist, "missing required file: " + APP + "Contents/Info.plist")
+
         def duplicate(entries):
             for info, data in list(entries):
                 if info.filename == APP + license_path:
