@@ -114,11 +114,19 @@ test('rejoining guest can receive an offer before its direct peer is ready',asyn
   const a=new RoomClient(()=>{}),b=new RoomClient(()=>{});
   let resume;
   const pause=new Promise(resolve=>{resume=resolve;});
+  const waitDirect=async stage=>{
+    try{
+      await wait(()=>a.directPath()==='direct'&&b.directPath()==='direct');
+    }catch(error){
+      const routes=[a,b].map(client=>({phase:client.phase,...client.transportEvidence()}));
+      assert.fail(`${error.message} at ${stage}: ${JSON.stringify(routes)}`);
+    }
+  };
   try{
     await a.start({...config,service:service.url,mode:'host',peer:'aaaa'});
     await wait(()=>a.phase==='joined');
     await b.start({...config,service:service.url,mode:'join',code:a.room,peer:'bbbb'});
-    await wait(()=>a.directPath()==='direct'&&b.directPath()==='direct');
+    await waitDirect('initial direct setup');
     const oldConnection=b.directPeers.get('aaaa').pc.id;
     const library=b.rtcPromise;
     let guestAnnounced=false,arrival=false,sendHeldHello;
@@ -152,7 +160,84 @@ test('rejoining guest can receive an offer before its direct peer is ready',asyn
     assert.equal(b.directPeers.get('aaaa')?.pc,undefined,'offer arrived before setup');
     assert.equal(b.directPeers.get('aaaa')?.earlyDescription?.type,'offer','early offer retained for this generation');
     resume();
-    await wait(()=>a.directPath()==='direct'&&b.directPath()==='direct');
+    await waitDirect('reconnect after retained offer');
     assert.notEqual(b.directPeers.get('aaaa').pc.id,oldConnection);
   }finally{resume();a.stop(false);b.stop(false);await service.close();}
+});
+
+async function firstHelloScenario(dropFirst){
+  const service=await startPrivateService({graceMs:1000});
+  const events=[[],[]];
+  const a=new RoomClient(e=>events[0].push(e)),b=new RoomClient(e=>events[1].push(e));
+  const hellos=[];const relay={};let dropped=false;
+  const install=(client,from)=>{
+    const original=client.sendSocket.bind(client);
+    client.sendSocket=(ws,data,binary)=>{
+      if(!binary&&data?.t==='relay'&&data.data?.t==='syzygy-direct-hello'){
+        const record={from,to:data.to,type:'syzygy-direct-hello',delivered:true};
+        hellos.push(record);
+        if(dropFirst&&!dropped&&from==='aaaa'&&data.to==='bbbb'){
+          dropped=true;record.delivered=false;
+          relay.pathAtSend={aaaa:a.directPath(),bbbb:b.directPath()};
+          relay.bulkBefore=b.transportEvidence().bulk.relayBytes;
+          try{
+            b.relay('aaaa',{t:'relay-after-dropped-hello',seq:9});
+            b.sendBinary('aaaa',Buffer.from('relay-after-dropped-hello-binary'));
+            relay.probeSent=true;
+          }catch(error){relay.probeError=String(error);}
+          return;
+        }
+      }
+      return original(ws,data,binary);
+    };
+  };
+  install(a,'aaaa');install(b,'bbbb');
+  try{
+    await a.start({...config,service:service.url,mode:'host',peer:'aaaa'});
+    await wait(()=>a.phase==='joined');
+    await b.start({...config,service:service.url,mode:'join',code:a.room,peer:'bbbb'});
+    await wait(()=>b.phase==='joined'&&a.peers.has('bbbb'));
+    if(dropFirst){
+      await wait(()=>hellos.length>=1);
+      await wait(()=>events[0].some(e=>e.data?.t==='relay-after-dropped-hello')&&events[0].some(e=>e.t==='binary'));
+      relay.controlRelayed=events[0].some(e=>e.data?.t==='relay-after-dropped-hello');
+      relay.binaryRelayed=events[0].some(e=>e.t==='binary');
+      relay.bulkAfter=b.transportEvidence().bulk;
+      await wait(()=>{
+        const link=a.transportEvidence().directSetup.links[0];
+        return (a.directPath()==='direct'&&b.directPath()==='direct')||link?.connection?.closeReason;
+      });
+      relay.pathAfterWait={aaaa:a.directPath(),bbbb:b.directPath()};
+    }else{
+      await wait(()=>a.directPath()==='direct'&&b.directPath()==='direct');
+    }
+    const setup={aaaa:a.transportEvidence().directSetup,bbbb:b.transportEvidence().directSetup};
+    return {dropFirst,hellos,paths:{aaaa:a.directPath(),bbbb:b.directPath()},setup,
+      bulk:{aaaa:a.transportEvidence().bulk,bbbb:b.transportEvidence().bulk},relay,
+      laterHelloCounts:{aaaa:hellos.filter(h=>h.from==='aaaa').length,
+                        bbbb:hellos.filter(h=>h.from==='bbbb').length},
+      recovered:a.directPath()==='direct'&&b.directPath()==='direct'};
+  }finally{a.stop(false);b.stop(false);await service.close();}
+}
+
+test('first direct hello drop in one direction: observe retry, recovery and relay',async()=>{
+  const control=await firstHelloScenario(false);
+  const dropped=await firstHelloScenario(true);
+  const aLink=dropped.setup.aaaa.links[0],bLink=dropped.setup.bbbb.links[0];
+  const asymmetric=aLink.helloReceived!==bLink.helloReceived||
+    (aLink.connection?.openChannels??0)!==(bLink.connection?.openChannels??0);
+  console.log('FIRST-HELLO-EVIDENCE '+JSON.stringify({control,dropped,asymmetric},null,2));
+  assert.equal(control.paths.aaaa,'direct');
+  assert.equal(control.paths.bbbb,'direct');
+  assert.ok(control.hellos.length>=2);
+  assert.ok(control.hellos.every(h=>h.delivered));
+  assert.ok(dropped.hellos.some(h=>!h.delivered));
+  assert.equal(dropped.relay.pathAtSend.aaaa,'relay');
+  assert.equal(dropped.relay.pathAtSend.bbbb,'relay');
+  assert.equal(dropped.relay.controlRelayed,true);
+  assert.equal(dropped.relay.binaryRelayed,true);
+  assert.ok(dropped.relay.bulkAfter.relayBytes>dropped.relay.bulkBefore);
+  assert.equal(dropped.recovered,true);
+  assert.equal(dropped.paths.aaaa,'direct');
+  assert.equal(dropped.paths.bbbb,'direct');
 });
