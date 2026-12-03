@@ -39,7 +39,24 @@ struct MidiInputTests {
         check("Deck A maps while preserving manual quantize",panel.router.bindings.size()==64&&panel.router.bindings[0].source.number==100);
         preset(2,2,2);
         check("Second CDJ adds mappings to deck B on channel 2",panel.router.bindings.size()==128);
+        send("left",{0,0,0x01,127});
+        send("right",{0,1,0x17,127});
+        send("right",{1,1,0x10,82});
+        const bool heldBeforePreset=a.cueHeld&&a.playing&&b.jog.active()&&b.jog.scratch();
+        const auto profile=panel.profileFile;
+        const auto beforeFailedSave=juce::JSON::toString(panel.router.save());
+        panel.profileFile=profile.getChildFile("cannot-write-beneath-profile.json");
         preset(3,5,1);
+        check("Failed preset save keeps current mappings and held controls",
+              heldBeforePreset&&a.cueHeld&&a.playing&&b.jog.active()&&b.jog.scratch()
+              &&juce::JSON::toString(panel.router.save())==beforeFailedSave);
+        panel.profileFile=profile;
+        preset(3,5,1);
+        check("Adding the mixer preset preserves both players' active gestures",
+              heldBeforePreset&&a.cueHeld&&a.playing&&b.jog.active()&&b.jog.scratch());
+        send("left",{0,0,0x01,0});
+        send("right",{0,1,0x17,0});
+        check("Existing controls still release after adding a preset",!a.cueHeld&&!a.playing&&!b.jog.active());
         constexpr auto expectedMappings=EngineFileHost::sourceOnly?199u:193u;
         check("A9 strip, cue, FX and master mappings",panel.router.bindings.size()==expectedMappings);
         const auto saved=juce::JSON::toString(panel.router.save());

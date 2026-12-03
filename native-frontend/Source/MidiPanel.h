@@ -252,11 +252,12 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
                 addInpulse500Mappings(candidate,input,reserveLegacy);
             if(!added){status.setText("No unused controls to add for "+juce::String(label),juce::dontSendNotification);return;}
             if(fresh&&!club){candidate.name="DJControl Inpulse 500";candidate.layered=true;}
-            const auto profile=candidate.save();
-            saveProfile(profile);
-            const auto currentLayers=router.layers;
-            router.load(profile);
-            router.layers=currentLayers;
+            saveProfile(candidate.save());
+            // Presets only append bindings. The existing indices still own
+            // their held controls, jog baselines and pending releases.
+            router.bindings.swap(candidate.bindings);
+            router.name=std::move(candidate.name);
+            router.layered=candidate.layered;
             learning=0;
             name.setText(router.name,false);
             layered.setToggleState(router.layered,juce::dontSendNotification);
