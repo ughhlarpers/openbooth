@@ -207,7 +207,7 @@ void Booth::publishSharedLoop(size_t i,const String& kind){
     double raw=transport.isObject()?static_cast<double>(transport["pos"]):d.currentPosition();if(running&&transport.isObject())raw+=std::max(0.,at-static_cast<double>(transport["at"]))*1e-3*speed;
     if((kind=="auto"||kind=="beat")&&static_cast<bool>(state["active"])){
         const double projected=sharedJogBusy(i)?d.currentPosition()+(running?(at-shared->now())*1e-3*speed:0.):syzygy::foldLoopPosition(raw,speed,old);const double start=d.beatLoopStartAt(projected,d.loopBeats,kind=="beat");const auto end=d.loopEndAt(start,d.loopBeats);
-        if(!end){restore();return;}
+        if(!end){restore();if(d.onLoopTooLong)d.onLoopTooLong();return;}
         state.getDynamicObject()->setProperty("start",start);state.getDynamicObject()->setProperty("end",*end);
     }
     const bool wasActive=old.isObject()&&static_cast<bool>(old["active"]);

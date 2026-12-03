@@ -24,6 +24,17 @@ struct Grid {
         return bpm;
     }
     double timeAt(double beat)const{if(variable&&beats.size()>1){const auto i=static_cast<size_t>(std::clamp(std::floor(beat),0.,static_cast<double>(beats.size()-2)));return beats[i]+(beat-i)*(beats[i+1]-beats[i]);}return bpm>0?origin+beat*60/bpm:origin;}
+    std::optional<double> nearestMeasured(double position,double division,double duration) const {
+        if(!variable||beats.size()<2||division<=0)return {};
+        // Bound the subdivision index before converting it back to time.
+        // Clamping a beat afterwards can turn a bar snap into an ordinary beat.
+        const auto start=std::max(0.,beatAt(0))/division;
+        const auto end=std::min(static_cast<double>(beats.size()-1),beatAt(duration))/division;
+        const auto first=std::ceil(start-1e-9), last=std::floor(end+1e-9);
+        if(first>last)return {};
+        const auto index=std::clamp(std::floor(beatAt(position)/division+.5),first,last);
+        return std::clamp(timeAt(index*division),0.,duration);
+    }
     double next(double position)const{
         if(variable&&!beats.empty()){auto at=std::lower_bound(beats.begin(),beats.end(),position-1e-6);if(at!=beats.end())return *at;}
         return bpm>0?origin+std::ceil((position-origin)/(60/bpm)-1e-7)*(60/bpm):position;

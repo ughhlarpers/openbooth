@@ -80,6 +80,31 @@ with (out / "service.log").open("w") as log:
                    and old["gridBeatCount"] == new["gridBeatCount"] and new["gridVariable"]
                    and old["analysisHash"] == new["analysisHash"] for old, new in zip(original, edited))
         end = [booth.report()["recordingReport"]["acceptedFrames"] for booth in booths]
+        host.command(t="play", deck=0)
+        probe.wait_for(lambda: all(not deck(booth)["nativePlaying"] for booth in booths), "paused before tail checks")
+        host.command(t="quantize", deck=0, on=False)
+        probe.wait_for(lambda: both(lambda r: r["decks"][0]["quantization"] > 6), "unquantized tail controls")
+
+        def seek_tail(position):
+            host.command(t="seek", deck=0, position=position)
+            probe.wait_for(lambda: all(abs(deck(booth)["position"] - position) < .03 for booth in booths),
+                           "shared paused tail seek")
+
+        def rejected_tail_command(**message):
+            before = [deck(booth)["loop"] for booth in booths]
+            guest.command(deck=0, **message)
+            probe.wait_for(lambda: guest.report()["commandId"] == len(guest.commands)
+                           and "past the end of the track" in guest.report()["message"], "tail loop rejected")
+            assert all(deck(booth)["loop"] == state for booth, state in zip(booths,before)), before
+
+        seek_tail(99.0)
+        rejected_tail_command(t="auto-loop")
+        seek_tail(97.75)
+        guest.command(t="auto-loop", deck=0)
+        probe.wait_for(lambda: all(deck(booth)["loop"]["active"] for booth in booths), "shared full-length loop")
+        valid = [deck(booth)["loop"] for booth in booths]
+        assert valid[0] == valid[1] and abs(valid[0]["end"] - 99.625) < .02 and valid[0]["beats"] == 4, valid
+        rejected_tail_command(t="loop-resize", factor=2)
         for booth in booths:
             booth.command(t="finish-probe")
         programme = {}
@@ -98,7 +123,8 @@ with (out / "service.log").open("w") as log:
             programme[booth.name] = {"rms":level,"frames":len(pcm)//2,"droppedFrames":0}
         result.update(status="PASS", beatCount=original[0]["gridBeatCount"], guestReusedMetadata=True,
                       direct=True, beforeTempo=before_tempo, afterTempo=after_tempo,
-                      liveEditWithoutReload=True, programme=programme, audioDeviceOpened=False)
+                      liveEditWithoutReload=True, sharedFullLengthLoop=valid[0],
+                      rejectedShortenedStartAndResize=True, programme=programme, audioDeviceOpened=False)
     finally:
         for booth in booths:
             if booth.process.poll() is None:
