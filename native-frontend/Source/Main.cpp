@@ -1,5 +1,6 @@
 #include <juce_gui_extra/juce_gui_extra.h>
 #include <cstdlib>
+#include <tuple>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "EngineFileHost.h"
 #include "ProbeStateWriterTests.h"
@@ -164,12 +165,19 @@ LocalAnalysis readLocalAnalysis(const File& file,const Track& track,bool waveReq
 }
 // Streaming decode to a private planar file, not four permanently retained
 // AudioBuffers. Expensive hashing/decoding/analysis happens on the job thread.
-struct DecodeObservation { int64 reads=0; double milliseconds=0; };
+struct DecodeObservation { int64 reads=0; double milliseconds=0; std::function<void()> afterHash; };
 std::shared_ptr<Track> decodeTrack(const File& source, const File& tempRoot, const std::shared_ptr<std::atomic_bool>& cancelled,var prepared={},const std::optional<syzygy::SharedAnalysis>& authoritative={}, DecodeObservation* observation=nullptr) {
     const auto check=[&] {if(cancelled->load())throw std::runtime_error("Load cancelled");};
     check();
+    const auto revision=[&]{return std::tuple{source.getFileIdentifier(),source.getSize(),source.getLastModificationTime()};};
+    const auto originalRevision=revision();
+    const auto checkSource=[&]{
+        if(revision()!=originalRevision)throw std::runtime_error("Audio file changed while loading. Select it again.");
+    };
     auto result = std::make_shared<Track>();
     result->source = source; result->identity = syzygy::fileHash(source);
+    if(observation&&observation->afterHash)observation->afterHash();
+    checkSource();
     if(authoritative&&result->identity!=authoritative->identity)throw std::runtime_error("Received audio identity changed before decoding");
     result->title=prepared["title"].toString();result->artist=prepared["artist"].toString();result->prepared=static_cast<bool>(prepared["prepared"]);
     result->hotCues=prepared["hotCues"];
@@ -188,7 +196,7 @@ std::shared_ptr<Track> decodeTrack(const File& source, const File& tempRoot, con
         if(const auto* error=syzygy::LiveEngine::sourceFormatError(result->frames,result->sampleRate,result->channels))
             throw std::runtime_error(error);
        #endif
-        check();return result;
+        check();checkSource();return result;
     }
 #endif
     AudioFormatManager formats; formats.registerBasicFormats();
@@ -228,7 +236,7 @@ std::shared_ptr<Track> decodeTrack(const File& source, const File& tempRoot, con
     }
     output.flush();
     if(observation)observation->milliseconds=Time::getMillisecondCounterHiRes()-decodeStart;
-    check();return result;
+    check();checkSource();return result;
 }
 bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,const std::shared_ptr<std::atomic_bool>& cancelled,var prepared={},std::optional<syzygy::SharedAnalysis> authoritative={},bool allowWorker=true){
     const auto check=[&]{if(cancelled->load())throw std::runtime_error("Load cancelled");};check();
@@ -2394,13 +2402,27 @@ public:
         }
 
         if(args.size()==3&&args[0]=="--acceptance-profile-probe"){syzygy::writeJson(File(args[2]),syzygy::object({{"status","PASS"},{"targetIsAcceptance",acceptanceModes.contains(args[1])},{"automaticTestProfile",temporaryTestProfile.getFullPathName()},{"configuredProfile",SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","")},{"audioDeviceOpened",false},{"midiDeviceOpened",false}}));quit();return;}
-        if(args.size()==3&&args[0]=="--decode-file-test"){
+        if((args.size()==3||args.size()==4)&&args[0]=="--decode-file-test"){
             const File source(args[1]),out(args[2]);const auto pcm=out.withFileExtension("f32");
             const auto work=out.getParentDirectory().getChildFile("decode-test-"+Uuid().toString());bool created=false;
             try{
                 if(out.exists()||pcm.exists())throw std::runtime_error("Decode test output already exists");
                 if(work.createDirectory().failed())throw std::runtime_error("Cannot create private decode test directory");created=true;
-                DecodeObservation observed;auto track=decodeTrack(source,work,std::make_shared<std::atomic_bool>(false),{},{},&observed);
+                DecodeObservation observed;
+                auto input=source;
+                if(args.size()==4){
+                    const File replacement(args[3]);
+                    input=work.getChildFile("input"+source.getFileExtension());
+                    const auto staged=work.getChildFile("replacement"+source.getFileExtension());
+                    if(source.getSize()!=replacement.getSize()||!source.copyFileTo(input)||!replacement.copyFileTo(staged)
+                       ||!staged.setLastModificationTime(input.getLastModificationTime()))
+                        throw std::runtime_error("Cannot prepare equal-size replacement fixture");
+                    observed.afterHash=[input,staged]{
+                        // Switch only the disposable copy, preserving size and modification time.
+                        if(!staged.replaceFileIn(input))throw std::runtime_error("Cannot swap decode fixture");
+                    };
+                }
+                auto track=decodeTrack(input,work,std::make_shared<std::atomic_bool>(false),{},{},&observed);
                 if(!track->pcm.moveFileTo(pcm))throw std::runtime_error("Cannot preserve decoded test output");
                 syzygy::writeJson(out,syzygy::object({{"status","PASS"},{"sourceIdentity",track->identity},{"frames",track->frames},
                     {"rate",track->sampleRate},{"channels",track->channels},{"readerCalls",observed.reads},{"decodeMs",observed.milliseconds},
