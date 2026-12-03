@@ -93,9 +93,18 @@ public:
         displayedCode.setEnabled(code.isNotEmpty());
         copy.setEnabled(code.isNotEmpty());
         const auto path=r["transportPath"].toString();const juce::String route=path=="direct"?"Direct peer":path=="mixed"?"Direct + relay":"Application relay";
-        juce::String text="Offline Solo";if(connected){text=(r["authority"]==r["peer"]?"Hosting":"Connected")+juce::String(" / ")+route;if(static_cast<int>(r["compatiblePeers"])<static_cast<int>(r["peers"]))text="Checking client compatibility / "+route;}else if(phase=="connecting"||phase=="signaling")text="Connecting...";else if(phase=="reconnecting")text="Reconnecting...";else if(phase=="failed")text="Connection failed - return to Solo to retry";
+        juce::String text="Offline Solo";
+        if(connected){
+            if(static_cast<int>(r["incompatiblePeers"])>0)text="Incompatible DJ build - use matching versions";
+            else{
+                text=(r["authority"]==r["peer"]?"Hosting":"Connected")+juce::String(" / ")+route;
+                if(static_cast<int>(r["compatiblePeers"])<static_cast<int>(r["peers"]))text="Checking client compatibility / "+route;
+                if(r["legacyJogMode"]==juce::var(true))text+=" / Match VINYL on the older DJ build";
+            }
+        }else if(phase=="connecting"||phase=="signaling")text="Connecting...";
+        else if(phase=="reconnecting")text="Reconnecting...";
+        else if(phase=="failed")text="Connection failed - return to Solo to retry";
         else if(phase=="preparing")text="Preparing room tracks...";
-        if(connected&&r["legacyJogMode"]==juce::var(true))text+=" / Match VINYL on the older DJ build";
         connection.setText(text,juce::dontSendNotification);juce::StringArray names;if(auto* o=r["names"].getDynamicObject())for(const auto& entry:o->getProperties())names.add(entry.value.toString());people.setText(names.isEmpty()?(connected?"Waiting for another DJ":""):"Other DJs: "+names.joinIntoString(", "),juce::dontSendNotification);
     }
     void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff17191b));}

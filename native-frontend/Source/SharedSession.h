@@ -20,7 +20,7 @@ class SharedSession final : private juce::Timer {
     juce::var transportEvidence;
     juce::var directSetup;
     std::map<juce::String,juce::String> boots;
-    std::set<juce::String> peers,compatible,jogModePeers,crossfaderPeers;
+    std::set<juce::String> peers,compatible,incompatible,jogModePeers,crossfaderPeers;
     bool enabled=false,connected=false,seeded=false;
     juce::int64 sequence=0;
     double lastSlew=0,nextPing=0,nextRepair=0,joinedAt=0;
