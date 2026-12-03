@@ -2055,6 +2055,7 @@ public:
             crossfader.setBounds(footer.removeFromRight(480));
         }
         status.setBounds(footer);
+        midiPicker.instructionBounds=footer;
         const bool gridEditing=std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
         const bool compactBooth=!singleDeck&&getHeight()<740;
         const bool collapseLibrary=libraryNeedsDeckFocus();
@@ -3225,6 +3226,9 @@ public:
             const auto depthEntry=booth->midiPicker.hovered;
             const bool fxNavigation=fxTarget==&booth->fxButton&&booth->midiPicker.isVisible()&&booth->fx.isShowing()
                 &&depthEntry>=0&&booth->midiPicker.entries[static_cast<size_t>(depthEntry)].target=="mx@djm-a9:fx.depth";
+            const auto instructions=booth->midiPicker.instructionBounds;
+            const bool clearFooter=!instructions.isEmpty()&&booth->status.getBounds().contains(instructions)&&
+                !instructions.intersects(booth->crossfader.getBounds())&&!instructions.intersects(booth->render.getBounds());
             if(fxNavigation){
                 FileOutputStream png(out.getSiblingFile(out.getFileNameWithoutExtension()+"-fx-picker.png"));
                 PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
@@ -3272,14 +3276,14 @@ public:
                     &&resolvedJump==2&&deck.currentPosition()==previousPosition&&bindings.size()==6&&bindings.back().mode=="relative-2c";
             }
             const bool pass=highlighted&&noAction&&bound&&learnSilent&&acts&&cancel&&colorPicker
-                &&deckBankPicker&&levelPicker&&sizePicker&&autoLoopPicker&&fxNavigation&&jumpPicker;
+                &&deckBankPicker&&levelPicker&&sizePicker&&autoLoopPicker&&fxNavigation&&jumpPicker&&clearFooter;
             syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},
                 {"audioDeviceOpened",false},{"midiDeviceOpened",false},{"hoverHighlight",highlighted},
                 {"pickDoesNotChangeControl",noAction},{"mappingLearned",bound},{"learnDoesNotChangeControl",learnSilent},
                 {"mappedControlWorks",acts},{"escapeCancels",cancel},{"soundColorPicker",colorPicker},
                 {"deckBankPicker",deckBankPicker},{"channelLevelPicker",levelPicker},{"loopSizePicker",sizePicker},
                 {"autoLoopPicker",autoLoopPicker},{"quantizedLoopCatch",caught},{"loopResize",resized},{"loopExit",exited},
-                {"fxNavigationDuringPick",fxNavigation},{"beatJumpLengthPicker",jumpPicker},
+                {"fxNavigationDuringPick",fxNavigation},{"beatJumpLengthPicker",jumpPicker},{"pickerInstructionsClearOfControls",clearFooter},
                 {"automaticTestProfile",temporaryTestProfile.getFullPathName()}}));
             if(!pass)setApplicationReturnValue(1);quit();return;
         }

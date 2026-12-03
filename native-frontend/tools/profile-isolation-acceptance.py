@@ -37,7 +37,7 @@ def verify_picker(report):
     for key in ('hoverHighlight', 'pickDoesNotChangeControl', 'mappingLearned', 'learnDoesNotChangeControl',
                 'mappedControlWorks', 'escapeCancels', 'soundColorPicker',
                 'loopSizePicker', 'autoLoopPicker', 'quantizedLoopCatch', 'loopResize', 'loopExit',
-                'fxNavigationDuringPick', 'beatJumpLengthPicker'):
+                'fxNavigationDuringPick', 'beatJumpLengthPicker', 'pickerInstructionsClearOfControls'):
         assert report[key], key
     assert report['audioDeviceOpened'] is False and report['midiDeviceOpened'] is False
 
@@ -66,6 +66,7 @@ assert written_digest and digest(default_profile) == before
 result = {'status': 'PASS', 'automaticProfileRemoved': True, 'explicitProfileRespected': True,
           'defaultPreviewProfileUnchanged': True, 'hoverHighlight': True, 'soundColorPicker': True,
           'loopSizePicker': True, 'autoLoopPicker': True, 'fxNavigationDuringPick': True, 'beatJumpLengthPicker': True,
+          'pickerInstructionsClearOfControls': True,
           'audioDeviceOpened': False, 'physicalMIDI': False}
 if args.reload:
     reloaded = run(['--midi-profile-reload-test', out / 'reloaded.json'], profile_env)
