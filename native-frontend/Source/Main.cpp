@@ -2712,9 +2712,34 @@ public:
                     &&software["bufferDurationMs"].isVoid()&&software["deviceReportedLatencyMs"].isVoid();
                 const bool scope=timing["periodFrames"].isVoid()&&timing["queueDurationMs"].isVoid()
                     &&timing["endToEndLatencyMs"].isVoid()&&software["endToEndLatencyMs"].isVoid();
-                const bool ok=configured&&unavailable&&scope;
+                auto playback=std::make_unique<syzygy::experimental::SourcePlayback>(48000,1024*1024);
+                const auto messageAfter=[&](auto exercise){
+                    auto callback=std::make_unique<syzygy::SourceDeviceCallback>(*playback,2,48000,booth->engine.recorder,booth->engine.programmeOutput);
+                    exercise(*callback);
+                    if(const auto* fault=callback->faultMessage())return String(fault);
+                    return String{};
+                };
+                const auto normal=messageAfter([](auto& callback){callback.checkDeviceFormat(48000,2,480);});
+                const auto format=messageAfter([](auto& callback){callback.checkDeviceFormat(44100,2,480);});
+                const auto buffer=messageAfter([](auto& callback){callback.checkDeviceFormat(48000,2,0);});
+                const auto stopped=messageAfter([](auto& callback){callback.audioDeviceStopped();});
+                const auto driver=messageAfter([](auto& callback){
+                    callback.audioDeviceError("Fixture driver error");
+                    callback.audioDeviceStopped();
+                });
+                std::array<float,4> invalidOutput{1,1,1,1};
+                const auto render=messageAfter([&](auto& callback){
+                    float* outputs[]{invalidOutput.data()};
+                    callback.renderAt(outputs,1,static_cast<int>(invalidOutput.size()),0);
+                });
+                const bool faults=normal.isEmpty()&&format.contains("sample rate")&&buffer.contains("buffer size")
+                    &&stopped=="Audio output stopped."&&driver=="The audio driver reported an error."
+                    &&render.contains("invalid output block")&&invalidOutput==std::array<float,4>{};
+                const bool ok=configured&&unavailable&&scope&&faults;
                 syzygy::writeJson(out,syzygy::object({{"status",ok?"PASS":"FAIL"},{"configured",configured},
-                    {"unavailable",unavailable},{"scope",scope},{"fixtureTiming",timing},{"audioDeviceOpened",false}}));
+                    {"unavailable",unavailable},{"scope",scope},{"fixtureTiming",timing},{"audioDeviceOpened",false},
+                    {"faultRouting",faults},{"faultMessages",syzygy::object({{"format",format},{"buffer",buffer},
+                        {"stopped",stopped},{"driverBeforeStop",driver},{"render",render}})}}));
                 if(!ok)setApplicationReturnValue(1);
                 quit();return;
             }
@@ -3168,6 +3193,9 @@ public:
                 }else if(checks->step==20&&!booth->engine.running()&&!booth->recording&&!booth->recordFinalizing){
                     checks->interruptedRecording=booth->lastRecordingReport;
                     const auto& report=checks->interruptedRecording;
+                    if(booth->outputChoiceProblem()!="Audio output stopped. Check AUDIO and press PLAY to retry."){
+                        finish(false,"Audio controls did not retain the stopped-output reason after finalizing the take");return;
+                    }
                     if(report["status"].toString()!="FAIL"||report["sourceInterrupted"]!=var(true)
                        ||report["takeIncomplete"]!=var(true)||report["lossCountKnown"]!=var(false)
                        ||static_cast<int64>(report["writtenFrames"])<4800||!booth->decks[0].track

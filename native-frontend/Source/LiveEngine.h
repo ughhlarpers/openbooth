@@ -138,7 +138,8 @@ public:
                 throw std::runtime_error("The device did not provide the requested channels and a supported sample rate");
             startSourceGraph(name,channels,rate,SourceDriver::device);
             sourceDevice->start(sourceCallback.get());
-            if(!sourceDevice->isPlaying()||sourceCallback->faulted())
+            if(const auto* reason=sourceCallback->faultMessage())throw std::runtime_error(reason);
+            if(!sourceDevice->isPlaying())
                 throw std::runtime_error("The selected audio device did not start");
             auto configuration=sourceDeviceConfiguration(sourceDevice->getTypeName(),rate,
                 sourceDevice->getCurrentBufferSizeSamples(),sourceDevice->getOutputLatencyInSamples());
@@ -688,8 +689,8 @@ private:
                     }else if(roomTiming)state.servoLatest[i]={};
                 }
             }
-            if(sourceCallback->faulted()){
-                if(active)fail("Audio output stopped or its format changed. Check the output and press PLAY to retry.");
+            if(const auto* reason=sourceCallback->faultMessage()){
+                if(active)fail(juce::String(reason)+" Check AUDIO and press PLAY to retry.");
                 break;
             }
             deadline+=std::chrono::milliseconds(software?10:4);
