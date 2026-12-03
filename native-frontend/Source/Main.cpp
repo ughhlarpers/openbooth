@@ -2689,6 +2689,27 @@ public:
             const File out(args[1]);
             const String action=args[2],wanted="Fixture USB Interface",other="Fixture Laptop Speakers";
             bool pass=false,missingBlocked=false,reconnected=false,defaultAllowed=false;
+           #if defined(SYZYGY_SOURCE_ONLY)
+            if(action=="diagnostics"){
+                const auto timing=performanceOutputTiming(syzygy::sourceDeviceConfiguration("Fixture backend",48000,480,240),48000);
+                const auto unknown=performanceOutputTiming(syzygy::sourceDeviceConfiguration("Fixture backend",48000,0,-1),48000);
+                const auto software=booth->performanceReport()["audio"];
+                const bool configured=timing["backend"].toString()=="Fixture backend"
+                    &&static_cast<int>(timing["bufferFrames"])==480
+                    &&static_cast<double>(timing["bufferDurationMs"])==10
+                    &&static_cast<double>(timing["deviceReportedLatencyMs"])==5;
+                const bool unavailable=unknown["bufferFrames"].isVoid()&&unknown["bufferDurationMs"].isVoid()
+                    &&unknown["deviceReportedLatencyMs"].isVoid()&&software["backend"].isVoid()
+                    &&software["bufferDurationMs"].isVoid()&&software["deviceReportedLatencyMs"].isVoid();
+                const bool scope=timing["periodFrames"].isVoid()&&timing["queueDurationMs"].isVoid()
+                    &&timing["endToEndLatencyMs"].isVoid()&&software["endToEndLatencyMs"].isVoid();
+                const bool ok=configured&&unavailable&&scope;
+                syzygy::writeJson(out,syzygy::object({{"status",ok?"PASS":"FAIL"},{"configured",configured},
+                    {"unavailable",unavailable},{"scope",scope},{"fixtureTiming",timing},{"audioDeviceOpened",false}}));
+                if(!ok)setApplicationReturnValue(1);
+                quit();return;
+            }
+           #endif
             if(action=="refresh"){
                 struct LibraryWorkerGate{
                     std::atomic<bool> waiting{false};

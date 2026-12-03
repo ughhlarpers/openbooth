@@ -52,7 +52,11 @@ public:
         text<<"\nConnection: "<<connection;
         text<<"\nNetwork RTT p50: "<<number(n["roundTripMs"]["p50"])<<" ms    Clock jitter: "<<number(n["clockJitterMs"])<<" ms";
         text<<"\nFresh control lateness p95: "<<number(n["freshControlLatenessMs"]["p95"])<<" ms";
-        text<<"\nAudio buffer: "<<number(a["bufferDurationMs"])<<" ms    Queued audio: "<<number(a["queueDurationMs"])<<" ms";
+        const auto backend=a["backend"].toString();
+        text<<"\n"<<(backend.isNotEmpty()?backend:juce::String("Audio"))<<" buffer: "<<number(a["bufferDurationMs"])<<" ms";
+        const auto deviceLatency=a["deviceReportedLatencyMs"];
+        if(!deviceLatency.isVoid())text<<"    Output latency (driver): "<<number(deviceLatency)<<" ms";
+        if(!a["queueDurationMs"].isVoid())text<<"    Queued audio: "<<number(a["queueDurationMs"])<<" ms";
         const auto health=a["engineHealth"];text<<"\nEngine reports: "<<health["starvationEvents"].toString()<<" starved / "<<health["lostTimeEvents"].toString()<<" lost time / "<<health["stretchSteps"].toString()<<" stretch adjustments";
         const auto gpu=p["gpuUtilizationPercent"];
         text<<"\nGPU (app engine): "<<number(gpu)<<(gpu.isVoid()?"":"%")<<"    End-to-end audio latency: unavailable\n";

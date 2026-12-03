@@ -103,7 +103,7 @@ jobs:
           name: native-layout-windows
           path: ci-evidence/layout
           retention-days: 7
-      - name: Verify audio output failure feedback and retry
+      - name: Verify audio output feedback, retry and diagnostics
         run: |
           New-Item -ItemType Directory -Path ci-evidence/audio-output | Out-Null
           $dir = (Resolve-Path ci-evidence/audio-output).Path
@@ -122,6 +122,14 @@ jobs:
           if (-not $proc.WaitForExit(15000)) {
             $proc.Kill()
             throw 'Audio output refresh test exceeded 15 seconds'
+          }
+          if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
+          $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path $dir 'diagnostics-profile'
+          $out = Join-Path $dir 'diagnostics.json'
+          $proc = Start-Process -FilePath $exe -ArgumentList @('--audio-preferences-test', ('"' + $out + '"'), 'diagnostics') -WindowStyle Hidden -PassThru
+          if (-not $proc.WaitForExit(15000)) {
+            $proc.Kill()
+            throw 'Audio output diagnostics test exceeded 15 seconds'
           }
           exit $proc.ExitCode
       - name: Verify native playback, private CUE and recording recovery
