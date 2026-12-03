@@ -346,6 +346,24 @@ struct MidiInputTests {
         check("Remaining input still receives release",!a.cueHeld&&!a.playing);
         simulatedPort("replacement-right-port","CDJ-3000");
 
+        send("left",{0,0,6,127});
+        select(3);
+        panel.chooseTarget("mx@djm-a9:ch0.fader");
+        check("Arming MIDI Learn preserves a different input's held CUE",a.cueHeld&&a.playing);
+        const auto levelBeforeLearn=booth.channels[0].fader.getValue();
+        send("mixer",{1,0,7,5});
+        check("Learning a mixer mapping preserves the other input and does not move the fader",
+              a.cueHeld&&a.playing&&booth.channels[0].fader.getValue()==levelBeforeLearn);
+        send("left",{0,0,6,0});
+        check("Original input releases its CUE after learning",!a.cueHeld&&!a.playing);
+        select(1);
+        send("left",{0,0,6,127});
+        panel.pick.onClick();
+        check("Picking an on-screen control leaves live MIDI active",a.cueHeld&&a.playing);
+        send("left",{0,0,6,0});
+        check("MIDI release still reaches the booth while the picker is open",!a.cueHeld&&!a.playing);
+        booth.midiPicker.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+
         auto& left=*panel.findPort("left");
         auto& mixer=*panel.findPort("mixer");
         auto& right=*panel.findPort("replacement-right-port");

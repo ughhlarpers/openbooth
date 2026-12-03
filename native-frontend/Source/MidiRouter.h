@@ -195,7 +195,13 @@ public:
         for(size_t i=0;i<bindings.size();++i){const auto& old=bindings[i];const bool sameModifier=(!old.modifier&&!b.modifier)||(old.modifier&&b.modifier&&*old.modifier==*b.modifier);if(old.inputId!=b.inputId||!sameModifier||old.source.type!=b.source.type||old.source.channel!=b.source.channel)continue;
             if(old.source==b.source&&old.lsb==b.lsb){replace=i;continue;}
             for(int n:{b.source.number,b.lsb})if(n>=0&&(n==old.source.number||n==old.lsb))throw std::runtime_error("MIDI source overlaps an existing 14-bit mapping");}
-        if(!replace&&bindings.size()>=512)throw std::runtime_error("512 mappings is the limit");releaseAll();if(replace)bindings[*replace]=std::move(b);else bindings.push_back(std::move(b));}
+        if(!replace&&bindings.size()>=512)throw std::runtime_error("512 mappings is the limit");
+        if(replace){
+            // Replacing an existing row preserves all unrelated binding indices
+            // and their active control state.
+            releaseBindings([&](size_t index){return index==*replace;});
+            bindings[*replace]=std::move(b);
+        }else bindings.push_back(std::move(b));}
     juce::var save()const{juce::Array<juce::var> rows;const auto packet=[](const MidiPacket& m){return object({{"type",m.type==0?"note":m.type==1?"cc":"pb"},{"channel",m.channel},{"number",m.number},{"threshold",m.value}});};
         for(size_t i=0;i<bindings.size();++i){const auto& b=bindings[i];auto row=packet(b.source);auto* o=row.getDynamicObject();o->setProperty("id",juce::String(static_cast<int>(i)));o->setProperty("target",b.target);if(b.inputId.isNotEmpty())o->setProperty("inputId",b.inputId);o->setProperty("mode",b.mode);o->setProperty("threshold",b.threshold);o->setProperty("sensitivity",b.sensitivity);o->setProperty("invert",b.invert);if(b.fixedDeck)o->setProperty("fixedDeck",true);if(b.lsb>=0)o->setProperty("lsb",b.lsb);if(b.modifier)o->setProperty("modifier",packet(*b.modifier));rows.add(row);}
         return object({{"schemaVersion",1},{"profile",object({{"name",name},{"deckRouting",layered?"layered":"fixed"},{"device",object({{"name","Select MIDI input in Syzygy"}})},{"bindings",rows}})}});}

@@ -235,9 +235,14 @@ public:
             updateConnectButton();
             status.setText(juce::String(ports.size())+" inputs connected. Select an input to map or disconnect it.",juce::dontSendNotification);
         };
-        const auto arm=[this](int kind){router.releaseAll();learning=kind;status.setText(kind==2?"Press the modifier/SHIFT button":"Move the physical control for the selected target",juce::dontSendNotification);};
+        const auto arm=[this](int kind){
+            const auto input=selectedPort();
+            router.releaseInput(input,input==legacyPort);
+            learning=kind;
+            status.setText(kind==2?"Press the modifier/SHIFT button":"Move the physical control for the selected target",juce::dontSendNotification);
+        };
         learn.onClick=[arm]{arm(1);};learnModifier.onClick=[arm]{arm(2);};clearModifier.onClick=[this]{modifier.reset();modifierPort.clear();learnModifier.setButtonText("LEARN SHIFT");};cancel.onClick=[this]{learning=0;status.setText("Learn cancelled",juce::dontSendNotification);};
-        pick.onClick=[this]{router.releaseAll();learning=3;if(pickControl)pickControl();};
+        pick.onClick=[this]{learning=0;if(pickControl)pickControl();};
         remove.onClick=[this]{const auto row=table.getSelectedRow();if(row>=0&&static_cast<size_t>(row)<router.bindings.size()){router.releaseAll();router.bindings.erase(router.bindings.begin()+row);persist();refreshTable();}};
         importButton.onClick=[this]{choose(false);};exportButton.onClick=[this]{choose(true);};
         device.setTooltip("Select each device and Connect. Old unassigned mappings use the first connected device.");learn.setTooltip("Select a target and input mode, then Learn. Learn SHIFT first for a chord. 14-bit CC learns MSB 0-31 with LSB +32.");
@@ -321,7 +326,7 @@ public:
     }
     void consumePacket(const MidiPacket& p,const juce::String& inputId,bool legacyInput){
         if(learning&&(inputId.isEmpty()||inputId==selectedPort())){
-            if(learning==3||(p.type==0&&p.value==0))return;
+            if(p.type==0&&p.value==0)return;
             if(learning==2){
                 if(p.type==2||p.value==0)return;
                 modifier=p;
