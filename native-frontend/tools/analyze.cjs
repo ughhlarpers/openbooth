@@ -17,8 +17,11 @@ worker.on('message',async message=>{
  if(message.t==='syzygy-error'){clearTimeout(timeout);process.exitCode=1;await worker.terminate();return;}
  if(message.t!=='syzygy-result')return;
  clearTimeout(timeout);const r=message.result;
- fs.writeFileSync(destination,JSON.stringify({version:1,revision:4,identity,rate,frames,channels,
-  bpm:r.tempo?.bpm??0,firstBeatSec:r.tempo?.firstBeatSec??0,confidence:r.tempo?.confidence??0,
+ // The desktop accepts a fixed fallback grid. A variable estimate is not
+ // suitable for that grid, but the waveform and key are still useful.
+ const tempo=r.tempo?.variable?null:r.tempo;
+ fs.writeFileSync(destination,JSON.stringify({version:1,revision:5,identity,rate,frames,channels,
+  bpm:tempo?.bpm??0,firstBeatSec:tempo?.firstBeatSec??0,confidence:tempo?.confidence??0,
   key:r.key?.camelot??r.key?.name??'',threeBand:r.peaks?Buffer.from(r.peaks.threeBand).toString('base64'):''}),{flag:'wx'});
  await worker.terminate();
 });

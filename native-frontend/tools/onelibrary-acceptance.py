@@ -220,7 +220,7 @@ assert (fallback['status'] == 'PASS' and fallback['nativeFileRender'] and
         abs(fallback['bpm'] - 120) < .01 and fallback['hotCues'] == 1), fallback
 assert fallback.get('bandsSha256') == imported_hash, 'Timing fallback replaced the imported waveform'
 assert fallback['key'] == unusable_metadata['key']
-analysis_cache = out / 'profile/SyzygyNativePreview/analysis-v1-r4'
+analysis_cache = out / 'profile/SyzygyNativePreview/analysis-v1-r5'
 audio_identity = hashlib.sha256(audio.read_bytes()).hexdigest()
 timing_cache = json.loads((analysis_cache / f'{audio_identity}.timing.json').read_text(encoding='utf-8'))
 assert timing_cache['threeBand'] == '' and abs(timing_cache['bpm'] - 120) < .01

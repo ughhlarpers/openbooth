@@ -18,6 +18,8 @@ If the signaling connection stops responding, Syzygy reconnects to the same room
 
 Offline Solo grid edits take effect as you make them. Reloading the same audio uses the latest grid while Syzygy saves it in the background. These edits are stored in the Syzygy profile.
 
+For tracks without a prepared beatgrid, Syzygy analyzes timing in the background. If two stable sections disagree on tempo, Syzygy keeps the waveform and offers manual grid editing.
+
 Use the large LEVEL knob at the top of a mixer channel to set its level. Double-click for full level. Existing channel fader MIDI mappings operate the same level control.
 
 ## Tempo range and reset
