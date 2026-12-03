@@ -46,7 +46,8 @@ public:
         text<<"\nFresh control lateness p95: "<<number(n["freshControlLatenessMs"]["p95"])<<" ms";
         text<<"\nAudio buffer: "<<number(a["bufferDurationMs"])<<" ms    Queued audio: "<<number(a["queueDurationMs"])<<" ms";
         const auto health=a["engineHealth"];text<<"\nEngine reports: "<<health["starvationEvents"].toString()<<" starved / "<<health["lostTimeEvents"].toString()<<" lost time / "<<health["stretchSteps"].toString()<<" stretch adjustments";
-        text<<"\nGPU usage / end-to-end audio latency: unavailable\n";
+        const auto gpu=p["gpuUtilizationPercent"];
+        text<<"\nGPU (app engine): "<<number(gpu)<<(gpu.isVoid()?"":"%")<<"    End-to-end audio latency: unavailable\n";
         if(auto* rows=r["waveforms"]["decks"].getArray())for(int i=0;i<rows->size();++i){const auto& row=rows->getReference(i);text<<"Deck "<<juce::String(i+1)<<": "<<(static_cast<bool>(row["moving"])?number(row["paintsPerSecond"])+" paints/s":"idle")<<"    ";}
         summary.setText(text,juce::dontSendNotification);if(!detail.hasKeyboardFocus(true))detail.setText(juce::JSON::toString(r,false),false);
     }
