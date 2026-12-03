@@ -481,6 +481,45 @@ struct MidiInputTests {
         panel.reconcileInputs({controller},open);
         check("Cancel stops polling and prevents the returning input from reopening",
               !panel.isTimerRunning()&&panel.ports.empty()&&openAttempts==3&&!a.cueHeld);
+
+        panel.legacyPort=controller.identifier;
+        panel.reconnectInputs={controller,sameName,controller,{"Unstable","Unstable"}};
+        panel.rememberInputs.setToggleState(true,juce::dontSendNotification);
+        panel.saveRememberedInputs();
+        {
+            MidiPanel restarted;
+            juce::StringArray reopened;
+            const auto reopen=[&](const juce::MidiDeviceInfo& info){
+                reopened.add(info.identifier);
+                restarted.ports.push_back(std::make_unique<MidiPanel::InputPort>(restarted,info.identifier));
+                return true;
+            };
+            check("A fresh panel restores only distinct stable inputs and the legacy route",
+                  restarted.rememberInputs.getToggleState()&&restarted.reconnectInputs.size()==2
+                  &&restarted.legacyPort==controller.identifier&&restarted.ports.empty());
+            restarted.reconcileInputs({sameName},reopen);
+            check("Opening the second player first leaves legacy mappings with the missing first player",
+                  reopened.size()==1&&reopened[0]==sameName.identifier&&restarted.legacyPort==controller.identifier);
+            restarted.reconcileInputs({sameName,controller},reopen);
+            check("Both players reopen once even when the driver lists them in reverse",
+                  reopened.size()==2&&reopened[1]==controller.identifier);
+            restarted.forgetInput(controller.identifier);
+            restarted.persistRememberedInputs();
+        }
+        {
+            MidiPanel restarted;
+            check("Disconnect removes just that device from the next launch",
+                  restarted.reconnectInputs.size()==1&&restarted.wantsReconnect(sameName.identifier)
+                  &&!restarted.wantsReconnect(controller.identifier));
+            restarted.rememberInputs.setToggleState(false,juce::dontSendNotification);
+            restarted.saveRememberedInputs();
+        }
+        {
+            MidiPanel restarted;
+            check("Disabling startup reconnect clears the saved devices and keeps polling off",
+                  !restarted.rememberInputs.getToggleState()&&restarted.reconnectInputs.isEmpty()
+                  &&restarted.legacyPort.isEmpty()&&!restarted.isTimerRunning());
+        }
        #endif
         return object({{"status",passed?"PASS":"FAIL"},{"checks",checks},{"capture",report},{"audioDeviceOpened",false},{"midiDeviceOpened",false}});
     }
