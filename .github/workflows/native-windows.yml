@@ -272,6 +272,8 @@ jobs:
           python native-frontend/tools/library-source-gone-acceptance.py --exe "$exe" --out ci-evidence/library-source-gone --refresh-while-missing
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/truncated-analysis-fallback-acceptance.py --exe "$exe" --out ci-evidence/truncated-analysis-fallback
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python native-frontend/tools/library-catalogue-supersession-acceptance.py --exe "$exe" --out ci-evidence/library-catalogue-supersession
           exit $LASTEXITCODE
       - name: Verify headphone isolation and succession in a four-DJ room
         run: |
@@ -318,6 +320,7 @@ jobs:
             ci-evidence/library-source-switch-drag/result.json
             ci-evidence/library-source-gone/result.json
             ci-evidence/truncated-analysis-fallback/result.json
+            ci-evidence/library-catalogue-supersession/result.json
             ci-evidence/superseded-registration/result.json
             ci-evidence/room-code.json
             ci-evidence/room-entry/result.json
