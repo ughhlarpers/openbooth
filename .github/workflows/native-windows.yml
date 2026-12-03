@@ -115,6 +115,20 @@ jobs:
               throw "Missing recording status check: $field"
             }
           }
+      - name: Verify decoded audio is released under mixer activity
+        run: |
+          New-Item -ItemType Directory -Path ci-evidence/pcm-retirement | Out-Null
+          $dir = (Resolve-Path ci-evidence/pcm-retirement).Path
+          $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path $dir 'profile'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $out = Join-Path $dir 'result.json'
+          $proc = Start-Process -FilePath $exe -ArgumentList @('--source-pcm-retirement-test', ('"' + $out + '"')) -WindowStyle Hidden -PassThru
+          if (-not $proc.WaitForExit(30000)) {
+            $proc.Kill()
+            throw 'Source PCM retirement check exceeded 30 seconds'
+          }
+          Get-Content -LiteralPath $out -Raw
+          exit $proc.ExitCode
       - name: Verify recording folder recovery and saved WAV audio
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
