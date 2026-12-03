@@ -108,6 +108,8 @@ CUE inside a deck is transport cue; Shift-CUE sets its point. Central mixer CUE 
 
 REC records the actual programme to stereo Float32 WAV under Documents/Syzygy Recordings, including live mixer and Beat FX. It excludes local master volume and private CUE. STOP REC, STOP AUDIO and normal app closure finalize the file. Opening/writing/finalization happen on background workers. TAKE shows the current or most recent take, keeps warnings visible after you do something else in the booth, and can reveal a saved or partial file. Existing destinations are rejected. The former EXPORT TEST toolbar action remains a finite CLI diagnostic.
 
+In **TAKE**, choose **Change folder** to save future takes elsewhere. **Use default** restores the Documents location. The folder choice is saved locally. If the destination cannot be opened, the panel reports the error and playback continues.
+
 ## Scope and dependencies
 
 - Source-engine previews compile the mixer and deck engine into the application and use JUCE audio device output. The compatibility preview uses a separate hash-pinned engine. Check `engineMode` in the package build manifest.
