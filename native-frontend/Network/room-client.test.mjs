@@ -41,7 +41,15 @@ test('real isolated service: membership, authenticated payload/bulk, reconnect a
     assert.deepEqual(events[0].find(e=>e.t==='relay'),{t:'relay',from:'bbbb',data:forwarded});
     const binary=Buffer.alloc(200003);for(let i=0;i<binary.length;i++)binary[i]=i%251;a.sendBinary('bbbb',binary);await wait(()=>events[1].some(e=>e.t==='binary'));assert.deepEqual(Buffer.from(events[1].find(e=>e.t==='binary').data,'base64'),binary);
     assert.throws(()=>a.relay('outsider',{t:'probe'}));
-    const before=events[0].filter(e=>e.phase==='joined').length;a.reconnect();await wait(()=>events[0].some(e=>e.phase==='reconnecting'));await wait(()=>events[0].filter(e=>e.phase==='joined').length>before);assert.equal(a.host,'aaaa');
+    const before=events[0].filter(e=>e.phase==='joined').length;
+    a.reconnect();
+    // A bridge command in the same input batch must see the connection as
+    // unavailable before the WebSocket's asynchronous close event arrives.
+    assert.equal(a.phase,'reconnecting');
+    a.reconnect();
+    await wait(()=>events[0].filter(e=>e.phase==='joined').length>before);
+    assert.equal(events[0].filter(e=>e.phase==='reconnecting').length,1);
+    assert.equal(a.host,'aaaa');
     a.handoff('bbbb');await wait(()=>a.host==='bbbb'&&b.host==='bbbb');a.stop();await wait(()=>!b.peers.has('aaaa'));assert.equal(b.host,'bbbb');
     await c.start({service:service.url,mode:'join',code,name:'Charlie',peer:'cccc'});await wait(()=>c.phase==='joined'&&b.peers.has('cccc'));assert.equal(c.host,'bbbb');
     b.relay('cccc',{t:'snapshot',peer:'bbbb',decks:[0,1,2,3]});await wait(()=>events[2].some(e=>e.t==='relay'));assert.equal(events[2].find(e=>e.t==='relay').data.t,'snapshot');

@@ -70,7 +70,7 @@ export class RoomClient {
       }
       if(['offer','answer','ice'].includes(m.t))this.acceptDirectSignal(m.from,m.t,m.t==='ice'?m.candidate:m.sdp);
     });
-    ws.on('close',()=>{if(ws!==this.ws||this.closed||epoch!==this.epoch)return;clearTimeout(this.bulkRetry);this.bulk?.terminate();this.bulk=null;this.clearDirect();this.state('reconnecting');this.retry=setTimeout(()=>this.connect(epoch),this.delay);this.delay=Math.min(10000,this.delay*2);});
+    ws.on('close',()=>{if(ws!==this.ws||this.closed||epoch!==this.epoch)return;clearTimeout(this.bulkRetry);this.bulk?.terminate();this.bulk=null;this.clearDirect();if(this.phase!=='reconnecting')this.state('reconnecting');this.retry=setTimeout(()=>this.connect(epoch),this.delay);this.delay=Math.min(10000,this.delay*2);});
   }
   openBulk(epoch){
     clearTimeout(this.bulkRetry);this.bulk?.terminate();const ws=this.bulk=this.socket();ws.on('error',()=>{});
@@ -164,7 +164,14 @@ export class RoomClient {
     }
   }
   handoff(peer){if(this.host!==this.peer||!this.peers.has(peer))throw Error('Only room authority can hand off to a connected peer');this.sendSocket(this.ws,{t:'makehost',peer});}
-  reconnect(){if(!this.closed)this.ws?.terminate();}
+  reconnect(){
+    const ws=this.ws;
+    if(this.closed||!ws||this.phase==='reconnecting')return;
+    // Gate later bridge commands before the socket starts closing, even when
+    // reconnect and another command arrived in the same stdin chunk.
+    this.state('reconnecting');
+    ws.terminate();
+  }
   fail(message){this.stop(false);this.emit({t:'error',message});this.state('failed');}
   stop(notify=true){++this.epoch;this.closed=true;this.clearDirect();clearTimeout(this.retry);clearTimeout(this.bulkRetry);clearTimeout(this.requestTimer);this.abort?.abort();this.ws?.terminate();this.bulk?.terminate();this.ws=this.bulk=null;this.secret=this.creator=this.pkey='';this.peers.clear();if(notify)this.state('offline');}
 }
