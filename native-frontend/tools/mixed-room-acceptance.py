@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import secrets
 import struct
 import subprocess
@@ -18,6 +19,13 @@ import wave
 
 
 PUBLIC_SERVICE = "https://rooms.alexspi.nz"
+
+
+def room_code(value):
+    code = value.strip().upper()
+    if not re.fullmatch(r"[A-Z2-9]{10}", code):
+        raise argparse.ArgumentTypeError("Enter the ten-character test room code")
+    return code
 
 
 def read(path):
@@ -111,10 +119,11 @@ def app_probe(args):
     host = args.role == "host"
     direct = args.path == "direct"
     source = out / "synthetic-track.wav"
-    rendezvous = {} if host else read(args.rendezvous)
+    code_only = args.rendezvous is None
+    rendezvous = read(args.rendezvous) if not host and not code_only else {}
     seconds = 48 if args.succession else 24 if args.recover else 16
-    track = fixture(source, seconds) if host else rendezvous["track"]
-    guest_peer = secrets.token_hex(4) if host else rendezvous["guestPeer"]
+    track = fixture(source, seconds) if host else rendezvous.get("track")
+    guest_peer = rendezvous.get("guestPeer") if not host and not code_only else secrets.token_hex(4)
     config = {
         "service": args.service, "mode": "host" if host else "join",
         "peer": secrets.token_hex(4) if host else guest_peer, "name": f"Syzygy CI {args.role}",
@@ -122,7 +131,7 @@ def app_probe(args):
         "sourcePublicRoom": args.service == PUBLIC_SERVICE, "sourceDirect": direct,
     }
     if not host:
-        config["code"] = rendezvous["room"]
+        config["code"] = args.room_code if code_only else rendezvous["room"]
     write(out / "config.json", config)
     state_path = out / "capture.json"
     commands = []
@@ -230,18 +239,33 @@ def app_probe(args):
         )
         joined = observe("join", lambda s: s.get("recording") and s["session"]["phase"] == "joined")
         if host:
-            write(args.rendezvous, {"room": joined["session"]["room"], "track": track, "guestPeer": guest_peer})
+            if code_only:
+                print(f"Room code: {joined['session']['room']}", flush=True)
+            else:
+                write(args.rendezvous, {"room": joined["session"]["room"], "track": track, "guestPeer": guest_peer})
         host_peer = joined["session"]["authority"]
-        observe("peer clock", lambda s: s["session"]["clockSynced"] and
-                s["session"]["compatiblePeers"] == 1, 30)
+        synced = observe("peer clock", lambda s: s["session"]["clockSynced"] and
+                         s["session"]["compatiblePeers"] == 1, 30)
+        if code_only:
+            session = synced["session"]
+            expected_name = "Syzygy CI guest" if host else "Syzygy CI host"
+            peers = [peer for peer, name in session["names"].items()
+                     if peer != session["peer"] and name == expected_name]
+            assert len(peers) == 1 and (host or peers[0] == host_peer), "Expected the other acceptance probe"
+            if host:
+                guest_peer = peers[0]
         observe("required carrier", lambda s: s["session"]["transportPath"] == args.path, 15)
         load_started = time.monotonic()
         if host:
             issue(t="load", deck=0, source=str(source))
         prepared = observe("shared track", lambda s: s["decks"][0]["ready"] and
-                           s["decks"][0]["identity"] == track["identity"], 20)
+                           (track is None or s["decks"][0]["identity"] == track["identity"]), 20)
         load_to_ready_ms = (time.monotonic() - load_started) * 1000
         deck = prepared["decks"][0]
+        if track is None:
+            assert re.fullmatch(r"[a-f0-9]{64}", deck["identity"])
+            # In code-only mode the final comparison verifies this against the sender's fixture.
+            track = {"identity": deck["identity"], "bytes": 44 + seconds * 24000 * 4}
         assert deck["sharedAnalysis"] is (not host)
         assert deck["analysisWorker"] is host and deck["gridBpm"] > 0 and deck["waveBytes"] > 0
         if not host:
@@ -320,6 +344,8 @@ def alignment_differences(host_samples, guest_samples):
 
 def compare(host_path, guest_path, out, expect_recovery=False, expect_succession=False):
     host, guest = read(host_path), read(guest_path)
+    assert host["status"] == guest["status"] == "PASS"
+    assert (host["role"], guest["role"]) == ("host", "guest")
     for key in ("track", "analysisHash", "gridBpm", "gridOrigin", "path"):
         assert host[key] == guest[key], key
     differences = alignment_differences(host["samples"], guest["samples"])
@@ -392,8 +418,14 @@ def main():
     modes = parser.add_subparsers(dest="role", required=True)
     for role in ("host", "guest", "pair"):
         mode = modes.add_parser(role)
-        for arg in (("exe", "out") if role == "pair" else ("exe", "out", "rendezvous")):
+        for arg in ("exe", "out"):
             mode.add_argument(f"--{arg}", type=lambda value: Path(value).resolve(), required=True)
+        if role == "host":
+            mode.add_argument("--rendezvous", type=Path, help="Write a private fixture invitation instead of printing the room code")
+        if role == "guest":
+            invitation = mode.add_mutually_exclusive_group(required=True)
+            invitation.add_argument("--rendezvous", type=Path)
+            invitation.add_argument("--room-code", type=room_code, help="Code printed by a standalone host probe")
         mode.add_argument("--service", dest="service", default=PUBLIC_SERVICE)
         mode.add_argument("--path", choices=("direct", "relay"), default="relay")
         mode.add_argument("--recover", action="store_true", help="Reconnect the guest and hand off authority during playback")
