@@ -184,14 +184,14 @@ bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,con
     const auto cacheHome=SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","");
     const auto cache = (cacheHome.isEmpty()?File::getSpecialLocation(File::userApplicationDataDirectory):File(cacheHome))
         .getChildFile("SyzygyNativePreview/analysis-v1-r4");
-    if (cache.createDirectory().failed()) throw std::runtime_error("Cannot create native analysis cache");
     const auto jsonFile = cache.getChildFile(result->identity + (result->prepared?".wave.json":".json"));
     std::optional<LocalAnalysis> analysis;
     if(jsonFile.existsAsFile())try{analysis=readLocalAnalysis(jsonFile,*result);}catch(const std::exception&){}
     const bool cacheValid=analysis.has_value();
     if (!cacheValid) {
         if(!allowWorker)return false;
-        const auto temporary = tempRoot.getNonexistentChildFile("analysis", ".json");
+        const TemporaryFile generatedFile(File{},tempRoot.getNonexistentChildFile("analysis", ".json"));
+        const auto& temporary=generatedFile.getFile();
         result->analysisWorkerInvoked=true;
         ChildProcess process;
         const auto node = nodeFile();
@@ -207,8 +207,16 @@ bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,con
         }
         if (process.getExitCode() != 0 || !temporary.existsAsFile()) throw std::runtime_error("Analysis worker failed");
         auto generated=readLocalAnalysis(temporary,*result);check();
-        if (!temporary.moveFileTo(jsonFile)) throw std::runtime_error("Cannot save analysis cache");
         analysis=std::move(generated);
+        // Stage beside the cache entry so publishing never copies directly into a visible JSON file.
+        // Cache persistence is optional once the worker output has been validated.
+        if (cache.createDirectory().wasOk()&&!jsonFile.isDirectory()) {
+            const TemporaryFile staged(jsonFile, cache.getChildFile("analysis-" + Uuid().toString() + ".tmp"));
+            if (temporary.copyFileTo(staged.getFile())) {
+                check();
+                staged.getFile().replaceFileIn(jsonFile);
+            }
+        }
     }
     result->analysisCacheHit=cacheValid;
     result->bands=std::move(analysis->bands);
