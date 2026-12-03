@@ -226,14 +226,6 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
         writeJson(temp.getFile(),profile);
         if(!temp.overwriteTargetFileWithTemporary())throw std::runtime_error("Could not save controller profile");
     }
-    void persist(){try{saveProfile(router.save());}catch(const std::exception& e){status.setText(e.what(),juce::dontSendNotification);}}
-    MidiRouter profileDraft() const {
-        MidiRouter draft;
-        draft.bindings=router.bindings;
-        draft.name=router.name;
-        draft.layered=router.layered;
-        return draft;
-    }
     void addStarterProfile(bool club){
         const auto selected=selectedPort();
         const auto input=findPort(selected)?selected:juce::String{};
@@ -331,7 +323,7 @@ public:
             const auto proposed=name.getText().trim();
             if(proposed.isNotEmpty()&&proposed.length()<=80&&proposed!=router.name){
                 try{
-                    auto draft=profileDraft();
+                    auto draft=router.profileDraft();
                     draft.name=proposed;
                     saveProfile(draft.save());
                     router.name=std::move(draft.name);
@@ -344,9 +336,17 @@ public:
         int id=1;for(const auto& t:targets)target.addItem(t.label,id++);target.setSelectedId(1,juce::dontSendNotification);
         mode.addItemList({"button","trigger","absolute","cc14","relative-2c","relative-offset","relative-signed","jog-speed","jog-2c","jog-offset","jog-signed","jog-position14","center-7bit","state"},1);mode.setSelectedId(1,juce::dontSendNotification);
         target.onChange=[this]{const auto i=target.getSelectedItemIndex();if(i>=0)mode.setSelectedId(targets[static_cast<size_t>(i)].button?1:targets[static_cast<size_t>(i)].jog?9:targets[static_cast<size_t>(i)].encoder?5:3,juce::dontSendNotification);};
+        router.persistDeckAssignment=[this](const juce::var& profile){
+            try{
+                saveProfile(profile);
+                return true;
+            }catch(const std::exception& e){
+                status.setText(e.what(),juce::dontSendNotification);
+                return false;
+            }
+        };
         router.onCdjDeckAssigned=[this](int deck){
             status.setText("Player assigned to deck "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+deck)),juce::dontSendNotification);
-            persist();
             refreshTable();
         };
         table.setModel(this);
@@ -355,7 +355,7 @@ public:
             const bool proposed=layered.getToggleState();
             if(proposed==router.layered)return;
             try{
-                auto draft=profileDraft();
+                auto draft=router.profileDraft();
                 draft.layered=proposed;
                 saveProfile(draft.save());
             }catch(const std::exception& e){
@@ -422,7 +422,7 @@ public:
             if(row<0||row>=getNumRows())return;
             const auto index=static_cast<size_t>(row);
             try{
-                auto draft=profileDraft();
+                auto draft=router.profileDraft();
                 draft.removeBinding(index);
                 saveProfile(draft.save());
             }catch(const std::exception& e){
@@ -550,7 +550,7 @@ public:
                     if(p.number>31)throw std::runtime_error("Learn the MSB controller (0-31) for 14-bit CC");
                     binding.lsb=p.number+32;
                 }
-                auto candidate=profileDraft();
+                auto candidate=router.profileDraft();
                 candidate.bind(binding);
                 // A failed write returns the input to normal routing with its old mapping.
                 learning=0;

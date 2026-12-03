@@ -136,16 +136,19 @@ class MidiRouter {
         const auto affected=[&](const MidiBinding& b){
             return assignedCdjDeck(b)>=0&&(initiatingPlayer(b)||assignedCdjDeck(b)==destination);
         };
-        // End held transport/jog on their previous decks. Keep physical button
-        // ownership so their pending releases cannot operate the new deck.
-        releaseBindings([&](size_t i){return affected(bindings[i]);});
-        for(size_t i=0;i<bindings.size();++i){
-            auto& binding=bindings[i];
+        auto draft=profileDraft();
+        for(auto& binding:draft.bindings){
             if(!affected(binding))continue;
             const int next=initiatingPlayer(binding)?destination:oldDeck;
             binding.target="d"+juce::String(next)+binding.target.substring(2);
-            armPickup(i);
         }
+        if(persistDeckAssignment&&!persistDeckAssignment(draft.save()))return;
+
+        // Release gestures on their old decks only after the new routes are saved.
+        // Keep physical button ownership so pending releases cannot operate a new deck.
+        releaseBindings([&](size_t i){return affected(bindings[i]);});
+        bindings.swap(draft.bindings);
+        for(size_t i=0;i<bindings.size();++i)if(affected(draft.bindings[i]))armPickup(i);
         if(onCdjDeckAssigned)onCdjDeckAssigned(destination);
     }
 public:
@@ -155,6 +158,7 @@ public:
     std::array<int,2> layers{0,1};
     juce::String name="My controller";
     std::function<void(const Event&)> emit;
+    std::function<bool(const juce::var&)> persistDeckAssignment;
     std::function<void(int)> onCdjDeckAssigned;
     std::function<double(const juce::String&)> pickupPosition;
     const MidiTarget* target(const juce::String& id)const{static const auto all=midiTargets();for(const auto& t:all)if(t.id==id)return &t;return nullptr;}
@@ -298,6 +302,13 @@ public:
         }
         bindings.erase(bindings.begin()+static_cast<std::ptrdiff_t>(index));
         return true;
+    }
+    MidiRouter profileDraft() const {
+        MidiRouter draft;
+        draft.bindings=bindings;
+        draft.name=name;
+        draft.layered=layered;
+        return draft;
     }
     juce::var save()const{juce::Array<juce::var> rows;const auto packet=[](const MidiPacket& m){return object({{"type",m.type==0?"note":m.type==1?"cc":"pb"},{"channel",m.channel},{"number",m.number},{"threshold",m.value}});};
         for(size_t i=0;i<bindings.size();++i){const auto& b=bindings[i];auto row=packet(b.source);auto* o=row.getDynamicObject();o->setProperty("id",juce::String(static_cast<int>(i)));o->setProperty("target",b.target);if(b.inputId.isNotEmpty())o->setProperty("inputId",b.inputId);o->setProperty("mode",b.mode);o->setProperty("threshold",b.threshold);o->setProperty("sensitivity",b.sensitivity);o->setProperty("invert",b.invert);if(b.fixedDeck)o->setProperty("fixedDeck",true);if(b.lsb>=0)o->setProperty("lsb",b.lsb);if(b.modifier)o->setProperty("modifier",packet(*b.modifier));rows.add(row);}

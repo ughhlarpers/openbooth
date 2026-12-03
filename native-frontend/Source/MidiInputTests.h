@@ -34,7 +34,7 @@ struct MidiInputTests {
         own.inputId="left";
         own.source={0,0,100,0};
         panel.router.bind(own);
-        panel.persist();
+        panel.saveProfile(panel.router.save());
         preset(1,1,1);
         check("Deck A maps while preserving manual quantize",panel.router.bindings.size()==64&&panel.router.bindings[0].source.number==100);
         preset(2,2,2);
@@ -180,6 +180,33 @@ struct MidiInputTests {
         send("right",{0,1,0x17,127});
         send("right",{1,1,0x10,82});
         check("Old deck jog is held before assigning the player away",b.jog.active());
+        send("left",{0,0,0x01,127});
+        const auto beforeAssignment=panel.router.save();
+        const auto savedBeforeAssignment=profile.loadFileAsString();
+        panel.profileFile=profile.getChildFile("blocked-assignment.json");
+        send("right",{0,1,0x14,127});
+        send("right",{0,1,0x1b,127});
+        panel.profileFile=profile;
+        const bool assignmentKeptBothPlayers=playsDeck("left",0)&&playsDeck("right",1);
+        check("Failed CDJ reassignment preserves both live and saved routes",
+              assignmentKeptBothPlayers
+              &&juce::JSON::toString(panel.router.save())==juce::JSON::toString(beforeAssignment)
+              &&profile.loadFileAsString()==savedBeforeAssignment
+              &&panel.status.getText().contains("Could not create MIDI profile folder"));
+        check("Failed CDJ reassignment preserves held CUE and scratch",
+              a.cueHeld&&a.playing&&b.jog.active()&&b.jog.scratch()&&!a.jog.active());
+        send("right",{0,1,0x14,0});
+        send("right",{0,1,0x1b,127});
+        check("A rejected assignment consumes the pad until physical release",
+              !b.wave.hotCues[0]);
+        send("right",{0,1,0x1b,0});
+        send("left",{0,0,0x01,0});
+        check("Original CUE still releases after failed CDJ reassignment",!a.cueHeld&&!a.playing);
+        if(!assignmentKeptBothPlayers){
+            panel.router.load(beforeAssignment);
+            send("right",{0,1,0x17,127});
+            send("right",{1,1,0x10,82});
+        }
         send("right",{0,1,0x14,127});
         send("right",{0,1,0x1b,127});
         check("Occupied assignment swaps CDJ players",playsDeck("left",1)&&playsDeck("right",0));
