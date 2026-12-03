@@ -40,9 +40,18 @@ bool Booth::leaveShared(){
         soloImported[i]=true;soloImportAfter[i]=native;
     }
     sharedTracks=false;soloTimeline=std::move(imported);soloLoopStages=std::move(loops);soloProjectedAt={};
+    const bool helperFailed=shared->connectionStatus()["phase"].toString()=="failed";
     shared->disconnect();sharedAssets.clear();publications.clear();requestedAssets.clear();localPreparing={};pendingSharedGrids={};sharedJog={};localJog={};
+    if(helperFailed){
+        const auto transfers=tempRoot.getChildFile("shared-transfers");
+        if(transfers.isDirectory()&&!transfers.isSymbolicLink()){
+            const auto quarantine=tempRoot.getChildFile("shared-transfers-failed-"+Uuid().toString());
+            if(transfers.moveFileTo(quarantine))
+                jobs.addJob(new Job([quarantine]{if(quarantine.isDirectory()&&!quarantine.isSymbolicLink())quarantine.deleteRecursively();}),true);
+        }
+    }
     {ScopedValueSetter<bool> suppress(applyingShared,true);for(auto& d:decks)if(!d.track)d.unload.onClick();}
-    tickSoloSync();refreshSyncControls();fxGridSent=false;if(audioReady)startTimerHz(60);status.setText("Offline Solo - playback retained",dontSendNotification);return true;
+    tickSoloSync();refreshSyncControls();fxGridSent=false;if(audioReady)startTimerHz(60);refreshRoom();status.setText("Offline Solo - playback retained",dontSendNotification);return true;
 }
 
 bool Booth::roomEntryAllowed(){
