@@ -332,7 +332,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         addChildComponent(retryTransfer);retryTransfer.setTooltip("Try downloading this shared track again");retryTransfer.onClick=[this]{if(onRetryTransfer)onRetryTransfer();};
         addChildComponent(grid);overview.overview=true;cue.setRange(0,1,.001);cue.setTextBoxStyle(Slider::TextBoxRight,false,65,20);cue.setNumDecimalPlacesToDisplay(3);
         cue.onValueChange=[this]{seek(cue.getValue());};overview.onSeek=[this](double value){seek(value);};
-        title.setText("No track loaded",dontSendNotification);metadata.setText("Load a file or browse a rekordbox USB",dontSendNotification);cueLabel.setText("POSITION",dontSendNotification);
+        title.setText("No track loaded",dontSendNotification);cueLabel.setText("POSITION",dontSendNotification);
         usb.onClick=[this]{if(onUsb)onUsb();};
         vinyl.setClickingTogglesState(true);vinyl.setToggleState(true,dontSendNotification);vinyl.setTooltip("VINYL on: top touch scratches; off: platter bends pitch");
         minus.setTooltip("Smooth nudge slower; Shift for fine bend");plus.setTooltip("Smooth nudge faster; Shift for fine bend");
@@ -373,7 +373,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
                 const auto modifiers=ModifierKeys::getCurrentModifiersRealtime();
                 activateHot(i,modifiers.isCtrlDown(),modifiers.isShiftDown());};}
         unload.onClick=[this]{if(jog.active())return;pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();retryTransfer.setVisible(false);loadError.clear();metadata.setTooltip({});wave.endGesture();++generation;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();if(onUnload)onUnload();track.reset();playing=false;cueHeld=cueWasPlaying=false;engineReady=false;wave.clearWaveData();overview.clearWaveData();
-            wave.duration=overview.duration=0;wave.hotCues={};overview.hotCues={};hotLoopEnds={};hotLabels={};applyCuePoint(0);settingGrid=true;grid.setGrid({});settingGrid=false;grid.setEnabled(false);metadata.setText("Load a file or browse a rekordbox USB",dontSendNotification);wave.loopActive=false;play.setButtonText("PLAY");title.setText("No track loaded",dontSendNotification);
+            wave.duration=overview.duration=0;wave.hotCues={};overview.hotCues={};hotLoopEnds={};hotLabels={};applyCuePoint(0);settingGrid=true;grid.setGrid({});settingGrid=false;grid.setEnabled(false);metadata.setText({},dontSendNotification);wave.loopActive=false;wave.status=syzygy::Waveform::dropHint;play.setButtonText("PLAY");title.setText("No track loaded",dontSendNotification);
             cue.setRange(0,1);cue.setValue(0,dontSendNotification);repaint();};
     }
     void applyCuePoint(double value){cuePoint=jlimit(0.,track?track->duration:0.,value);cueButton.setTooltip("Cue at "+String(cuePoint,3)+" s; hold to audition, Shift-click sets at playhead");}
@@ -2351,7 +2351,12 @@ public:
                 }
                 pass&=valid;rows.add(syzygy::object({{"fx",effects},{"width",size.x},{"height",size.y},{"single",single},{"grid",grid},{"pass",valid},{"waveHeight",booth->decks[0].wave.getHeight()},{"faderHeight",minFaderHeight}}));
             }
-            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows}}));if(!pass)setApplicationReturnValue(1);quit();return;
+            auto& deck=booth->decks[0];
+            deck.wave.status.clear();
+            deck.unload.onClick();
+            const bool ejectRestoresDropHint=deck.wave.status==syzygy::Waveform::dropHint&&deck.metadata.getText().isEmpty();
+            pass&=ejectRestoresDropHint;
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows},{"ejectRestoresDropHint",ejectRestoresDropHint}}));if(!pass)setApplicationReturnValue(1);quit();return;
         }
         if(args.size()==2&&args[0]=="--library-drag-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());auto& library=booth->library;const File output(args[1]);

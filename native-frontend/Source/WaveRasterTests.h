@@ -2,6 +2,21 @@
 inline var waveRasterTests(const File& out){
     out.createDirectory();Array<var> rows;bool passed=true;
     const auto render=[](syzygy::Waveform& wave,float scale){Image image(Image::RGB,static_cast<int>(std::ceil(wave.getWidth()*scale)),static_cast<int>(std::ceil(wave.getHeight()*scale)),true,SoftwareImageType());Graphics g(image);g.addTransform(AffineTransform::scale(scale));wave.paint(g);return image;};
+    syzygy::Waveform compact;
+    compact.setSize(304,21);
+    const auto hasText=[](const Image& image) {
+        auto background=image.getPixelAt(0,0);
+        for(int y=0;y<image.getHeight();++y)
+            for(int x=0;x<image.getWidth();++x)
+                if(image.getPixelAt(x,y)!=background)return true;
+        return false;
+    };
+    const bool showsDropHint=hasText(render(compact,1));
+    compact.status="Preparing track in background...";
+    const bool showsStatus=hasText(render(compact,1));
+    compact.overview=true;
+    const bool quietOverview=!hasText(render(compact,1));
+    passed&=showsDropHint&&showsStatus&&quietOverview;
     const auto compare=[&](syzygy::Waveform& wave,float scale,const String& label){wave.rasterEnabled=false;const auto original=render(wave,scale);wave.rasterEnabled=true;const auto raster=render(wave,scale);int maximum=0,changed=0;double total=0;
         for(int y=0;y<raster.getHeight();++y)for(int x=0;x<raster.getWidth();++x){const auto a=original.getPixelAt(x,y),b=raster.getPixelAt(x,y);const int error=jmax(std::abs(a.getRed()-b.getRed()),std::abs(a.getGreen()-b.getGreen()),std::abs(a.getBlue()-b.getBlue()));maximum=jmax(maximum,error);total+=error;changed+=error!=0;}
         const bool same=maximum==0;passed&=same;rows.add(syzygy::object({{"case",label},{"scale",scale},{"maximumChannelError",maximum},{"changedPixels",changed},{"meanMaximumChannelError",total/(raster.getWidth()*raster.getHeight())},{"pass",same}}));
@@ -123,6 +138,7 @@ inline var waveRasterTests(const File& out){
         {"buildsRestored",static_cast<juce::int64>(limitRestoredBuilds)},
         {"restoredMaximumChannelError",limitError},{"pass",limitOk}});
     return syzygy::object({{"waveformCapacityCycles",memory},
+        {"compactPlaceholder",syzygy::object({{"showsDropHint",showsDropHint},{"showsStatus",showsStatus},{"quietOverview",quietOverview}})},
         {"rasterPolicy",policyReport},{"rasterLimit",limitReport},
         {"status",passed?"PASS":"FAIL"},{"rows",rows},{"scope","Original path geometry versus rasterized waveform on software image targets at 1x/1.25x/1.5x/2x; band/RGB, overlays, track replacement, resize and unload. No audio device or physical display acceptance."}});
 }
