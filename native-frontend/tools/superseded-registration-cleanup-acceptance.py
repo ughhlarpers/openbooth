@@ -1,5 +1,5 @@
 """Superseded pre-registration assets must release their temporary analysis/PCM."""
-import argparse, hashlib, importlib, json, os, pathlib, subprocess, time
+import argparse, array, hashlib, importlib, json, os, pathlib, struct, subprocess, time
 
 probe = importlib.import_module("mixed-analysis-playback-acceptance")
 prepared = importlib.import_module("shared-track-replacement-acceptance").prepared
@@ -18,6 +18,31 @@ def report(booth):
 
 def deck(booth):
     return report(booth)["decks"][0]
+
+def read_float_wav(path):
+    data = path.read_bytes()
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        raise AssertionError("programme is not RIFF/WAVE")
+    at = 12
+    fmt = payload = None
+    while at + 8 <= len(data):
+        chunk = data[at:at + 4]
+        size = struct.unpack_from("<I", data, at + 4)[0]
+        body = at + 8
+        if chunk == b"fmt ":
+            fmt = struct.unpack_from("<HHIIHH", data, body)
+        elif chunk == b"data":
+            payload = data[body:body + size]
+            break
+        at = body + size + (size & 1)
+    if fmt is None or payload is None:
+        raise AssertionError("programme WAV has no fmt/data")
+    audio_format, channels, rate, _, _, bits = fmt
+    if audio_format != 3 or bits != 32:
+        raise AssertionError(f"unexpected programme format {audio_format}/{bits}")
+    samples = array.array("f")
+    samples.frombytes(payload[:len(payload) // 4 * 4])
+    return channels, rate, samples
 
 def files(temp):
     return sorted(str(p.relative_to(temp)) for p in temp.rglob("*")
@@ -87,6 +112,29 @@ with (out / "service.log").open("w", encoding="utf-8") as log:
             evidence["cycles"].append({"cycle": cycle, "first": first_id, "winner": winner_id,
                 "firstNewFiles": first_new, "afterFiles": after, "counts": counts,
                 "recordingFrames": accepted_after, "guestDeck": deck(guest), "hostDeck": deck(host)})
+        guest.command(t="play", deck=0)
+        probe.wait_for(lambda: all(deck(b)["nativePlaying"] for b in booths), "winning track playing")
+        time.sleep(1.0)
+        for booth in booths:
+            booth.command(t="finish-probe")
+        for booth in booths:
+            assert booth.process.wait(timeout=20) == 0
+            final = booth.report()
+            assert final["status"] == "CAPTURED" and not final["errors"]
+            wav = out / (booth.name + ".wav")
+            channels, rate, samples = read_float_wav(wav)
+            frames = len(samples) // channels
+            report = final["recordingReport"]
+            peak = max((abs(v) for v in samples), default=0.0)
+            rms = (sum(v * v for v in samples) / max(1, len(samples))) ** .5
+            assert channels == 2 and rate > 0 and frames > 0
+            assert peak > .01 and rms > .001, (peak, rms)
+            assert frames == report["writtenFrames"], (frames, report["writtenFrames"])
+            assert report["droppedFrames"] == 0 and not report["sourceInterrupted"], report
+            evidence.setdefault("finalWavs", {})[booth.name] = {
+                "channels": channels, "rate": rate, "frames": frames, "writtenFrames": report["writtenFrames"],
+                "peak": peak, "rms": rms, "droppedFrames": report["droppedFrames"],
+                "status": final["status"]}
         evidence.update(status="PASS", baseline=baseline)
     except Exception as error:
         evidence["error"] = repr(error)
