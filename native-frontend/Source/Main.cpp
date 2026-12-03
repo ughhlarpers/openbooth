@@ -1515,20 +1515,48 @@ public:
             }),true);
         }
     }
-    static bool validSavedGridTiming(double bpm,double origin){
-        return std::isfinite(bpm)&&bpm>=20&&bpm<=400&&std::isfinite(origin);
-    }
     std::optional<syzygy::Grid> savedGrid(const Track& track){
         const auto path=gridPath(track.soloIdentity());
+        const auto timeLimit=std::max(172800.,track.duration+86400.);
+        const auto validTime=[timeLimit](double time){
+            return std::isfinite(time)&&std::abs(time)<=timeLimit;
+        };
+        const auto validTiming=[&](double bpm,double origin){return bpm>=20&&bpm<=400&&validTime(origin);};
         if(const auto pending=pendingGridSaves.find(path.getFullPathName());pending!=pendingGridSaves.end()){
             const auto& grid=*pending->second.grid;
-            return validSavedGridTiming(grid.bpm,grid.origin)?std::optional{grid}:std::nullopt;
+            return validTiming(grid.bpm,grid.origin)?std::optional{grid}:std::nullopt;
         }
-        if(!path.existsAsFile())return {};
-        try{const auto v=syzygy::readJson(path);const double bpm=v["bpm"],origin=v["origin"];if(!validSavedGridTiming(bpm,origin))return {};
-            syzygy::Grid g{bpm,origin,{},static_cast<bool>(v["variable"])};if(auto* b=v["beats"].getArray())for(const auto& x:*b){const double n=x;if(!std::isfinite(n)||(!g.beats.empty()&&n<=g.beats.back()))return {};g.beats.push_back(n);}
-            return g;
-        }catch(...) {return {};}}
+
+        constexpr int maxGridBytes=16*1024*1024;
+        constexpr int maxGridBeats=500000;
+        FileInputStream input(path);
+        if(!input.openedOk()||input.getTotalLength()>maxGridBytes)return {};
+        MemoryBlock bytes;
+        if(input.readIntoMemoryBlock(bytes,maxGridBytes+1)>maxGridBytes||input.getStatus().failed())return {};
+        var value;
+        if(JSON::parse(String::createStringFromData(bytes.getData(),static_cast<int>(bytes.getSize())),value).failed()
+           ||!value.isObject())return {};
+        if(!syzygy::eventNumber(value["bpm"])||!syzygy::eventNumber(value["origin"])||
+           !value["variable"].isBool()||!validTiming(value["bpm"],value["origin"]))return {};
+
+        syzygy::Grid saved{static_cast<double>(value["bpm"]),static_cast<double>(value["origin"]),{},
+                           static_cast<bool>(value["variable"])};
+        const auto* beats=value["beats"].getArray();
+        if(!saved.variable){
+            // Older constant-grid files omit the beat array.
+            if(value.hasProperty("beats")&&(!beats||!beats->isEmpty()))return {};
+            return saved;
+        }
+        if(!beats||beats->size()<2||beats->size()>maxGridBeats)return {};
+        saved.beats.reserve(static_cast<size_t>(beats->size()));
+        for(const auto& entry:*beats){
+            const double beat=entry;
+            if(!syzygy::eventNumber(entry)||!validTime(beat)||
+               (!saved.beats.empty()&&beat<=saved.beats.back()))return {};
+            saved.beats.push_back(beat);
+        }
+        return saved;
+    }
     void restoreGrid(size_t i){auto& d=decks[i];if(auto grid=savedGrid(*d.track)){
         d.settingGrid=true;d.grid.value=std::move(*grid);d.grid.notify();d.settingGrid=false;
     }}
@@ -3324,10 +3352,46 @@ public:
                         const bool restoredFromDisk=writesRetired&&deck.grid.value.variable&&
                             std::abs(deck.grid.value.origin-latestGrid.origin)<1.e-9&&deck.grid.value.beats.size()==latestGrid.beats.size()&&
                             std::equal(deck.grid.value.beats.begin(),deck.grid.value.beats.end(),latestGrid.beats.begin(),[](double a,double b){return std::abs(a-b)<1.e-9;});
-                        const bool pass=gesturesPass&&coalesced&&beforeFlush&&whileWriting&&diskStillOld&&newerWins&&restoredFromDisk;
+                        const auto gridFile=booth->gridPath(deck.track->soloIdentity());
+                        const auto validGridText=gridFile.loadFileAsString();
+                        const syzygy::Grid base{124,.125,{},false};
+                        const auto restore=[&]{
+                            deck.settingGrid=true;
+                            deck.grid.setGrid(base);
+                            deck.settingGrid=false;
+                            booth->restoreGrid(1);
+                        };
+                        const std::array malformedGrids{
+                            R"({"bpm":128,"origin":null,"variable":false})",
+                            R"({"bpm":"128","origin":0.25,"variable":false})",
+                            R"({"bpm":128,"origin":0.25,"variable":"true","beats":[0.25,0.75]})",
+                            R"({"bpm":128,"origin":0.25,"variable":true,"beats":[null,0.75]})",
+                            R"({"bpm":128,"origin":0.25,"variable":true,"beats":[0.25]})",
+                            R"({"bpm":128,"origin":0.25,"variable":false,"beats":[0.25,0.75]})",
+                            R"({"bpm":128,"origin":0.25,"variable":true,"beats":"0.25,0.75"})",
+                            R"({"bpm":128,"origin":1e200,"variable":false})"
+                        };
+                        int rejectedGrids=0;
+                        for(const auto* malformed:malformedGrids){
+                            if(!gridFile.replaceWithText(malformed))break;
+                            restore();
+                            if(deck.grid.value.bpm==base.bpm&&deck.grid.value.origin==base.origin&&
+                               !deck.grid.value.variable&&deck.grid.value.beats.empty()&&
+                               gridFile.loadFileAsString()==malformed)
+                                ++rejectedGrids;
+                        }
+                        const bool legacyWritten=gridFile.replaceWithText(R"({"bpm":128,"origin":0.25,"variable":false})");
+                        restore();
+                        const bool restoredConstant=legacyWritten&&deck.grid.value.bpm==128&&
+                            deck.grid.value.origin==.25&&!deck.grid.value.variable&&deck.grid.value.beats.empty();
+                        const bool savedGridRestored=gridFile.replaceWithText(validGridText);
+                        restore();
+                        const bool pass=gesturesPass&&coalesced&&beforeFlush&&whileWriting&&diskStillOld&&newerWins
+                            &&restoredFromDisk&&rejectedGrids==static_cast<int>(malformedGrids.size())
+                            &&restoredConstant&&savedGridRestored;
                         {FileOutputStream image(out.withFileExtension("png"));PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),image);}
                         booth->stopAudio();
-                        syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"scrubWithoutSeeks",scrub},{"scrubRelease",release},{"gridDragLiveWithoutTransport",grid},{"gridGestureUndo",undo},{"manualLoop",loop},{"reloopRetainsBounds",reloop},{"loopBoundaryDragWithoutSeeks",boundary},{"variableGridJump",variable&&roundTrip},{"gridSavesCoalesced",coalesced},{"recentGridBeforeFlush",beforeFlush},{"recentGridDuringWrite",whileWriting},{"olderGridStillOnDisk",diskStillOld},{"newerGridWins",newerWins},{"restoredLatestGridFromDisk",restoredFromDisk}}));
+                        syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"scrubWithoutSeeks",scrub},{"scrubRelease",release},{"gridDragLiveWithoutTransport",grid},{"gridGestureUndo",undo},{"manualLoop",loop},{"reloopRetainsBounds",reloop},{"loopBoundaryDragWithoutSeeks",boundary},{"variableGridJump",variable&&roundTrip},{"gridSavesCoalesced",coalesced},{"recentGridBeforeFlush",beforeFlush},{"recentGridDuringWrite",whileWriting},{"olderGridStillOnDisk",diskStillOld},{"newerGridWins",newerWins},{"restoredLatestGridFromDisk",restoredFromDisk},{"malformedGridFilesRejected",rejectedGrids},{"legacyConstantGridRestored",restoredConstant}}));
                         if(!pass)setApplicationReturnValue(1);
                         quit();
                     };
