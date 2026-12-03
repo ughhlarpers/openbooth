@@ -180,6 +180,41 @@ def native_render(source, track_id, expected_cues, label, expected_tracks=2):
 checks['native-usb-drag-render'] = native_render(root, track['id'], 1, 'one')
 assert stamp(root) == before
 
+wave_missing = out / 'prepared-without-wave'
+shutil.copytree(root, wave_missing)
+analysis = wave_missing / 'PIONEER/USBANLZ/track.DAT'
+data = analysis.read_bytes()
+wave_offset = 12 + struct.unpack_from('>I', data, 20)[0]
+assert data[wave_offset:wave_offset + 4] == b'PWV7'
+wave_end = wave_offset + struct.unpack_from('>I', data, wave_offset + 8)[0]
+data = data[:wave_offset] + data[wave_end:]
+analysis.write_bytes(data[:8] + struct.pack('>I', len(data)) + data[12:])
+wave_missing_before = stamp(wave_missing)
+run([*adapter, 'track', wave_missing, track['contentId'], out / 'grid-only-preparation.json'])
+grid_only = read('grid-only-preparation.json')
+assert grid_only['prepared'] and grid_only['bpm'] == 120 and not grid_only['threeBand'] and not grid_only['rgb']
+assert grid_only['hotCues'][0]['timeSec'] == 1.5
+
+# Analyze the identical audio as a standalone file, then take the USB path.
+standalone = out / 'standalone-tone.wav'
+shutil.copyfile(wave_missing / 'Contents/tone.wav', standalone)
+run([exe, '--capture', out / 'standalone-tone.png', standalone])
+seed_report = read('standalone-tone.json')
+assert seed_report['analysisWorkerInvoked'] and not seed_report['cacheHit'] and seed_report['gridBpm'] != 120
+cache = out / 'profile/SyzygyNativePreview/analysis-v1-r6'
+identity = hashlib.sha256(standalone.read_bytes()).hexdigest()
+full_cache = cache / f'{identity}.json'
+cached_bytes = full_cache.read_bytes()
+cached_wave = base64.b64decode(json.loads(cached_bytes)['threeBand'], validate=True)
+run([exe, '--usb-capture', out / 'grid-only-cached.png', wave_missing, track['id']])
+cached_usb = read('grid-only-cached.json')
+assert cached_usb['status'] == 'PASS' and cached_usb['analysisCacheHit'] and not cached_usb['analysisWorkerInvoked'], cached_usb
+assert cached_usb['prepared'] and cached_usb['bpm'] == 120 and cached_usb['hotCues'] == 1
+assert cached_usb['key'] == grid_only['key'] and cached_usb['bandsSha256'] == hashlib.sha256(cached_wave).hexdigest()
+assert full_cache.read_bytes() == cached_bytes and not (cache / f'{identity}.wave.json').exists()
+assert stamp(wave_missing) == wave_missing_before
+checks['prepared-grid-reuses-full-cache-wave'] = dict(bpm=120, hotCues=1, cacheHit=True, usbReadOnly=True)
+
 def duplicate_beat(path):
     data = bytearray(path.read_bytes())
     assert data[12:16] == b'PQTZ'
