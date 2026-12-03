@@ -2,6 +2,7 @@
 #include "MusicalGrid.h"
 #include <cmath>
 #include <algorithm>
+#include <limits>
 namespace syzygy {
 namespace {
 bool usable(const SyncDeck& d){return d.loaded&&std::isfinite(d.bpm)&&d.bpm>0&&std::isfinite(d.rate)&&d.rate!=0;}
@@ -16,7 +17,8 @@ double SyncPolicy::quantizedAt(double candidate,double origin,double beatMs,Laun
     const auto interval=beatMs*beats;
     return origin+std::ceil((candidate-origin)/interval)*interval;
 }
-std::optional<double> SyncPolicy::scheduleAt(LaunchQuantization mode,const Grid* grid)const{
+std::optional<double> SyncPolicy::scheduleAt(LaunchQuantization mode,const Grid* grid,
+                                             std::optional<SyncLoopBounds> loop)const{
     if(!std::isfinite(now)||!std::isfinite(horizon)||horizon<0)return {};
     const auto candidate=now+horizon;
     if(!std::isfinite(candidate))return {};
@@ -28,11 +30,43 @@ std::optional<double> SyncPolicy::scheduleAt(LaunchQuantization mode,const Grid*
         const double projected=d.anchorPosition+(candidate-d.anchorSession)*.001*d.rate;
         if(!std::isfinite(projected))return {};
         const double direction=std::copysign(1.,d.rate);
-        const double beat=grid->beatAt(projected);
-        if(!std::isfinite(beat))return {};
-        const double boundary=direction*quantizedAt(direction*beat,0.,1.,mode);
-        const double result=d.anchorSession+(grid->timeAt(boundary)-d.anchorPosition)/d.rate*1000.;
-        return std::isfinite(result)?std::optional<double>(std::max(candidate,result)):std::nullopt;
+        const auto boundaryAt=[&](double travel,bool pastBoundary=false){
+            double beat=direction*grid->beatAt(direction*travel);
+            if(!std::isfinite(beat))return std::numeric_limits<double>::quiet_NaN();
+            if(pastBoundary)beat=std::nextafter(beat,std::numeric_limits<double>::infinity());
+            return direction*grid->timeAt(direction*quantizedAt(beat,0.,1.,mode));
+        };
+        double travel=direction*projected;
+        double distance=0;
+        if(loop){
+            const double length=loop->end-loop->start;
+            if(!std::isfinite(length)||length<=0)return {};
+            // In direction-of-travel coordinates the playhead always advances.
+            // The forward loop excludes its end. Reverse excludes the same
+            // track endpoint, which is the entry edge in these coordinates.
+            const bool forward=direction>0;
+            // The renderer can fold a reverse deck above the loop before it
+            // enters the repeating span. That lead-in is not periodic.
+            if(!forward&&projected>=loop->end)return candidate;
+            const double entry=forward?loop->start:-loop->end;
+            const double exit=forward?loop->end:-loop->start;
+            const bool wrapped=forward?travel>=exit:travel>exit;
+            if(wrapped)travel=entry+std::fmod(travel-exit,length);
+            const auto inPass=[&](double boundary){return forward?boundary<exit:boundary<=exit;};
+            const double boundary=boundaryAt(travel,wrapped&&!forward&&travel==entry);
+            if(!std::isfinite(boundary))return {};
+            if(inPass(boundary))distance=boundary-travel;
+            else{
+                const double next=boundaryAt(entry,!forward);
+                if(!std::isfinite(next))return {};
+                // Some short or unaligned loops never contain this division.
+                if(!inPass(next))return candidate;
+                distance=(exit-travel)+(next-entry);
+            }
+        }else distance=boundaryAt(travel)-travel;
+        if(!std::isfinite(distance))return {};
+        const double result=candidate+std::max(0.,distance)*1000./std::abs(d.rate);
+        return std::isfinite(result)?std::optional<double>(result):std::nullopt;
     }
     const auto origin=d.anchorSession+(d.origin-d.anchorPosition)/d.rate*1000;
     const auto result=quantizedAt(candidate,origin,60000/(d.bpm*std::abs(d.rate)),mode);
