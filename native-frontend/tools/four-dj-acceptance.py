@@ -105,7 +105,12 @@ def sample_carrier_after_timeout(names,seconds=3.0):
 
 def collect_failure_diagnostics(names,label,reason):
  reports={n:read_now(n) for n in names}
- return route_diagnostics.build(reports,sample_carrier_after_timeout(names),expected_path,label,reason)
+ result=route_diagnostics.build(reports,sample_carrier_after_timeout(names),expected_path,label,reason)
+ injected=[value.strip() for value in os.environ.get('SYZYGY_TEST_WITHHOLD_DIRECT','').split(',') if value.strip()]
+ if injected:
+  result['injectedFault']={'kind':'withheld-direct-setup','pair':injected,
+                           'source':'isolated room-test-service proxy'}
+ return result
 
 def gated_wait(names,label,test,seconds=15):
  global failure_diagnostics
