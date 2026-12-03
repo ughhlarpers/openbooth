@@ -119,6 +119,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--direct", action="store_true")
     parser.add_argument("--show", choices=("a", "b"))
+    parser.add_argument("--expect-progress", action="store_true")
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("This rehearsal currently uses the Windows desktop package")
@@ -171,6 +172,7 @@ def main():
                                         position=old["rawPosition"], loop=r["messageLoop"],
                                         loadPending=new["analysisInFlight"] or new["localPreparing"],
                                         analysisHash=new["analysisHash"],
+                                        loadLabel=new["metadata"],
                                         secondReady=new["ready"], session=r["session"]["transportPath"]))
 
             def hold(stage, seconds):
@@ -190,12 +192,23 @@ def main():
             wait_for(lambda: both(lambda r: r["decks"][0]["nativePlaying"] and
                                    r["decks"][0]["rawPosition"] > .5), "prepared deck playing")
             hold("prepared", 2)
+            if args.expect_progress:
+                a.command(t="hold-shared-preparation", deck=1)
+                wait_for(lambda: a.report()["commandId"] == len(a.commands),
+                         "receiver preparation test gate armed")
             began = time.monotonic()
             b.command(t="load", deck=1, source=str(incoming))
+            preparation_released = False
 
             def loaded():
+                nonlocal preparation_released
                 record_sample("loading")
                 rs = reports()
+                if args.expect_progress and rs["a"]["preparationHeld"] and not preparation_released:
+                    incoming_deck = rs["a"]["decks"][1]
+                    assert incoming_deck["metadata"] == "Preparing shared track..." and not incoming_deck["ready"]
+                    a.command(t="release-shared-preparation")
+                    preparation_released = True
                 return rs if all(r["decks"][1]["ready"] and
                                  r["decks"][1]["gridBpm"] > 0 and
                                  r["decks"][1]["waveBytes"] > 0 for r in rs.values()) else None
@@ -211,6 +224,14 @@ def main():
             assert abs(sender["gridBpm"] - 120) < .1
             assert (sender["gridBpm"], sender["gridOrigin"], sender["waveBytes"]) == (
                 receiver["gridBpm"], receiver["gridOrigin"], receiver["waveBytes"])
+            progress = []
+            if args.expect_progress:
+                prefix = "Receiving shared track "
+                progress = sorted({int(row["loadLabel"][len(prefix):-1]) for row in samples
+                                   if row["client"] == "a" and row["loadLabel"].startswith(prefix)})
+                assert len(progress) >= 3 and 0 < progress[0] < progress[-1] < 100, progress
+                assert any(row["client"] == "a" and row["loadLabel"] == "Preparing shared track..." for row in samples)
+                assert not receiver["metadata"].startswith(("Receiving shared track", "Preparing shared track"))
             hold("both-loaded", 1)
             b.command(t="play", deck=1)
             wait_for(lambda: both(lambda r: r["decks"][1]["nativePlaying"]), "both decks playing")
@@ -245,7 +266,7 @@ def main():
             result = dict(status="PASS", buildSha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
                           visibleBooth=args.show, transport="direct" if args.direct else "relay",
                           loadElapsedSeconds=load_elapsed, secondDeckBpm=sender["gridBpm"],
-                          analysisHash=sender["analysisHash"], metrics=metrics)
+                          analysisHash=sender["analysisHash"], visibleProgressPercent=progress, metrics=metrics)
         except Exception as error:
             result["error"] = repr(error)
             raise
