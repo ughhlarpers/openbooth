@@ -145,6 +145,15 @@ if not args.capture_only:
     assert first_copy != second_copy and first_copy.read_bytes() == first_bytes
     assert recover_case("valid-wav", first_copy, "UNCHANGED", "WAV header is current")["frames"] == frames
 
+    torn_riff = out / "torn-riff-sizes.wav"
+    mixed_riff = bytearray(first_bytes)
+    # The outer length made it to disk, while the data length is stale.
+    struct.pack_into("<I", mixed_riff, 100, checkpoint)
+    torn_riff.write_bytes(mixed_riff)
+    repaired = recover_case("torn-riff-sizes", torn_riff, "RECOVERED", "Recovered copy")
+    assert repaired["checkpointFrames"] is None
+    verify_copy(repaired, first_bytes[104:])
+
     partial = out / "partial-frame.wav"
     partial.write_bytes(raw[:104+frames*8] + b"abc")
     verify_copy(recover_case("partial-frame", partial, "RECOVERED", "Recovered copy"), raw[104:104+frames*8], 3)
@@ -159,18 +168,31 @@ if not args.capture_only:
     riff = struct.pack("<4sI4s4sIQQ12x", b"RF64", 0xffffffff, b"WAVE", b"ds64", 28, checkpoint+96, checkpoint)
     rf64.write_bytes(riff + fmt + guid + struct.pack("<4sI", b"data", 0xffffffff) + raw[104:104+frames*8])
     verify_copy(recover_case("rf64-checkpoint", rf64, "RECOVERED", "Recovered copy"), raw[104:104+frames*8])
+    torn_rf64 = out / "torn-rf64-sizes.wav"
+    mixed_rf64 = bytearray(rf64.read_bytes())
+    struct.pack_into("<Q", mixed_rf64, 20, len(mixed_rf64) - 8)
+    torn_rf64.write_bytes(mixed_rf64)
+    repaired = recover_case("torn-rf64-sizes", torn_rf64, "RECOVERED", "Recovered copy")
+    assert repaired["checkpointFrames"] is None
+    verify_copy(repaired, first_bytes[104:])
     bad = out / "wrong-format.wav"
     bad.write_bytes(b"bad!" + raw[4:])
     recover_case("wrong-format", bad, "RECOVERY_FAILED", "Could not recover WAV")
+    wrong_depth = out / "wrong-sample-width.wav"
+    wrong_depth_bytes = bytearray(mixed_riff)
+    struct.pack_into("<H", wrong_depth_bytes, 94, 16)
+    wrong_depth.write_bytes(wrong_depth_bytes)
+    recover_case("wrong-sample-width", wrong_depth, "RECOVERY_FAILED", "Could not recover WAV")
     nonfinite = out / "nonfinite.wav"
     nonfinite.write_bytes(raw[:104+checkpoint] + struct.pack("<ff", math.inf, 0))
     recover_case("nonfinite-samples", nonfinite, "RECOVERY_FAILED", "Could not recover WAV")
     assert not list(out.glob("wrong-format-recovered*.wav")) and not list(out.glob("nonfinite-recovered*.wav"))
+    assert not list(out.glob("wrong-sample-width-recovered*.wav"))
     if os.name == "nt":
         with original.open("r+b"):
             open_result = recover_case("active-writer", original, "RECOVERY_FAILED", "Could not recover WAV")
         assert "Stop any recording" in open_result["error"]
-    result.update(cases=8+(os.name=="nt"), recoveredFile=str(first_copy), originalPreserved=True, samplesExact=True,
+    result.update(cases=11+(os.name=="nt"), recoveredFile=str(first_copy), originalPreserved=True, samplesExact=True,
                   repeatedRecoveryDidNotOverwrite=True, audioDeviceOpened=False)
 (out / "result.json").write_text(json.dumps(result, indent=2))
 print(json.dumps(result, indent=2))
