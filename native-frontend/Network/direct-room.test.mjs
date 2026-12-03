@@ -38,6 +38,20 @@ test('real service and native peers: direct payloads, in-flight replay, relay fa
     await a.start({...config,service:service.url,mode:'host',peer:'aaaa'});await wait(()=>a.phase==='joined');
     await b.start({...config,service:service.url,mode:'join',code:a.room,peer:'bbbb'});
     await wait(()=>a.directPath()==='direct'&&b.directPath()==='direct');
+    for(const [client,role] of [[a,'offerer'],[b,'answerer']]){
+      const {directSetup}=client.transportEvidence();
+      assert.deepEqual(Object.keys(directSetup).sort(),['enabled','errorStage','libraryReady','links']);
+      assert.equal(directSetup.enabled,true);
+      assert.equal(directSetup.libraryReady,true);
+      assert.equal(directSetup.errorStage,'');
+      const [{helloSent,helloReceived,connection}]=directSetup.links;
+      assert.ok(helloSent&&helloReceived);
+      assert.equal(connection.role,role);
+      assert.ok(connection.localDescription&&connection.remoteDescription);
+      assert.ok(connection.localCandidates>0&&connection.remoteCandidates>0);
+      assert.equal(connection.openChannels,2);
+      assert.equal(connection.closeReason,'');
+    }
     const before=service.metrics().traffic.controlRelayBytes;
     const original={t:'control',peer:'author',seq:17,at:1234,path:'ch0.fader',value:.7};
     a.relay('bbbb',original);const bytes=Buffer.alloc(200003,7);b.sendBinary('aaaa',bytes);
@@ -54,6 +68,7 @@ test('real service and native peers: direct payloads, in-flight replay, relay fa
     a.relay('bbbb',{t:'pause',seq:18});a.sendBinary('bbbb',Buffer.from('in-flight chunk'));ar.pc.send=saved;ar.pc.close();
     await wait(()=>events[1].some(e=>e.data?.seq===18)&&events[1].some(e=>e.t==='binary'));
     assert.equal(a.directPath(),'relay');
+    assert.equal(a.transportEvidence().directSetup.links[0].connection.closeReason,'local-close');
     assert.ok(a.transportEvidence().bulk.relayBytes>0);
     for(const packet of lost)for(const lane of b.directPeers.get('aaaa').lanes)lane.receive(packet);
     assert.equal(events[1].filter(e=>e.data?.seq===18).length,1);
@@ -69,7 +84,7 @@ test('real service and native peers: direct payloads, in-flight replay, relay fa
 });
 test('missing native library and relay-only peer remain usable',async()=>{
   const service=await startPrivateService();const events=[];
-  const a=new RoomClient(()=>{},{rtcLoader:async()=>{throw Error('Not installed');}}),b=new RoomClient(e=>events.push(e),{direct:false});
+  const a=new RoomClient(()=>{},{rtcLoader:async()=>{throw Error('Private installation path');}}),b=new RoomClient(e=>events.push(e),{direct:false});
   try{
     await a.start({...config,service:service.url,mode:'host',peer:'aaaa'});await wait(()=>a.phase==='joined');
     await b.start({...config,service:service.url,mode:'join',code:a.room,peer:'bbbb'});await wait(()=>b.phase==='joined'&&a.peers.has('bbbb'));
@@ -77,6 +92,7 @@ test('missing native library and relay-only peer remain usable',async()=>{
     const bytes=Buffer.from('relayed track bytes');
     a.sendBinary('bbbb',bytes);await wait(()=>events.some(e=>e.t==='binary'));
     assert.deepEqual(a.transportEvidence().bulk,{directBytes:0,relayBytes:bytes.length});
+    assert.deepEqual(a.transportEvidence().directSetup,{enabled:true,libraryReady:false,errorStage:'load-native-library',links:[{helloSent:false,helloReceived:false,connection:null}]});
   }finally{a.stop(false);b.stop(false);await service.close();}
 });
 test('native-capable client does not start a connection for a relay-only peer',async()=>{

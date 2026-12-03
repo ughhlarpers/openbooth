@@ -19,7 +19,7 @@ const bulkTotals=()=>({directBytes:0,relayBytes:0});
 // Room transport only: authenticated sender identity and original payloads are
 // preserved. Musical clocks, ordering, snapshots and the servo belong above it.
 export class RoomClient {
-  constructor(emit,{direct=true,rtcLoader=loadNativePeer}={}){this.directEnabled=direct;this.rtcLoader=rtcLoader;this.directPeers=new Map();this.emit=emit;this.epoch=0;this.closed=true;this.peers=new Map();this.receivedBytes=0;this.sentBytes=0;this.retiredBulk=bulkTotals();}
+  constructor(emit,{direct=true,rtcLoader=loadNativePeer}={}){this.directEnabled=direct;this.rtcLoader=rtcLoader;this.directPeers=new Map();this.emit=emit;this.epoch=0;this.closed=true;this.peers=new Map();this.receivedBytes=0;this.sentBytes=0;this.retiredBulk=bulkTotals();this.rtcReady=false;this.directSetupError='';}
   state(phase){this.phase=phase;this.emit({t:'state',phase,room:this.room??'',peer:this.peer??'',host:this.host??'',role:this.host===this.peer?'host':'guest',peers:[...this.peers.keys()],names:Object.fromEntries([...this.peers].map(([id,p])=>[id,p.name])),boots:Object.fromEntries([...this.peers].map(([id,p])=>[id,p.boot])),path:this.directPath(),links:Object.fromEntries([...this.directPeers].map(([id,r])=>[id,{...r.pc?.report(),directBytes:r.lanes?.reduce((n,l)=>n+l.directBytes,0)??0,relayBytes:r.lanes?.reduce((n,l)=>n+l.relayBytes,0)??0,replays:r.lanes?.reduce((n,l)=>n+l.replays,0)??0}])),receivedBytes:this.receivedBytes,sentBytes:this.sentBytes});}
   async request(path,body,epoch){
     const response=await fetch(this.origin+path,{method:body?'POST':'GET',redirect:'error',headers:body?{'content-type':'application/json'}:{},body:body?JSON.stringify(body):undefined,signal:this.abort.signal});
@@ -30,6 +30,7 @@ export class RoomClient {
   }
   async start({service,mode,code,name='DJ',peer,direct=true,iceServers=['stun:stun.l.google.com:19302']}){
     this.stop(false);const epoch=++this.epoch;this.closed=false;this.peer='';this.host='';this.room='';this.delay=500;this.receivedBytes=this.sentBytes=0;this.retiredBulk=bulkTotals();
+    this.directSetupError='';
     this.abort=new AbortController();this.requestTimer=setTimeout(()=>this.abort.abort(),10000);
     try{
       if(!Array.isArray(iceServers)||iceServers.length>8||iceServers.some(url=>typeof url!=='string'||url.length>256||!/^stun:[a-z0-9.:-]+$/i.test(url)))throw Error('Invalid STUN configuration');this.iceServers=iceServers;this.roomDirect=this.directEnabled&&direct!==false;
@@ -97,7 +98,11 @@ export class RoomClient {
       if(lane){bulk.directBytes+=lane.directBytes;bulk.relayBytes+=lane.relayBytes;}
       if(pc)links.push(pc.report());
     }
-    return {path:this.directPath(),bulk,links};
+    const setupLinks=[...this.peers].map(([peer,member])=>{
+      const record=this.directPeers.get(peer);
+      return {helloSent:record?.announced===true,helloReceived:!!member.directNonce,connection:record?.pc?.setupEvidence()??null};
+    });
+    return {path:this.directPath(),bulk,links,directSetup:{enabled:this.roomDirect===true,libraryReady:this.rtcReady,errorStage:this.directSetupError,links:setupLinks}};
   }
   removeDirect(peer){const r=this.directPeers.get(peer);if(!r)return;this.directPeers.delete(peer);const bulk=r.lanes?.[1];if(bulk){this.retiredBulk.directBytes+=bulk.directBytes;this.retiredBulk.relayBytes+=bulk.relayBytes;}r.lanes?.forEach(l=>l.close());r.pc?.close();}
   clearDirect(){for(const peer of [...this.directPeers.keys()])this.removeDirect(peer);}
@@ -120,14 +125,18 @@ export class RoomClient {
   }
   async configureDirect(epoch){
     if(!this.roomDirect||this.closed||epoch!==this.epoch||this.phase!=='joined'||!this.peers.size)return;
+    let stage='load-native-library';
     try{
       this.rtcPromise??=this.rtcLoader();const rtc=await this.rtcPromise;
       if(this.closed||epoch!==this.epoch||this.phase!=='joined')return;
+      this.rtcReady=true;
       for(const [peer,member]of this.peers){
+        stage='send-hello';
         if(!/^[a-f0-9]{16}$/.test(member.boot))continue;
         let r=this.directPeers.get(peer);if(!r){r={boot:member.boot};this.directPeers.set(peer,r);}
         if(!r.announced){this.sendSocket(this.ws,{t:'relay',to:peer,data:{t:'syzygy-direct-hello',v:1,boot:this.boot,nonce:this.directBoot}});r.announced=true;}
         if(!member.directNonce||r.lanes)continue;
+        stage='create-peer';
         r.lanes=[0,1].map(index=>new ReliableLane({identity:laneIdentity(this.peer,this.directBoot+':'+index,peer,member.directNonce+':'+index),relay:packet=>this.rawBinary(peer,packet,index===0),direct:packet=>r.pc?.send(index,packet)??false,deliver:(kind,packet)=>{
           if(kind===1){try{const data=JSON.parse(packet.toString());if(object(data))this.emit({t:'relay',from:peer,data});}catch{}}
           else if(!this.onBinary?.(peer,packet))this.emit({t:'binary',from:peer,data:packet.toString('base64')});
@@ -144,7 +153,7 @@ export class RoomClient {
         if(earlyDescription)r.pc.accept(earlyDescription.type,earlyDescription.data);
         for(const candidate of earlyCandidates??[])r.pc.accept('ice',candidate);
       }
-    }catch{ /* Optional native transport failure keeps the authenticated relay. */ }
+    }catch{if(!this.closed&&epoch===this.epoch)this.directSetupError=stage;}
   }
   handoff(peer){if(this.host!==this.peer||!this.peers.has(peer))throw Error('Only room authority can hand off to a connected peer');this.sendSocket(this.ws,{t:'makehost',peer});}
   reconnect(){if(!this.closed)this.ws?.terminate();}

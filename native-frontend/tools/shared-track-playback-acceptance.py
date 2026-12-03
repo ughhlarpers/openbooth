@@ -200,11 +200,31 @@ def local_service_traffic():
  request=Request(url+'/v1/metrics',headers={'Authorization':'Bearer '+service_bootstrap['metricsToken']})
  with build_opener(ProxyHandler({})).open(request,timeout=3) as response:
   return json.load(response)['traffic']
+def capture_direct_setup(label):
+ snapshots={}
+ for name in clients:
+  snapshots[name]={'phase':state(name)['phase'],'path':state(name)['transportPath'],'setup':None}
+  command(name,{'t':'transport-evidence'})
+ end=time.monotonic()+2
+ while time.monotonic()<end and any(row['setup'] is None for row in snapshots.values()):
+  for name,row in snapshots.items():
+   observed=report(name)
+   if observed['commandId']==len(commands[name]):
+    row['setup']=(observed.get('transportEvidence') or {}).get('directSetup')
+  if any(row['setup'] is None for row in snapshots.values()):time.sleep(.025)
+ (out/f'direct-setup-{label}.json').write_text(json.dumps(snapshots,indent=2))
 def confirm_direct(label):
  def both_connected():
   states={name:state(name) for name in clients}
   return states if all(s['phase']=='joined' and s['transportPath']=='direct' for s in states.values()) else None
- confirmed=wait(both_connected)
+ try:
+  confirmed=wait(both_connected)
+ except AssertionError:
+  try:
+   capture_direct_setup(label)
+  except (OSError,KeyError,ValueError): pass
+  raise
+ if label=='beforeTransfer':capture_direct_setup(label)
  evidence.setdefault('directPath',{})[label]={name:{
   'path':s['transportPath'],'rttMs':s['rttMs'],'jitterMs':s['jitterMs']
  } for name,s in confirmed.items()}
