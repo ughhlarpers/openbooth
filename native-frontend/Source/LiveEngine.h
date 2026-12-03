@@ -95,6 +95,10 @@ public:
         startSourceGraph("Source engine / software output",4,48000,driver);
     }
 
+    juce::int64 sourcePcmResidentBytes() const noexcept {
+        return static_cast<juce::int64>(sourcePcmBytes.load(std::memory_order_relaxed));
+    }
+
     void startSourceDevice(juce::String name,int channels) {
         stop();
         try {
@@ -227,6 +231,7 @@ public:
                 source->requestStop();
                 source->finishStop();
                 source.reset();
+                sourcePcmBytes.store(0,std::memory_order_relaxed);
             }
             sourceDevice.reset();
             sourceType.reset();
@@ -284,6 +289,8 @@ private:
     }
    #if defined(SYZYGY_SOURCE_ONLY)
     static constexpr std::size_t sourcePcmBudget = 512ull * 1024 * 1024;
+    friend struct SourcePcmRetirementTest;
+    std::atomic<std::size_t> sourcePcmBytes{0};
     std::unique_ptr<juce::AudioIODeviceType> sourceType;
     std::unique_ptr<juce::AudioIODevice> sourceDevice;
     std::unique_ptr<SourceDeviceCallback> sourceCallback;
@@ -319,6 +326,7 @@ private:
         if(!active || upload->epoch!=epochs[deck]){upload->finish(false);return;}
         const auto id = static_cast<int>(pcm->identity);
         const auto epoch = source->load(deck,std::move(pcm));
+        sourcePcmBytes.store(source->residentBytes(),std::memory_order_relaxed);
         if(!epoch){upload->finish(false);return;}
         sourceTracks[deck] = epoch;
         expectedTracks[deck] = id;
@@ -582,14 +590,27 @@ private:
         const auto line=juce::JSON::toString(message,true)+"\n";
         write(line.toRawUTF8(),line.getNumBytesAsUTF8());
     }
-    void writeLoop(){while(active){std::function<void()> task;{
+    void writeLoop(){
+       #if defined(SYZYGY_SOURCE_ONLY)
+        using Clock = std::chrono::steady_clock;
+        constexpr auto collectInterval = std::chrono::milliseconds(50);
+        auto nextCollection = Clock::now() + collectInterval;
+       #endif
+        while(active){std::function<void()> task;{
             std::unique_lock lock(queueMutex);
             const auto ready=[this]{return !active||!queue.empty();};
            #if defined(SYZYGY_SOURCE_ONLY)
-            if(source&&!wake.wait_for(lock,std::chrono::milliseconds(50),ready)){
-                lock.unlock();
-                source->collect();
-                continue;
+            if(source){
+                wake.wait_until(lock,nextCollection,ready);
+                if(!active)break;
+                // A busy control queue must not delay reclaiming released PCM.
+                if(Clock::now()>=nextCollection){
+                    lock.unlock();
+                    source->collect();
+                    sourcePcmBytes.store(source->residentBytes(),std::memory_order_relaxed);
+                    nextCollection = Clock::now() + collectInterval;
+                    continue;
+                }
             }
            #endif
             wake.wait(lock,ready);
