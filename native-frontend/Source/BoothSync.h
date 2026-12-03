@@ -14,12 +14,12 @@ std::optional<double> Booth::quantizedPlacementAt(const syzygy::SyncPolicy& poli
     if(mode==syzygy::LaunchQuantization::off||policy.master<0||policy.master>=static_cast<int>(decks.size()))
         return policy.scheduleAt(mode);
     const auto i=static_cast<size_t>(policy.master);
-    const auto& master=decks[i];
-    const auto& grid=master.grid.value;
+    const auto& masterDeck=decks[i];
+    const auto& grid=masterDeck.grid.value;
     // Variable spacing needs a linear projection of the master playhead.
     // Keep the established deadline basis during loops, jogs and pending transport.
     if(!grid.variable||grid.beats.size()<2||!policy.decks[i].playing||policy.decks[i].held
-        ||master.wave.loopActive||master.jog.active()||sharedJogBusy(i))return policy.scheduleAt(mode);
+        ||masterDeck.wave.loopActive||masterDeck.jog.active()||sharedJogBusy(i))return policy.scheduleAt(mode);
     const bool loopPending=sharedTrackMode()
         ? static_cast<bool>(shared->timelines.loopAt(policy.master,policy.now)["active"])
             ||static_cast<bool>(shared->timelines.loop(policy.master)["active"])

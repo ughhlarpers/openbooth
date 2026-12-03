@@ -123,7 +123,7 @@ def main():
     parser.add_argument("--verify-variable-fx", action="store_true",
                         help="Verify both booths change Auto FX tempo at an imported beatgrid boundary")
     parser.add_argument("--verify-variable-quantize", action="store_true",
-                        help="Verify a quantized seek lands on an imported beat after a tempo change")
+                        help="Verify quantized seeks and hot cues land on imported beats after a tempo change")
     parser.add_argument("--profile-waveforms", action="store_true",
                         help="Sample native waveform repaint cadence with the Performance panel open")
     args = parser.parse_args()
@@ -292,24 +292,35 @@ def main():
                 assert not master["loop"]["active"] and abs(master["rate"] - 1.) < 1e-8
                 b.command(t="quantize", deck=1, on=True, division=4)
                 wait_for(lambda: b.report()["commandId"] == len(b.commands), "beat quantize enabled")
-                b.command(t="seek", deck=1, position=30.)
-
-                def seek_fact(report):
-                    return next((fact for fact in report["session"]["deckFacts"]
-                                 if fact["deck"] == 1 and fact["t"] == "deck-loop"
-                                 and (fact.get("placement") or {}).get("pos") == 30.), None)
-
-                own = wait_for(lambda: seek_fact(b.report()), "quantized seek published")
-                remote = wait_for(lambda: seek_fact(a.report()), "quantized seek delivered")
-                assert own == remote
                 anchor = master["transportAtNow"]
-                projected = anchor["pos"] + (own["at"] - anchor["at"]) * .001 * anchor["rate"]
-                boundary = min((beat["timeSec"] for beat in beats), key=lambda point: abs(point-projected))
-                result["variableQuantize"] = dict(projectedMasterSeconds=projected, nearestBeatSeconds=boundary,
-                                                  deadline=own["at"], resolvedTargetSeconds=30.)
-                assert abs(projected - boundary) < 1e-6, result["variableQuantize"]
-                wait_for(lambda: both(lambda r: r["decks"][1]["nativePlaying"] and
-                                      30. <= r["decks"][1]["rawPosition"] < 31.), "both native decks apply the seek")
+                result["variableQuantize"] = {}
+
+                def verify_placement(label, target):
+                    def placement(report):
+                        return next((fact for fact in report["session"]["deckFacts"]
+                                     if fact["deck"] == 1 and fact["t"] == "deck-loop"
+                                     and (fact.get("placement") or {}).get("pos") == target), None)
+
+                    own = wait_for(lambda: placement(b.report()), f"{label} published")
+                    remote = wait_for(lambda: placement(a.report()), f"{label} delivered")
+                    assert own == remote
+                    projected = anchor["pos"] + (own["at"] - anchor["at"]) * .001 * anchor["rate"]
+                    boundary = min((beat["timeSec"] for beat in beats), key=lambda point: abs(point-projected))
+                    evidence = dict(projectedMasterSeconds=projected, nearestBeatSeconds=boundary,
+                                    deadline=own["at"], resolvedTargetSeconds=target)
+                    result["variableQuantize"][label] = evidence
+                    assert abs(projected - boundary) < 1e-6, evidence
+                    wait_for(lambda: both(lambda r: r["decks"][1]["nativePlaying"] and
+                                          target <= r["decks"][1]["rawPosition"] < target + 1.),
+                             f"both native decks apply {label}")
+
+                b.command(t="seek", deck=1, position=30.)
+                verify_placement("seek", 30.)
+                a.command(t="cue-edit", deck=1, slot=0,
+                          cue=dict(timeSec=36., comment="Imported-grid timing check", color=dict(r=100, g=200, b=100)))
+                wait_for(lambda: both(lambda r: r["decks"][1]["cueA"] == 36.), "hot cue installed")
+                b.command(t="hot", deck=1, slot=0)
+                verify_placement("hot cue", 36.)
             metrics = {}
             for booth in booths:
                 rows = [row for row in samples if row["client"] == booth.name]
