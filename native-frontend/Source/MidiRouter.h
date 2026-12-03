@@ -159,6 +159,15 @@ class MidiRouter {
 public:
     struct Event {juce::String target,kind;double value=0;};
     std::vector<MidiBinding> bindings;
+    std::set<int> cdjDecksForInput(const juce::String& input)const{
+        std::set<int> decks;
+        for(const auto& binding:bindings){
+            if(binding.inputId!=input)continue;
+            const int deck=assignedCdjDeck(binding);
+            if(deck>=0)decks.insert(deck);
+        }
+        return decks;
+    }
     bool layered=false;
     std::array<int,2> layers{0,1};
     juce::String name="My controller";
