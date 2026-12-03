@@ -38,7 +38,7 @@ Source-engine decks accept WAV, MP3, FLAC, AIFF and Ogg, with sample rates from 
 
 **Reconnect on launch** remembers explicitly connected inputs with stable system identifiers. A missing device stays listed with its saved assignments until it returns or you choose **CANCEL RECONNECT**. Unplugging releases held controls on that input. After reconnecting, move a mapped pitch fader or mixer level through the app's current value to pick it up.
 
-For troubleshooting, open **MIDI MONITOR**, start a capture, move the control and stop. **COPY CAPTURE** copies the note, control change and pitch bend messages. An Inpulse 500 starter profile is also available in the MIDI panel.
+For troubleshooting, open **MIDI MONITOR**, select **START CAPTURE**, move the control, then select **STOP CAPTURE** to view the report. **COPY CAPTURE** copies the JSON report to the clipboard, including timestamped packets for note on, note off, control change and pitch bend, device labels, queue drops, and whether the capture limit was reached. An Inpulse 500 starter profile is also available in the MIDI panel.
 
 ## Shared booth
 
