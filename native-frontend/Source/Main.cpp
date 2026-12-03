@@ -561,10 +561,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             for(const auto& size:syzygy::beatLoopSizes)
                 menu.addItem(item++,String(size.label)+(size.beats==1?" beat":" beats"),true,
                              std::abs(loopBeats-size.beats)<1e-8);
-            menu.showMenuAsync(PopupMenu::Options().withTargetComponent(&loopSize),
-                [safe=Component::SafePointer<Deck>(this)](int choice){
-                    if(safe&&choice>0&&static_cast<size_t>(choice)<=syzygy::beatLoopSizes.size())safe->chooseBeatLoop(syzygy::beatLoopSizes[static_cast<size_t>(choice-1)].beats);
-                });
+            menu.showMenuAsync(PopupMenu::Options().withTargetComponent(&loopSize),loopSizeMenuCallback());
         };
         loopHalf.onClick=[this]{resizeLoop(.5);};loopTwice.onClick=[this]{resizeLoop(2);};
         edit.onClick=[this]{wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);gridOpen=!gridOpen;grid.setVisible(gridOpen);resized();if(onGridView)onGridView();};
@@ -682,6 +679,15 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     void chooseBeatLoop(double beats){
         if(wave.loopActive)resizeBeatLoop(beats);
         else startBeatLoop(beats,true);
+    }
+    std::function<void(int)> loopSizeMenuCallback(){
+        return [safe=Component::SafePointer<Deck>(this),openedGeneration=generation,
+                openedTrack=std::weak_ptr<Track>(track)](int choice){
+            if(!safe||choice<=0||static_cast<size_t>(choice)>syzygy::beatLoopSizes.size())return;
+            // The deck can receive a replacement while the popup is open.
+            if(!safe->track||safe->generation!=openedGeneration||safe->track!=openedTrack.lock())return;
+            safe->chooseBeatLoop(syzygy::beatLoopSizes[static_cast<size_t>(choice-1)].beats);
+        };
     }
     void dedicatedBeatLoop(bool longer){
         if(wave.loopActive){
@@ -3577,7 +3583,10 @@ public:
                 next->bpm=120;
                 next->bands.resize(10*150*3,75);
                 reference.show(next);
+                const auto originalMenu=deck.loopSizeMenuCallback();
                 deck.show(next);
+                originalMenu(1);
+                const bool oldMenuIgnored=!deck.wave.loopActive&&deck.loopBeats==2.;
                 const auto actual=deck.overview.createComponentSnapshot(deck.overview.getLocalBounds());
                 const auto expected=reference.overview.createComponentSnapshot(reference.overview.getLocalBounds());
                 bool sameOverview=actual.isValid()&&expected.isValid()&&actual.getBounds()==expected.getBounds();
@@ -3594,10 +3603,22 @@ public:
                 deck.reloop();
                 const bool newLoop=deck.wave.loopActive&&deck.overview.loopActive&&deck.overview.loopStart==3.
                     &&deck.overview.loopEnd==4.&&deck.loopBeats==2.;
+                const auto ejectedMenu=deck.loopSizeMenuCallback();
                 deck.unload.onClick();
                 const bool ejectCleared=newLoop&&loopCleared()&&deck.track==nullptr;
+                deck.show(next);
+                ejectedMenu(1);
+                const bool reopenedMenuIgnored=loopCleared()&&deck.loopBeats==2.;
+                const auto currentMenu=deck.loopSizeMenuCallback();
+                currentMenu(0);
+                const bool cancelPreservesState=loopCleared()&&deck.loopBeats==2.;
+                currentMenu(1);
+                const bool currentMenuWorks=deck.wave.loopActive&&deck.overview.loopActive
+                    &&deck.loopBeats==syzygy::beatLoopSizes.front().beats;
                 return syzygy::object({{"replacementCleared",replacementCleared},{"overviewMatchesFreshLoad",sameOverview},
-                    {"newLoopUsesNewPosition",newLoop},{"ejectCleared",ejectCleared}});
+                    {"newLoopUsesNewPosition",newLoop},{"ejectCleared",ejectCleared},{"oldMenuIgnored",oldMenuIgnored},
+                    {"reopenedMenuIgnored",reopenedMenuIgnored},{"menuCancelPreservesState",cancelPreservesState},
+                    {"currentMenuWorks",currentMenuWorks}});
             }();
             {FileOutputStream pcm(t->pcm);for(int c=0;c<2;++c)for(int i=0;i<t->frames;++i)pcm.writeFloat(static_cast<float>(.04*std::sin(i*2*MathConstants<double>::pi*440/24000)));}booth->decks[0].show(t);booth->startSimulation(out.withFileExtension("ipc.json"));const auto started=Time::getMillisecondCounterHiRes();
             struct Checks{int stage=0;double at=0;uint64_t commands=0;};auto checks=std::make_shared<Checks>();testTimer=std::make_unique<CallbackTimer>();
@@ -3677,7 +3698,9 @@ public:
                         const bool pass=gesturesPass&&coalesced&&beforeFlush&&whileWriting&&diskStillOld&&newerWins
                             &&restoredFromDisk&&rejectedGrids==static_cast<int>(malformedGrids.size())
                             &&restoredConstant&&savedGridRestored&&static_cast<bool>(loopReplacement["replacementCleared"])
-                            &&static_cast<bool>(loopReplacement["ejectCleared"]);
+                            &&static_cast<bool>(loopReplacement["ejectCleared"])&&static_cast<bool>(loopReplacement["oldMenuIgnored"])
+                            &&static_cast<bool>(loopReplacement["reopenedMenuIgnored"])&&static_cast<bool>(loopReplacement["menuCancelPreservesState"])
+                            &&static_cast<bool>(loopReplacement["currentMenuWorks"]);
                         {FileOutputStream image(out.withFileExtension("png"));PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),image);}
                         booth->stopAudio();
                         syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"scrubWithoutSeeks",scrub},{"scrubRelease",release},{"gridDragLiveWithoutTransport",grid},{"gridGestureUndo",undo},{"manualLoop",loop},{"reloopRetainsBounds",reloop},{"loopBoundaryDragWithoutSeeks",boundary},{"variableGridJump",variable&&roundTrip},{"gridSavesCoalesced",coalesced},{"recentGridBeforeFlush",beforeFlush},{"recentGridDuringWrite",whileWriting},{"olderGridStillOnDisk",diskStillOld},{"newerGridWins",newerWins},{"restoredLatestGridFromDisk",restoredFromDisk},{"malformedGridFilesRejected",rejectedGrids},{"legacyConstantGridRestored",restoredConstant},{"loopReplacement",loopReplacement}}));
