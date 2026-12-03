@@ -54,13 +54,18 @@ if len(documentation_names)!=len(documents) or documentation_names & runtime_nam
  raise SystemExit('Documentation archive names overlap one another or runtime files')
 for f in extras.values():
  if not f.is_file() or not f.stat().st_size:raise SystemExit(f'Required documentation is missing or empty: {f}')
-data['sourceCommit']=subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip();data['documentation']={name:digest(f) for name,f in extras.items()}
-manifest.write_text(json.dumps(data,indent=2),encoding='utf-8');dest.parent.mkdir(parents=True,exist_ok=True)
+data['sourceCommit']=subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
+data['documentation']={name:digest(f) for name,f in extras.items()}
+# Keep the build evidence intact and preserve its timestamp in repeat packages.
+release_manifest=json.dumps(data,indent=2).encode('utf-8')
+manifest_entry=zipfile.ZipInfo.from_file(manifest,arcname=manifest.name)
+dest.parent.mkdir(parents=True,exist_ok=True)
 with zipfile.ZipFile(dest,'x',compression=zipfile.ZIP_DEFLATED,compresslevel=6) as z:
- for name in [*files,manifest.name]:z.write(app/name,name)
+ for name in files:z.write(app/name,name)
+ z.writestr(manifest_entry,release_manifest,compress_type=zipfile.ZIP_DEFLATED,compresslevel=6)
  for name,f in extras.items():z.write(f,name)
 with zipfile.ZipFile(dest) as z:
  assert z.testzip() is None
- for name,expected in {**files,manifest.name:digest(manifest),**data['documentation']}.items():assert hashlib.sha256(z.read(name)).hexdigest()==expected,name
+ for name,expected in {**files,manifest.name:hashlib.sha256(release_manifest).hexdigest(),**data['documentation']}.items():assert hashlib.sha256(z.read(name)).hexdigest()==expected,name
 sha=digest(dest);dest.with_suffix(dest.suffix+'.sha256.txt').write_text(sha+'  '+dest.name+'\n',encoding='utf-8')
 print(json.dumps({'zip':str(dest),'bytes':dest.stat().st_size,'sha256':sha,'sourceCommit':data['sourceCommit'],'runtimeFilesVerified':len(files),'documentationFilesVerified':len(extras)},indent=2))
