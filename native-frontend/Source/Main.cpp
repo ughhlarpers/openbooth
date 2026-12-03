@@ -2125,6 +2125,8 @@ public:
         }else if(failed){
             const bool openingFailed=static_cast<bool>(lastRecordingReport["openingFailed"]);
             auto explanation=lastRecordingReport["error"].toString();
+            if(openingFailed&&recordingResultFileAvailable)
+                explanation<<"\nThe previous WAV is shown below.";
             if(!openingFailed&&lastRecordingReport["lossCountKnown"]==var(false))
                 explanation<<"\nTotal audio loss is unknown.";
             panel.update(openingFailed?"Recording could not start":"Incomplete take",
@@ -2138,7 +2140,7 @@ public:
                 "Stereo programme WAV  /  "+length,recordingFile,recordingResultFileAvailable,false);
         }else if(recordOpening||recording||recordFinalizing){
             panel.update(recordOpening?"Opening recording":recordFinalizing?"Saving take":"Recording",
-                "Stereo programme WAV",recordingFile,false,false);
+                "Stereo programme WAV",recordOpening?File{}:recordingFile,false,false);
         }else{
             panel.update("No take yet","Start audio and press REC to record the stereo programme.",{},false,false);
         }
@@ -2165,9 +2167,9 @@ public:
     }
     void startRecording(File destination={}){if(!audioReady||recording||recordOpening||recordFinalizing||recordRecovering){status.setText("Start audio before recording; wait for any file to finish saving",dontSendNotification);return;}
         const auto stem=destination==File{}?"Syzygy-"+Time::getCurrentTime().formatted("%Y-%m-%d_%H-%M-%S"):String{};
-        recordingFile=destination;recordOpening=true;recordStopRequested=false;recordingSourceInterrupted=false;
+        recordOpening=true;recordStopRequested=false;recordingSourceInterrupted=false;
         recordButton.setButtonText("OPENING...");recordButton.setEnabled(false);recordingRate=engine.snapshot().rate;
-        lastRecordingReport=var{};recordingResultFileAvailable=false;refreshRecordingStatus();
+        lastRecordingReport=var{};refreshRecordingStatus();
         recordingJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),destination,folder=recordingDestination(),stem,rate=recordingRate]{
             String error;
             auto take=destination;
@@ -2176,10 +2178,12 @@ public:
                 if(take!=File{})safe->engine.recorder.start(take,rate);
                 else take=safe->engine.recorder.startUnique(folder,stem,rate);
             }catch(const std::exception& e){error=e.what();}
-            MessageManager::callAsync([safe,error,take]{if(!safe||safe->closing->load())return;safe->recordingFile=take;safe->recordOpening=false;if(!error.isEmpty()){
+            MessageManager::callAsync([safe,error,take]{if(!safe||safe->closing->load())return;safe->recordOpening=false;if(!error.isEmpty()){
                 safe->lastRecordingReport=syzygy::object({{"status","FAIL"},{"error",error},{"openingFailed",true}});
                 safe->recordButton.setButtonText("REC");safe->recordButton.setEnabled(safe->audioReady);
                 safe->status.setText("Recording failed: "+error,dontSendNotification);safe->refreshRecordingStatus();return;}
+                safe->recordingFile=take;
+                safe->recordingResultFileAvailable=false;
                 safe->recording=true;if(safe->recordingSourceInterrupted)safe->engine.recorder.sourceFailed();if(safe->recordStopRequested||!safe->audioReady||safe->engine.recorder.failed()){safe->finishRecording();return;}safe->recordButton.setButtonText("STOP REC");safe->recordButton.setEnabled(true);safe->status.setText("Recording programme: "+safe->recordingFile.getFullPathName(),dontSendNotification);safe->refreshRecordingStatus();});}),true);
     }
     void finishRecording(){if(recordOpening){recordStopRequested=true;return;}if(!recording||recordFinalizing)return;engine.recorder.endInput();recording=false;recordFinalizing=true;recordButton.setButtonText("SAVING...");recordButton.setEnabled(false);refreshRecordingStatus();const auto file=recordingFile;
@@ -2568,7 +2572,13 @@ public:
             booth->decks[0].show(track);booth->channels[0].fader.setValue(1,dontSendNotification);
             booth->routing.setSelectedId(1,dontSendNotification);
             booth->startSourceSoftware();
-            struct Checks{int stage=0;bool openingError=false,locked=false;};
+            struct Checks{
+                int stage=0;
+                bool openingError=false,locked=false,reset=false,saved=false;
+                File take;
+                var recording;
+                MemoryBlock savedBytes;
+            };
             auto checks=std::make_shared<Checks>();const auto began=Time::getMillisecondCounterHiRes();
             testTimer=std::make_unique<CallbackTimer>();
             testTimer->action=[this,booth,out,folder,blocker,checks,began]{
@@ -2585,15 +2595,27 @@ public:
                 }else if(checks->stage==3&&booth->engine.recorder.framesAccepted()>=24000){
                     booth->recordButton.onClick();++checks->stage;
                 }else if(checks->stage==4&&!booth->recordFinalizing){
-                    const auto report=booth->lastRecordingReport;const auto take=booth->recordingFile;
+                    checks->recording=booth->lastRecordingReport;
+                    checks->take=booth->recordingFile;
+                    checks->saved=checks->recording["status"].toString()=="PASS"&&checks->take.getParentDirectory()==folder
+                        &&checks->take.loadFileAsData(checks->savedBytes)&&panel.hasFile&&panel.take==checks->take;
                     panel.resetFolder.onClick();
-                    const bool reset=booth->recordingFolder==File{}&&!panel.resetFolder.isEnabled()&&panel.take==take;
+                    checks->reset=booth->recordingFolder==File{}&&!panel.resetFolder.isEnabled()&&panel.take==checks->take;
+                    booth->setRecordingFolder(blocker);booth->recordButton.onClick();++checks->stage;
+                }else if(checks->stage==5&&!booth->recordOpening&&!booth->lastRecordingReport.isVoid()){
+                    MemoryBlock onDisk;
+                    const bool priorTakeUnchanged=checks->take.loadFileAsData(onDisk)&&onDisk==checks->savedBytes;
+                    const bool priorTakeVisible=panel.take==checks->take&&panel.reveal.isEnabled();
+                    const bool newErrorVisible=booth->lastRecordingReport["openingFailed"]==var(true)
+                        &&panel.status.getText()=="Recording could not start"&&booth->audioReady&&booth->decks[0].playing;
                     booth->setRecordingFolder(folder);
-                    const bool pass=checks->openingError&&checks->locked&&reset&&report["status"].toString()=="PASS"
-                        &&take.getParentDirectory()==folder&&panel.hasFile&&panel.take==take;
+                    const bool pass=checks->openingError&&checks->locked&&checks->reset&&checks->saved
+                        &&priorTakeUnchanged&&priorTakeVisible&&newErrorVisible;
                     syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"openingErrorPreservesPlayback",checks->openingError},
-                        {"folderChangeLockedDuringTake",checks->locked},{"defaultResetKeepsLastTake",reset},
-                        {"take",take.getFullPathName()},{"recording",report},{"audioDeviceOpened",false}}));
+                        {"folderChangeLockedDuringTake",checks->locked},{"defaultResetKeepsLastTake",checks->reset},
+                        {"priorTakeVisibleAfterFailure",priorTakeVisible},{"priorTakeBytesUnchanged",priorTakeUnchanged},
+                        {"newOpeningErrorVisible",newErrorVisible},{"take",checks->take.getFullPathName()},
+                        {"recording",checks->recording},{"audioDeviceOpened",false}}));
                     testTimer->stopTimer();if(!pass)setApplicationReturnValue(1);quit();return;
                 }
                 if(Time::getMillisecondCounterHiRes()-began>10000){
