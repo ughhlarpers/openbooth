@@ -314,7 +314,10 @@ try:
  for d in range(4):command('a',{'t':'unload','deck':d})
  wait(lambda:all(not deck(n,d)['identity'] for n in clients for d in range(4)))
  (out/'events.json').write_text(json.dumps(evidence,indent=2))
- for name,proc in clients.items():assert proc.wait(timeout=42)==0
+ exit_codes={name:proc.wait(timeout=42) for name,proc in clients.items()}
+ failed_clients={name:code for name,code in exit_codes.items() if code!=0}
+ if failed_clients:
+  raise RuntimeError(f'Native booth exited before successful acceptance: {failed_clients}')
  audio={}
  for name in clients:
   r=report(name);assert not source_software or (r['sourceSoftware'] and not r['audioDeviceOpened'] and not r['engineSimulation']);assert r['status']=='CAPTURED' and not r['errors'] and r['mainsPeak']==0 and r['nativeServoDropped']==0 and sum(s['snaps'] for s in r['servo'])==0,r
