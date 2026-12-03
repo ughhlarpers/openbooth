@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import {existsSync} from 'node:fs';
 import {startPrivateService} from '../../services/private/server.mjs';
-import WebSocket from './vendor/ws/wrapper.mjs';
+import WebSocket,{WebSocketServer} from './vendor/ws/wrapper.mjs';
 import {RoomClient,serviceOrigin} from './room-client.mjs';
 const wait=async predicate=>{const end=Date.now()+7000;while(Date.now()<end){if(predicate())return;await new Promise(r=>setTimeout(r,10));}throw Error('Timed out');};
 test('service URLs retain TLS and explicit origin boundaries',()=>{
@@ -22,6 +22,79 @@ test('cancelled startup cannot create a late room or revive connection state',as
 test('outgoing backpressure rejects excess packets without growing a queue',()=>{
   const client=new RoomClient(()=>{});const socket={readyState:WebSocket.OPEN,bufferedAmount:8*1024*1024,send(){throw Error('Unexpected send');}};
   assert.throws(()=>client.sendSocket(socket,{t:'probe'}),/queue is full/);assert.equal(client.sentBytes,0);
+});
+
+async function signalingFixture(onJoin){
+  const server=http.createServer((req,res)=>{
+    res.setHeader('content-type','application/json');
+    res.end(JSON.stringify(req.url==='/health'?{sessionProtocol:21}:{room:'AAAAAAAAAA',secret:'local-test',creator:'local-test'}));
+  });
+  const sockets=new WebSocketServer({server,autoPong:false});
+  sockets.on('connection',socket=>socket.once('message',raw=>{
+    const join=JSON.parse(raw.toString());
+    if(!join.bulk)onJoin(socket,join);
+  }));
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  return {
+    url:`http://127.0.0.1:${server.address().port}`,
+    async close(){
+      for(const socket of sockets.clients)socket.terminate();
+      await new Promise(resolve=>sockets.close(resolve));
+      server.closeAllConnections();
+      await new Promise(resolve=>server.close(resolve));
+    }
+  };
+}
+
+test('an upgraded signal socket must acknowledge room membership',async()=>{
+  let joins=0;
+  const fixture=await signalingFixture(()=>++joins);
+  const events=[];
+  const client=new RoomClient(event=>events.push(event),{direct:false,signalJoinTimeoutMs:200});
+  try{
+    await client.start({service:fixture.url,mode:'host',peer:'aaaa'});
+    await wait(()=>joins===1);
+    await wait(()=>client.phase==='failed');
+    assert.equal(client.closed,true);
+    assert.ok(events.some(event=>event.t==='error'&&/acknowledge room membership/.test(event.message)));
+    assert.equal(events.filter(event=>event.phase==='joined').length,0);
+  }finally{client.stop(false);await fixture.close();}
+});
+
+test('a stalled signal pong triggers reconnect and a healthy idle link stays joined',async()=>{
+  let signals=0,pongs=0;
+  const joins=[];
+  const fixture=await signalingFixture((socket,join)=>{
+    const stalled=++signals===1;
+    joins.push(join);
+    socket.send(JSON.stringify({t:'joined',hostV:21,hostId:'aaaa',pkey:'reconnect-key',others:[]}));
+    socket.on('ping',payload=>{
+      if(stalled){
+        socket.pong(Buffer.from('unmatched'));
+        return;
+      }
+      ++pongs;
+      socket.pong(payload);
+    });
+  });
+  const events=[];
+  const client=new RoomClient(event=>events.push(event),{
+    direct:false,signalPingIntervalMs:100,signalPongTimeoutMs:200
+  });
+  try{
+    await client.start({service:fixture.url,mode:'host',peer:'aaaa'});
+    await wait(()=>signals===2&&client.phase==='joined'&&pongs>=3);
+    assert.equal(events.filter(event=>event.phase==='reconnecting').length,1);
+    assert.equal(client.room,'AAAAAAAAAA');
+    assert.equal(joins[1].peer,joins[0].peer);
+    assert.equal(joins[1].boot,joins[0].boot);
+    assert.equal(joins[1].pkey,'reconnect-key');
+    client.stop();
+    const closed=events.length;
+    await new Promise(resolve=>setTimeout(resolve,350));
+    assert.equal(events.length,closed);
+    assert.equal(client.phase,'offline');
+  }finally{client.stop(false);await fixture.close();}
 });
 test('real isolated service: membership, authenticated payload/bulk, reconnect and succession',async()=>{
   // A staged relay-only build leaves direct enabled so this test covers the

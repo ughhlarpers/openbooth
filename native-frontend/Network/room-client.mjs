@@ -19,7 +19,12 @@ const bulkTotals=()=>({directBytes:0,relayBytes:0});
 // Room transport only: authenticated sender identity and original payloads are
 // preserved. Musical clocks, ordering, snapshots and the servo belong above it.
 export class RoomClient {
-  constructor(emit,{direct=true,rtcLoader=loadNativePeer}={}){this.directEnabled=direct;this.rtcLoader=rtcLoader;this.directPeers=new Map();this.emit=emit;this.epoch=0;this.closed=true;this.peers=new Map();this.receivedBytes=0;this.sentBytes=0;this.retiredBulk=bulkTotals();this.rtcReady=false;this.directSetupError='';}
+  constructor(emit,{direct=true,rtcLoader=loadNativePeer,signalJoinTimeoutMs=6000,signalPingIntervalMs=5000,signalPongTimeoutMs=5000}={}){
+    this.directEnabled=direct;this.rtcLoader=rtcLoader;this.directPeers=new Map();this.emit=emit;this.epoch=0;this.closed=true;this.peers=new Map();this.receivedBytes=0;this.sentBytes=0;this.retiredBulk=bulkTotals();this.rtcReady=false;this.directSetupError='';
+    this.signalJoinTimeoutMs=signalJoinTimeoutMs;
+    this.signalPingIntervalMs=signalPingIntervalMs;
+    this.signalPongTimeoutMs=signalPongTimeoutMs;
+  }
   state(phase){this.phase=phase;this.emit({t:'state',phase,room:this.room??'',peer:this.peer??'',host:this.host??'',role:this.host===this.peer?'host':'guest',peers:[...this.peers.keys()],names:Object.fromEntries([...this.peers].map(([id,p])=>[id,p.name])),boots:Object.fromEntries([...this.peers].map(([id,p])=>[id,p.boot])),path:this.directPath(),directSetup:phase==='joined'?this.directSetupEvidence():null,links:Object.fromEntries([...this.directPeers].map(([id,r])=>[id,{...r.pc?.report(),directBytes:r.lanes?.reduce((n,l)=>n+l.directBytes,0)??0,relayBytes:r.lanes?.reduce((n,l)=>n+l.relayBytes,0)??0,replays:r.lanes?.reduce((n,l)=>n+l.replays,0)??0}])),receivedBytes:this.receivedBytes,sentBytes:this.sentBytes});}
   async request(path,body,epoch){
     const response=await fetch(this.origin+path,{method:body?'POST':'GET',redirect:'error',headers:body?{'content-type':'application/json'}:{},body:body?JSON.stringify(body):undefined,signal:this.abort.signal});
@@ -31,6 +36,7 @@ export class RoomClient {
   async start({service,mode,code,name='DJ',peer,direct=true,iceServers=['stun:stun.l.google.com:19302']}){
     this.stop(false);const epoch=++this.epoch;this.closed=false;this.peer='';this.host='';this.room='';this.delay=500;this.receivedBytes=this.sentBytes=0;this.retiredBulk=bulkTotals();
     this.directSetupError='';
+    this.joinedOnce=false;
     this.abort=new AbortController();this.requestTimer=setTimeout(()=>this.abort.abort(),10000);
     try{
       if(!Array.isArray(iceServers)||iceServers.length>8||iceServers.some(url=>typeof url!=='string'||url.length>256||!/^stun:[a-z0-9.:-]+$/i.test(url)))throw Error('Invalid STUN configuration');this.iceServers=iceServers;this.roomDirect=this.directEnabled&&direct!==false;
@@ -49,14 +55,41 @@ export class RoomClient {
   join(bulk=false){return {t:'join',room:this.room,peer:this.peer,pkey:this.pkey,v:SESSION_PROTOCOL,name:this.name,boot:this.boot,...(bulk?{bulk:true}:{pw:this.secret,creator:this.creator})};}
   connect(epoch){
     if(this.closed||epoch!==this.epoch)return;const ws=this.ws=this.socket();this.state('signaling');
+    let signalTimer,pingToken=null;
+    const current=()=>ws===this.ws&&!this.closed&&epoch===this.epoch&&ws.readyState===WebSocket.OPEN;
+    const schedule=(action,ms)=>{
+      clearTimeout(signalTimer);
+      signalTimer=setTimeout(()=>{if(current())action();},ms);
+      signalTimer.unref();
+    };
+    const ping=()=>{
+      pingToken=randomBytes(8);
+      ws.ping(pingToken);
+      schedule(()=>this.reconnect(),this.signalPongTimeoutMs);
+    };
     ws.on('error',()=>{});
-    ws.on('open',()=>{if(ws===this.ws)this.sendSocket(ws,this.join());});
+    ws.on('open',()=>{
+      if(!current())return;
+      this.sendSocket(ws,this.join());
+      schedule(()=>{
+        if(this.joinedOnce)this.reconnect();
+        else this.fail('Room service did not acknowledge room membership');
+      },this.signalJoinTimeoutMs);
+    });
+    ws.on('pong',payload=>{
+      if(!current()||!pingToken||!payload.equals(pingToken))return;
+      pingToken=null;
+      schedule(ping,this.signalPingIntervalMs);
+    });
     ws.on('message',(raw,binary)=>{if(ws!==this.ws||this.closed)return;this.receivedBytes+=raw.length;
       if(binary){this.binary(raw);return;}let m;try{m=JSON.parse(raw.toString());}catch{this.fail('Invalid signaling message');return;}if(!object(m))return;
       if(m.t==='refused'){const reasons={appupdate:`Incompatible Syzygy protocol: service requires ${m.requiredV??SESSION_PROTOCOL}`,full:'Room is full',ended:'Room unavailable',pw:'Room capability rejected',peer:'Peer identity rejected'};this.fail(reasons[m.reason]??'Room join refused');return;}
       if(m.t==='displaced'){this.fail('This room identity was opened elsewhere');return;}
       if(m.t==='joined'){
         if(m.hostV!==SESSION_PROTOCOL||!peerPattern.test(m.hostId)||typeof m.pkey!=='string'||m.pkey.length>128||!Array.isArray(m.others)||m.others.length>3||m.others.some(id=>!peerPattern.test(id)||id===this.peer)||(m.hostId!==this.peer&&!m.others.includes(m.hostId))){this.fail('Invalid or incompatible room membership');return;}
+        this.joinedOnce=true;
+        pingToken=null;
+        schedule(ping,this.signalPingIntervalMs);
         this.pkey=m.pkey;this.host=m.hostId;this.delay=500;this.peers=new Map(m.others.map(id=>[id,{name:String(m.names?.[id]??'DJ').slice(0,32),boot:String(m.boots?.[id]??'').slice(0,32)}]));this.clearDirect();this.directBoot=randomBytes(16).toString('hex');this.state('joined');this.openBulk(epoch);void this.configureDirect(epoch);return;
       }
       if(m.t==='peer-join'&&peerPattern.test(m.peer)&&m.peer!==this.peer){this.peers.set(m.peer,{name:String(m.name??'DJ').slice(0,32),boot:String(m.boot??'').slice(0,32)});this.removeDirect(m.peer);this.state('joined');void this.configureDirect(epoch);return;}
@@ -70,7 +103,7 @@ export class RoomClient {
       }
       if(['offer','answer','ice'].includes(m.t))this.acceptDirectSignal(m.from,m.t,m.t==='ice'?m.candidate:m.sdp);
     });
-    ws.on('close',()=>{if(ws!==this.ws||this.closed||epoch!==this.epoch)return;clearTimeout(this.bulkRetry);this.bulk?.terminate();this.bulk=null;this.clearDirect();if(this.phase!=='reconnecting')this.state('reconnecting');this.retry=setTimeout(()=>this.connect(epoch),this.delay);this.delay=Math.min(10000,this.delay*2);});
+    ws.on('close',()=>{clearTimeout(signalTimer);if(ws!==this.ws||this.closed||epoch!==this.epoch)return;clearTimeout(this.bulkRetry);this.bulk?.terminate();this.bulk=null;this.clearDirect();if(this.phase!=='reconnecting')this.state('reconnecting');this.retry=setTimeout(()=>this.connect(epoch),this.delay);this.delay=Math.min(10000,this.delay*2);});
   }
   openBulk(epoch){
     clearTimeout(this.bulkRetry);this.bulk?.terminate();const ws=this.bulk=this.socket();ws.on('error',()=>{});
