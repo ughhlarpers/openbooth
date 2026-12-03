@@ -17,6 +17,7 @@
 #include "RoomPanel.h"
 #include "AudioPanel.h"
 #include "ProgrammeOutputPanel.h"
+#include "RecordingPanel.h"
 #include "PerformancePanel.h"
 #include "LocalSyncTimeline.h"
 #include "NativeSyncStart.h"
@@ -663,10 +664,13 @@ public:
     Label masterLabel,phonesLabel,mixLabel;
     syzygy::LevelMeter masterMeter;
     std::array<std::shared_ptr<std::atomic_bool>,4> cancelled;
-    TextButton render{"EXPORT TEST"},recordButton{"REC"};
+    TextButton render{"EXPORT TEST"},recordButton{"REC"},takeButton{"TAKE"};
+    std::unique_ptr<syzygy::RecordingWindow> recordingWindow;
     ThreadPool recordingJobs{1};
     bool recording=false,recordOpening=false,recordFinalizing=false,recordStopRequested=false,recordingSourceInterrupted=false;
     File recordingFile;
+    bool recordingResultFileAvailable=false;
+    double recordingRate=0;
     var lastRecordingReport;
     TextButton libraryButton{"LIBRARY"},audioButton{"Enable audio"},audioSettingsButton{"AUDIO"},layoutButton{"1 DECK"};
     Label audioSummary;
@@ -913,6 +917,8 @@ public:
         refreshAudioSummary();applyMonitoring();render.setTooltip("Eight-second deck-only file test; excludes live mixer EQ and headphone routing");
         addAndMakeVisible(programmeButton);programmeButton.onClick=[this]{showProgrammeOutput();};
         addAndMakeVisible(recordButton);recordButton.setEnabled(false);recordButton.setTooltip("Record the programme to stereo Float32 WAV; excludes local master and private CUE");recordButton.onClick=[this]{if(recording)finishRecording();else startRecording();};
+        addAndMakeVisible(takeButton);takeButton.setTooltip("Check this take and find its recording file");
+        takeButton.onClick=[this]{showRecording();};
         addChildComponent(render);
         if constexpr(syzygy::EngineFileHost::sourceOnly){
             render.setButtonText("RENDER 8s");
@@ -1384,16 +1390,54 @@ public:
         tickSharedServo();
         if(!sharedTrackMode())for(size_t i=0;i<4;++i)moving|=soloTimeline.pending(static_cast<int>(i),engine.nowNs()*1e-6).has_value()||!soloLoopStages[i].empty();
         moving|=std::any_of(pendingAudioPlays.begin(),pendingAudioPlays.end(),[](const auto& p){return p.has_value();});if(audioReady&&!moving)startTimer(250);}
+    void showRecording(){
+        if(!recordingWindow){
+            recordingWindow=std::make_unique<syzygy::RecordingWindow>();
+            recordingWindow->setLookAndFeel(&skin);
+        }
+        refreshRecordingStatus();
+        recordingWindow->setVisible(true);
+        recordingWindow->toFront(true);
+    }
+    void refreshRecordingStatus(){
+        const auto outcome=lastRecordingReport["status"].toString();
+        const bool failed=outcome=="FAIL";
+        takeButton.setColour(TextButton::buttonColourId,failed?Colour(0xff744426):Colour(0xff25282b));
+        if(!recordingWindow)return;
+        auto& panel=*recordingWindow->panel;
+        if(failed){
+            const bool openingFailed=static_cast<bool>(lastRecordingReport["openingFailed"]);
+            panel.update(openingFailed?"Recording could not start":"Incomplete take",
+                lastRecordingReport["error"].toString(),recordingFile,recordingResultFileAvailable,true);
+        }else if(outcome=="PASS"){
+            const auto frames=static_cast<int64>(lastRecordingReport["writtenFrames"]);
+            const double duration=recordingRate>0?frames/recordingRate:0;
+            const auto seconds=static_cast<int64>(duration);
+            const auto length=duration<10?String(duration,2)+" s":String(seconds/60)+":"+String(seconds%60).paddedLeft('0',2);
+            panel.update(frames>0?"Take saved":"Empty take saved",
+                "Stereo programme WAV  /  "+length,recordingFile,recordingResultFileAvailable,false);
+        }else if(recordOpening||recording||recordFinalizing){
+            panel.update(recordOpening?"Opening recording":recordFinalizing?"Saving take":"Recording",
+                "Stereo programme WAV",recordingFile,false,false);
+        }else{
+            panel.update("No take yet","Start audio and press REC to record the stereo programme.",{},false,false);
+        }
+    }
     void startRecording(File destination={}){if(!audioReady||recording||recordOpening||recordFinalizing){status.setText("Start audio before recording; wait for any file to finish saving",dontSendNotification);return;}
         if(destination==File{}){const auto folder=File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("Syzygy Recordings");destination=folder.getNonexistentChildFile("Syzygy-"+Time::getCurrentTime().formatted("%Y-%m-%d_%H-%M-%S"),".wav");}
-        recordingFile=destination;recordOpening=true;recordStopRequested=false;recordingSourceInterrupted=false;recordButton.setButtonText("OPENING...");recordButton.setEnabled(false);const auto recordingRate=engine.snapshot().rate;lastRecordingReport=var{};
-        recordingJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),destination,recordingRate]{String error;if(!safe)return;try{safe->engine.recorder.start(destination,recordingRate);}catch(const std::exception& e){error=e.what();}
-            MessageManager::callAsync([safe,error]{if(!safe||safe->closing->load())return;safe->recordOpening=false;if(!error.isEmpty()){safe->recordButton.setButtonText("REC");safe->recordButton.setEnabled(safe->audioReady);safe->status.setText("Recording failed: "+error,dontSendNotification);return;}
-                safe->recording=true;if(safe->recordingSourceInterrupted)safe->engine.recorder.sourceFailed();if(safe->recordStopRequested||!safe->audioReady||safe->engine.recorder.failed()){safe->finishRecording();return;}safe->recordButton.setButtonText("STOP REC");safe->recordButton.setEnabled(true);safe->status.setText("Recording programme: "+safe->recordingFile.getFullPathName(),dontSendNotification);});}),true);
+        recordingFile=destination;recordOpening=true;recordStopRequested=false;recordingSourceInterrupted=false;
+        recordButton.setButtonText("OPENING...");recordButton.setEnabled(false);recordingRate=engine.snapshot().rate;
+        lastRecordingReport=var{};recordingResultFileAvailable=false;refreshRecordingStatus();
+        recordingJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),destination,rate=recordingRate]{String error;if(!safe)return;try{safe->engine.recorder.start(destination,rate);}catch(const std::exception& e){error=e.what();}
+            MessageManager::callAsync([safe,error]{if(!safe||safe->closing->load())return;safe->recordOpening=false;if(!error.isEmpty()){
+                safe->lastRecordingReport=syzygy::object({{"status","FAIL"},{"error",error},{"openingFailed",true}});
+                safe->recordButton.setButtonText("REC");safe->recordButton.setEnabled(safe->audioReady);
+                safe->status.setText("Recording failed: "+error,dontSendNotification);safe->refreshRecordingStatus();return;}
+                safe->recording=true;if(safe->recordingSourceInterrupted)safe->engine.recorder.sourceFailed();if(safe->recordStopRequested||!safe->audioReady||safe->engine.recorder.failed()){safe->finishRecording();return;}safe->recordButton.setButtonText("STOP REC");safe->recordButton.setEnabled(true);safe->status.setText("Recording programme: "+safe->recordingFile.getFullPathName(),dontSendNotification);safe->refreshRecordingStatus();});}),true);
     }
-    void finishRecording(){if(recordOpening){recordStopRequested=true;return;}if(!recording||recordFinalizing)return;engine.recorder.endInput();recording=false;recordFinalizing=true;recordButton.setButtonText("SAVING...");recordButton.setEnabled(false);const auto file=recordingFile;
-        recordingJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),file]{if(!safe)return;safe->engine.recorder.stop();const auto result=safe->engine.recorder.report();MessageManager::callAsync([safe,file,result]{if(!safe||safe->closing->load())return;safe->lastRecordingReport=result;safe->recordFinalizing=false;safe->recordButton.setButtonText("REC");safe->recordButton.setEnabled(safe->audioReady);
-            safe->status.setText(result["status"].toString()=="PASS"?"Saved programme: "+file.getFullPathName():"Recording incomplete: "+result["error"].toString()+" | "+file.getFullPathName(),dontSendNotification);safe->status.setTooltip(file.getFullPathName());});}),true);
+    void finishRecording(){if(recordOpening){recordStopRequested=true;return;}if(!recording||recordFinalizing)return;engine.recorder.endInput();recording=false;recordFinalizing=true;recordButton.setButtonText("SAVING...");recordButton.setEnabled(false);refreshRecordingStatus();const auto file=recordingFile;
+        recordingJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),file]{if(!safe)return;safe->engine.recorder.stop();const auto result=safe->engine.recorder.report();const bool hasFile=file.existsAsFile();MessageManager::callAsync([safe,file,result,hasFile]{if(!safe||safe->closing->load())return;safe->lastRecordingReport=result;safe->recordingResultFileAvailable=hasFile;safe->recordFinalizing=false;safe->recordButton.setButtonText("REC");safe->recordButton.setEnabled(safe->audioReady);
+            safe->status.setText(result["status"].toString()=="PASS"?"Saved programme: "+file.getFullPathName():"Recording incomplete: "+result["error"].toString()+" | "+file.getFullPathName(),dontSendNotification);safe->status.setTooltip(file.getFullPathName());safe->refreshRecordingStatus();});}),true);
     }
     void renderProgramme(File requestedOutput={}) {
         Array<var> records,events;
@@ -1436,6 +1480,7 @@ public:
     void paintOverChildren(Graphics& g)override{remoteCursors.paint(g);}
     void resized() override {
         midiPicker.setBounds(getLocalBounds());auto area=getLocalBounds().reduced(8);auto top=area.removeFromTop(34);heading.setBounds(top.removeFromLeft(110));programmeButton.setBounds(top.removeFromRight(80).reduced(2));recordButton.setBounds(top.removeFromRight(95).reduced(2));
+        takeButton.setBounds(top.removeFromRight(54).reduced(2));
         midiButton.setBounds(top.removeFromRight(55).reduced(2));fxButton.setBounds(top.removeFromRight(45).reduced(2));layoutButton.setBounds(top.removeFromRight(80).reduced(2));audioSettingsButton.setBounds(top.removeFromRight(76).reduced(2));libraryButton.setBounds(top.removeFromRight(110).reduced(2));
         audioSummary.setBounds(top.reduced(16,2));
         auto monitor=area.removeFromTop(42);performanceButton.setBounds(monitor.removeFromRight(66).reduced(2,7));roomButton.setBounds(monitor.removeFromRight(75).reduced(2,7));roomState.setBounds(monitor.removeFromRight(190).reduced(3,8));masterLabel.setBounds(monitor.removeFromLeft(60));master.setBounds(monitor.removeFromLeft(42));phonesLabel.setBounds(monitor.removeFromLeft(78));phonesLevel.setBounds(monitor.removeFromLeft(42));mixLabel.setBounds(monitor.removeFromLeft(78));phonesMix.setBounds(monitor.removeFromLeft(42));masterMeter.setBounds(monitor.reduced(10,13));
@@ -1661,6 +1706,7 @@ public:
             booth->phonesLevel.setValue(1,dontSendNotification);
             booth->phonesMix.setValue(0,dontSendNotification);
             booth->audioStarter=[booth]{return booth->startSourceSoftware();};
+            booth->takeButton.onClick();
             booth->decks[0].play.onClick();
             struct Checks {
                 int step=0;
@@ -1674,6 +1720,7 @@ public:
                 bool beatBrake=false,beatReverb=false,beatShimmer=false,beatMobius=false;
                 int64 repeatStart=0;
                 var recoveredReport;
+                bool takeOpeningRejected=false,takeIncompleteVisible=false,takeSavedVisible=false;
             };
             auto checks=std::make_shared<Checks>();
             const auto began=Time::getMillisecondCounterHiRes();
@@ -1692,11 +1739,13 @@ public:
                     {"recordedProgrammeOnly",checks->recorded},{"liveLoopEdit",checks->loop},{"liveMasterTempo",checks->tempo},{"liveNudge",checks->nudge},
                     {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"sourcePingPong",checks->pingPong},{"sourceSpiral",checks->spiral},{"timedWait",checks->waited},{"timedPause",checks->timed},{"wavFrames",checks->frames},{"recording",checks->recoveredReport},
                     {"interruptedRecording",checks->interruptedRecording},{"recoveredRecording",checks->recoveredRecording},
+                    {"takeOpeningRejected",checks->takeOpeningRejected},{"takeIncompleteVisible",checks->takeIncompleteVisible},
+                    {"takeSavedVisible",checks->takeSavedVisible},
                     {"sourceColorFilter",checks->colorFilter},{"sourceColorSweep",checks->colorSweep},{"sourceColorNeutral",checks->colorNeutral},{"sourceColorCrush",checks->colorCrush},{"sourceColorNoise",checks->colorNoise},{"sourceColorSpace",checks->colorSpace},{"sourceColorDubEcho",checks->colorDub},{"sourceBeatTrans",checks->beatTrans},{"sourceBeatRepeats",static_cast<int>(checks->beatRepeats)},{"sourceBeatModulations",static_cast<int>(checks->beatModulations)},{"sourceBeatBrake",checks->beatBrake},{"sourceBeatReverb",checks->beatReverb},{"sourceBeatShimmer",checks->beatShimmer},{"sourceBeatMobius",checks->beatMobius}}));
                 if(!ok)setApplicationReturnValue(1);quit();
             };
             testTimer=std::make_unique<CallbackTimer>();
-            testTimer->action=[this,booth,wav,interrupted,recovered,dub,began,checks,finish,
+            testTimer->action=[this,booth,out,wav,interrupted,recovered,dub,began,checks,finish,
                                observedStep=-1,stepBegan=began]() mutable {
                 const auto now=Time::getMillisecondCounterHiRes();
                 if(observedStep!=checks->step){observedStep=checks->step;stepBegan=now;}
@@ -1707,6 +1756,15 @@ public:
                     finish(false,"Playback check timed out at step "+String(checks->step)+" | "+booth->status.getText());return;
                 }
                 if(checks->step==0&&state.decks[0].playing&&booth->decks[1].engineReady){
+                    const auto path=out.getSiblingFile("existing-take.wav");
+                    if(!path.replaceWithText("preserve this file")){finish(false,"Cannot create opening-failure fixture");return;}
+                    booth->startRecording(path);
+                    checks->step=-1;
+                }else if(checks->step==-1&&!booth->recordOpening){
+                    const auto& panel=*booth->recordingWindow->panel;
+                    checks->takeOpeningRejected=panel.status.getText()=="Recording could not start"&&!panel.reveal.isEnabled()
+                        &&out.getSiblingFile("existing-take.wav").loadFileAsString()=="preserve this file";
+                    if(!checks->takeOpeningRejected){finish(false,"Take panel did not report the rejected destination safely");return;}
                     booth->channels[1].cue.setToggleState(true,dontSendNotification);
                     booth->channels[1].cue.onClick();
                     booth->decks[1].play.onClick();
@@ -1718,6 +1776,7 @@ public:
                     booth->startRecording(wav);
                     checks->step=2;
                 }else if(checks->step==2&&booth->recording&&booth->engine.recorder.framesAccepted()>=4800){
+                    if(booth->recordingWindow->panel->status.getText()!="Recording"){finish(false,"Take status did not show active recording");return;}
                     booth->recordButton.onClick();
                     checks->step=3;
                 }else if(checks->step==3&&!booth->recordFinalizing&&!booth->recording){
@@ -1832,6 +1891,18 @@ public:
                        ||booth->decks[0].playing||!booth->routing.isEnabled()){
                         finish(false,"Output interruption did not finalize an incomplete take and leave the deck ready to retry");return;
                     }
+                    booth->recordingWindow->closeButtonPressed();
+                    booth->status.setText("Unrelated booth message",dontSendNotification);
+                    booth->takeButton.onClick();
+                    auto& panel=*booth->recordingWindow->panel;
+                    checks->takeIncompleteVisible=panel.status.getText()=="Incomplete take"&&panel.reveal.isEnabled()
+                        &&panel.take==interrupted&&panel.location.getText()==interrupted.getFullPathName()
+                        &&panel.detail.getText().containsIgnoreCase("interrupted");
+                    if(!checks->takeIncompleteVisible){finish(false,"Take panel lost the incomplete take after reopening");return;}
+                    {
+                        FileOutputStream screenshot(out.getSiblingFile("take-incomplete.png"));
+                        PNGImageFormat().writeImageToStream(panel.createComponentSnapshot(panel.getLocalBounds()),screenshot);
+                    }
                     booth->decks[0].play.onClick();
                     checks->step=21;
                 }else if(checks->step==21&&booth->audioReady&&state.decks[0].playing
@@ -1857,6 +1928,14 @@ public:
                     }
                     checks->recoveredReport=report;
                     if(!checks->recoveredRecording){finish(false,"Recovered recording differs from dry programme");return;}
+                    auto& panel=*booth->recordingWindow->panel;
+                    checks->takeSavedVisible=panel.status.getText()=="Take saved"&&panel.reveal.isEnabled()
+                        &&panel.take==recovered&&panel.location.getText()==recovered.getFullPathName();
+                    if(!checks->takeSavedVisible){finish(false,"Take panel did not show the saved retry");return;}
+                    {
+                        FileOutputStream screenshot(out.getSiblingFile("take-saved.png"));
+                        PNGImageFormat().writeImageToStream(panel.createComponentSnapshot(panel.getLocalBounds()),screenshot);
+                    }
                     booth->channels[0].cue.setToggleState(true,dontSendNotification);
                     booth->channels[0].cue.onClick();
                     booth->fx.color.applyControl("scfx.type",5);
@@ -2551,7 +2630,7 @@ public:
             auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);Array<var> rows;bool pass=true;
             for(const auto size:std::array<Point<int>,4>{{{1024,650},{1366,768},{1440,900},{1920,1080}}})for(bool single:{false,true})for(bool grid:{false,true})for(bool effects:{false,true})for(bool library:{false,true}){
                 booth->libraryOpen=library;booth->fxOpen=effects;booth->fx.setVisible(effects);booth->singleDeck=single;booth->focused=0;booth->decks[0].gridOpen=grid;booth->decks[0].grid.setVisible(grid);booth->setSize(size.x,size.y);booth->resized();for(auto& d:booth->decks)d.resized();
-                const std::array<Component*,9> toolbar{&booth->heading,&booth->programmeButton,&booth->recordButton,&booth->midiButton,&booth->fxButton,&booth->layoutButton,&booth->audioSettingsButton,&booth->libraryButton,&booth->audioSummary};
+                const std::array<Component*,10> toolbar{&booth->heading,&booth->programmeButton,&booth->recordButton,&booth->takeButton,&booth->midiButton,&booth->fxButton,&booth->layoutButton,&booth->audioSettingsButton,&booth->libraryButton,&booth->audioSummary};
                 bool valid=true;for(size_t i=0;i<toolbar.size();++i){valid&=booth->getLocalBounds().contains(toolbar[i]->getBounds())&&!toolbar[i]->getBounds().isEmpty();for(size_t j=i+1;j<toolbar.size();++j)valid&=!toolbar[i]->getBounds().intersects(toolbar[j]->getBounds());}
                 int minFaderHeight=booth->channels[0].fader.getHeight();
                 bool retryPlacement=true,deckPanels=true;
