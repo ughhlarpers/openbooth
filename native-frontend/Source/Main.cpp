@@ -1575,12 +1575,22 @@ public:
         }
     }
     void startRecording(File destination={}){if(!audioReady||recording||recordOpening||recordFinalizing){status.setText("Start audio before recording; wait for any file to finish saving",dontSendNotification);return;}
-        if(destination==File{}){const auto folder=File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("Syzygy Recordings");destination=folder.getNonexistentChildFile("Syzygy-"+Time::getCurrentTime().formatted("%Y-%m-%d_%H-%M-%S"),".wav");}
+        const auto stem=destination==File{}?"Syzygy-"+Time::getCurrentTime().formatted("%Y-%m-%d_%H-%M-%S"):String{};
         recordingFile=destination;recordOpening=true;recordStopRequested=false;recordingSourceInterrupted=false;
         recordButton.setButtonText("OPENING...");recordButton.setEnabled(false);recordingRate=engine.snapshot().rate;
         lastRecordingReport=var{};recordingResultFileAvailable=false;refreshRecordingStatus();
-        recordingJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),destination,rate=recordingRate]{String error;if(!safe)return;try{safe->engine.recorder.start(destination,rate);}catch(const std::exception& e){error=e.what();}
-            MessageManager::callAsync([safe,error]{if(!safe||safe->closing->load())return;safe->recordOpening=false;if(!error.isEmpty()){
+        recordingJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),destination,stem,rate=recordingRate]{
+            String error;
+            auto take=destination;
+            if(!safe)return;
+            try{
+                if(take!=File{})safe->engine.recorder.start(take,rate);
+                else{
+                    const auto folder=File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("Syzygy Recordings");
+                    take=safe->engine.recorder.startUnique(folder,stem,rate);
+                }
+            }catch(const std::exception& e){error=e.what();}
+            MessageManager::callAsync([safe,error,take]{if(!safe||safe->closing->load())return;safe->recordingFile=take;safe->recordOpening=false;if(!error.isEmpty()){
                 safe->lastRecordingReport=syzygy::object({{"status","FAIL"},{"error",error},{"openingFailed",true}});
                 safe->recordButton.setButtonText("REC");safe->recordButton.setEnabled(safe->audioReady);
                 safe->status.setText("Recording failed: "+error,dontSendNotification);safe->refreshRecordingStatus();return;}

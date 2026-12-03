@@ -1,5 +1,6 @@
 #pragma once
 #include "ProgrammeRecorder.h"
+#include <barrier>
 namespace syzygy {
 inline juce::var recorderTests(const juce::File& root){root.createDirectory();juce::Array<juce::var> rows;
     const auto require=[](bool value,const char* why){if(!value)throw std::runtime_error(why);};
@@ -51,6 +52,53 @@ inline juce::var recorderTests(const juce::File& root){root.createDirectory();ju
         });
     }
     check("Existing file is preserved",[&]{const auto file=root.getChildFile("existing.wav");file.replaceWithText("keep this file");ProgrammeRecorder recorder;bool rejected=false;try{recorder.start(file,48000);}catch(...){rejected=true;}require(rejected&&file.loadFileAsString()=="keep this file","Existing destination overwritten");});
+    struct TakeAttempt{juce::File file;juce::String error;};
+    const auto simultaneousTakes=[&](const auto& openTake){
+        std::array<TakeAttempt,2> attempts;
+        std::barrier start(2);
+        const auto record=[&](size_t index){
+            start.arrive_and_wait();
+            try{
+                ProgrammeRecorder recorder;
+                attempts[index].file=openTake(recorder);
+                const float left=static_cast<float>(index+1)*.125f,right=-left;
+                recorder.push(&left,&right,1);
+                recorder.stop();
+                require(!recorder.failed(),"Concurrent WAV write failed");
+            }catch(const std::exception& e){attempts[index].error=e.what();}
+        };
+        std::jthread other([&]{record(0);});
+        record(1);
+        other.join();
+        return attempts;
+    };
+    const auto checkTake=[&](const juce::File& file,size_t index){
+        juce::WavAudioFormat format;
+        std::unique_ptr<juce::AudioFormatReader> reader(format.createReaderFor(new juce::FileInputStream(file),true));
+        require(reader&&reader->lengthInSamples==1&&reader->numChannels==2,"Concurrent take is not a one-frame stereo WAV");
+        juce::AudioBuffer<float> samples(2,1);
+        const float expected=static_cast<float>(index+1)*.125f;
+        require(reader->read(&samples,0,1,0,true,true)&&samples.getSample(0,0)==expected
+                &&samples.getSample(1,0)==-expected,"Concurrent take contains another recorder's samples");
+    };
+    check("Simultaneous automatic names preserve both takes",[&]{
+        const auto existing=root.getChildFile("same-second.wav");
+        require(existing.replaceWithText("keep the earlier take"),"Cannot create collision fixture");
+        const auto takes=simultaneousTakes([&](ProgrammeRecorder& recorder){return recorder.startUnique(root,"same-second",48000);});
+        require(takes[0].file!=takes[1].file&&existing.loadFileAsString()=="keep the earlier take","Automatic takes reused an existing destination");
+        for(size_t i=0;i<takes.size();++i){
+            require(takes[i].error.isEmpty()&&takes[i].file!=existing,"Automatic recording did not open its own destination");
+            checkTake(takes[i].file,i);
+        }
+    });
+    check("Simultaneous explicit paths admit exactly one take",[&]{
+        const auto file=root.getChildFile("same-explicit-path.wav");
+        const auto takes=simultaneousTakes([&](ProgrammeRecorder& recorder){recorder.start(file,48000);return file;});
+        require(takes[0].error.isEmpty()!=takes[1].error.isEmpty(),"Explicit destination was not reserved once");
+        const auto winner=takes[0].error.isEmpty()?size_t{0}:size_t{1};
+        require(takes[1-winner].error=="Recording destination already exists","Collision did not report an existing file");
+        checkTake(file,winner);
+    });
     check("FIFO wrap preserves frame order",[&]{ProgrammeRecorder recorder;auto stats=std::make_shared<Stats>();recorder.startWriter(std::make_unique<MemoryWriter>(stats,false,true));std::array<float,4096> l,r;
         for(int block=0;block<70;++block){for(int i=0;i<4096;++i){l[static_cast<size_t>(i)]=static_cast<float>((block*4096+i)%997)/997.f;r[static_cast<size_t>(i)]=-l[static_cast<size_t>(i)];}recorder.push(l.data(),r.data(),4096);juce::Thread::sleep(1);}recorder.stop();require(stats->ordered&&stats->frames==70*4096&&recorder.report()["status"].toString()=="PASS","FIFO wrap lost/reordered samples");});
     check("Queue overflow is explicit failure",[&]{

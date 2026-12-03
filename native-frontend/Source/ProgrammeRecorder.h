@@ -5,6 +5,16 @@
 #include <atomic>
 #include <thread>
 #include <cmath>
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#else
+ #include <cerrno>
+ #include <fcntl.h>
+ #include <unistd.h>
+#endif
 namespace syzygy {
 // One producer (native IPC reader), one disk consumer. The producer never waits
 // for disk or locks the audio engine. Overflow is an explicit recording failure.
@@ -72,17 +82,53 @@ public:
     // A broken child/tap source can truncate a valid WAV without losing any
     // already accepted frames. Preserve them, but never report a complete take.
     void sourceFailed(){if(active.load())fail(4);}
-    void start(const juce::File& file,double rate){if(file.exists())throw std::runtime_error("Recording destination already exists");if(!std::isfinite(rate)||rate<8000||rate>384000)throw std::runtime_error("Invalid recording sample rate");
-        if(file.getParentDirectory().createDirectory().failed())throw std::runtime_error("Cannot create recording directory");
-        auto stream=std::make_unique<juce::FileOutputStream>(file, 0);
-        if(!stream->openedOk())throw std::runtime_error("Cannot open recording file");
-        startWav(std::move(stream), rate);
+    void start(const juce::File& file,double rate){
+        validateDestination(file.getParentDirectory(),rate);
+        if(!startNewFile(file,rate))throw std::runtime_error("Recording destination already exists");
+    }
+    juce::File startUnique(const juce::File& folder,const juce::String& stem,double rate){
+        validateDestination(folder,rate);
+        for(int attempt=0;attempt<100;++attempt){
+            const auto file=folder.getNonexistentChildFile(stem,".wav");
+            if(startNewFile(file,rate))return file;
+        }
+        throw std::runtime_error("Cannot reserve a unique recording filename");
     }
     void startWriter(std::unique_ptr<juce::AudioFormatWriter> writer) {
         startWriterWithStatus(std::move(writer), {});
     }
 
 private:
+    static void validateDestination(const juce::File& folder,double rate){
+        if(!std::isfinite(rate)||rate<8000||rate>384000)throw std::runtime_error("Invalid recording sample rate");
+        if(folder.createDirectory().failed())throw std::runtime_error("Cannot create recording directory");
+    }
+    bool startNewFile(const juce::File& file,double rate){
+        // Reserve the filename across app instances before opening the JUCE
+        // writer, which otherwise opens an existing file in append mode.
+       #if JUCE_WINDOWS
+        const auto handle=::CreateFileW(file.getFullPathName().toWideCharPointer(),GENERIC_WRITE,FILE_SHARE_READ,
+                                        nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(handle==INVALID_HANDLE_VALUE){
+            const auto error=::GetLastError();
+            if(error==ERROR_FILE_EXISTS||error==ERROR_ALREADY_EXISTS)return false;
+            throw std::runtime_error("Cannot create recording file");
+        }
+        ::CloseHandle(handle);
+       #else
+        const auto name=file.getFullPathName();
+        const int handle=::open(name.toRawUTF8(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0666);
+        if(handle<0){
+            if(errno==EEXIST)return false;
+            throw std::runtime_error("Cannot create recording file");
+        }
+        ::close(handle);
+       #endif
+        auto stream=std::make_unique<juce::FileOutputStream>(file,0);
+        if(!stream->openedOk()||stream->getPosition()!=0)throw std::runtime_error("Cannot open an empty recording file");
+        startWav(std::move(stream),rate);
+        return true;
+    }
     void startWav(std::unique_ptr<juce::OutputStream> sink, double rate) {
         const auto failed = std::make_shared<bool>(false);
         std::unique_ptr<juce::OutputStream> stream = std::make_unique<CheckedWavOutput>(std::move(sink), failed);
