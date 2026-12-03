@@ -1,5 +1,6 @@
 #pragma once
 #include "EngineFileHost.h"
+#include "RecordingWaveHeader.h"
 #include <array>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <atomic>
@@ -25,9 +26,23 @@ class ProgrammeRecorder {
     // failed. Retain the stream outcome through the writer's last header rewrite.
     class CheckedWavOutput final : public juce::OutputStream {
     public:
-        CheckedWavOutput(std::unique_ptr<juce::OutputStream> output, std::shared_ptr<bool> failure)
-            : sink(std::move(output)), failed(std::move(failure)) {}
-        ~CheckedWavOutput() override { flush(); }
+        CheckedWavOutput(std::unique_ptr<juce::OutputStream> output, std::shared_ptr<bool> failure, int rate)
+            : sink(std::move(output)), failed(std::move(failure)), sampleRate(rate) {}
+        ~CheckedWavOutput() override {
+            try {
+                // JUCE rewrites the header before destroying this stream. It
+                // promotes at 4 GiB of audio, but RIFF also counts the header.
+                const auto payload = highWaterMark - recordingWave::headerBytes;
+                if (!*failed && recordingWave::needsRf64(payload) && payload < (1LL << 32)) {
+                    const auto header = recordingWave::header(sampleRate, payload, true);
+                    if (setPosition(0))
+                        write(header.getData(), header.getSize());
+                }
+                flush();
+            } catch (...) {
+                *failed = true;
+            }
+        }
 
         bool write(const void* data, size_t bytes) override {
             const auto ok = sink->write(data, bytes);
@@ -35,6 +50,7 @@ class ProgrammeRecorder {
             return ok;
         }
         bool setPosition(juce::int64 position) override {
+            if (position == 0) highWaterMark = std::max(highWaterMark, sink->getPosition());
             const auto ok = sink->setPosition(position);
             *failed |= !ok;
             return ok;
@@ -49,6 +65,8 @@ class ProgrammeRecorder {
     private:
         std::unique_ptr<juce::OutputStream> sink;
         std::shared_ptr<bool> failed;
+        const int sampleRate;
+        juce::int64 highWaterMark = 0;
     };
 
     static constexpr int capacity=262144;
@@ -131,7 +149,7 @@ private:
     }
     void startWav(std::unique_ptr<juce::OutputStream> sink, double rate) {
         const auto failed = std::make_shared<bool>(false);
-        std::unique_ptr<juce::OutputStream> stream = std::make_unique<CheckedWavOutput>(std::move(sink), failed);
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<CheckedWavOutput>(std::move(sink), failed, static_cast<int>(rate));
         juce::WavAudioFormat format;
         auto writer = format.createWriterFor(stream, juce::AudioFormatWriterOptions{}
             .withSampleRate(rate).withNumChannels(2).withBitsPerSample(32));

@@ -13,6 +13,54 @@ inline juce::var recorderTests(const juce::File& root){root.createDirectory();ju
         bool flush()override{return !reject;}};
     check("Float32 WAV contains exact stereo samples",[&]{ProgrammeRecorder recorder;const auto file=root.getChildFile("samples.wav");recorder.start(file,48000);std::array<float,1000> l,r;for(size_t i=0;i<l.size();++i){l[i]=i==0?1.25f:static_cast<float>(i)/1000;r[i]=-.5f*l[i];}recorder.push(l.data(),r.data(),1000);recorder.stop();
         juce::WavAudioFormat format;std::unique_ptr<juce::AudioFormatReader> reader(format.createReaderFor(new juce::FileInputStream(file),true));require(reader&&reader->lengthInSamples==1000&&reader->numChannels==2&&reader->usesFloatingPointData,"WAV shape/format");juce::AudioBuffer<float> read(2,1000);require(reader->read(&read,0,1000,0,true,true),"Cannot decode recorded WAV");for(int i=0;i<1000;++i)require(read.getSample(0,i)==l[static_cast<size_t>(i)]&&read.getSample(1,i)==r[static_cast<size_t>(i)],"Recorded samples changed/clipped");require(recorder.report()["status"].toString()=="PASS"&&static_cast<juce::int64>(recorder.report()["writtenFrames"])==1000,"Recorder counters");});
+    check("WAV finalization before the 4 GiB payload boundary uses RF64",[&]{
+        constexpr juce::int64 headerSize = 104;
+        constexpr juce::int64 payload = (1LL << 32) - (headerSize - 8);
+        struct HeaderCapture final : juce::OutputStream {
+            explicit HeaderCapture(std::array<uint8_t, headerSize>& result) : header(result) {}
+            bool write(const void* data, size_t size) override {
+                if (position < headerSize)
+                    std::memcpy(header.data() + position, data,
+                                std::min(size, static_cast<size_t>(headerSize - position)));
+                position += static_cast<juce::int64>(size);
+                return true;
+            }
+            bool setPosition(juce::int64 next) override { position = next; return true; }
+            juce::int64 getPosition() override { return position; }
+            void flush() override {}
+            std::array<uint8_t, headerSize>& header;
+            juce::int64 position = 0;
+        };
+
+        std::array<uint8_t, headerSize> header{};
+        auto failed = std::make_shared<bool>(false);
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<ProgrammeRecorder::CheckedWavOutput>(
+            std::make_unique<HeaderCapture>(header), failed, 48000);
+        juce::WavAudioFormat format;
+        auto writer = format.createWriterFor(stream, juce::AudioFormatWriterOptions{}
+            .withSampleRate(48000).withNumChannels(2).withBitsPerSample(32));
+        require(writer != nullptr, "Cannot create the WAV writer");
+        constexpr int blockSize = 1 << 20;
+        juce::AudioBuffer<float> block(2, blockSize);
+        block.clear();
+        for (auto remaining = payload / 8; remaining > 0;) {
+            const auto frames = static_cast<int>(std::min<juce::int64>(remaining, blockSize));
+            require(writer->writeFromFloatArrays(block.getArrayOfReadPointers(), 2, frames),
+                    "Cannot write virtual WAV samples");
+            remaining -= frames;
+        }
+        require(writer->flush(), "Cannot flush virtual WAV");
+        writer.reset();
+        require(!*failed, "Virtual WAV stream failed");
+        if (std::memcmp(header.data(), "RF64", 4) != 0)
+            throw std::runtime_error("Expected RF64, found " + std::string(reinterpret_cast<char*>(header.data()), 4)
+                + " with RIFF length " + std::to_string(juce::ByteOrder::littleEndianInt(header.data() + 4)));
+        juce::MemoryInputStream sizes(header.data() + 20, 16, false);
+        require(std::memcmp(header.data() + 12, "ds64", 4) == 0
+                && sizes.readInt64() == payload + headerSize - 8 && sizes.readInt64() == payload
+                && std::memcmp(header.data() + 96, "data", 4) == 0,
+                "Incorrect RF64 sizes or audio offset");
+    });
     struct HeaderFaultStream final : juce::OutputStream {
         explicit HeaderFaultStream(int firstFailedHeader) : failAt(firstFailedHeader) {}
         bool write(const void* data, size_t bytes) override {
