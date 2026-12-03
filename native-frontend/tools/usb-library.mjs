@@ -2,7 +2,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {parsePdb} from './rekordbox-pdb.mjs';
-import {yn,rf,O2,g2} from './rekordbox-analysis.mjs';
+import {yn,g2,readPreparedBeatGrid} from './rekordbox-analysis.mjs';
 const [operation,mount,idOrOutput,lastOutput]=process.argv.slice(2);
 const root=await fs.realpath(mount);
 async function bounded(name,max=64*1024*1024){const s=await fs.stat(name);if(!s.isFile()||s.size>max)throw Error('Unsupported library file size');const b=await fs.readFile(name);return b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength);}
@@ -55,11 +55,7 @@ if(operation==='catalog'){
  }catch(error){if(error.code!=='ENOENT')analysisError=error.message;}
  // Preserve the existing preparation's MP3 origin conversion, not a new guess.
  let skew=0;if(/\.mp3$/i.test(audio)){const file=await fs.open(audio,'r');try{const header=Buffer.alloc(Math.min((await file.stat()).size,2*1024*1024));await file.read(header,0,header.length,0);skew=g2(header.buffer.slice(header.byteOffset,header.byteOffset+header.byteLength));}finally{await file.close();}}
- const beats=analysis?.beats??[],grid=O2(beats);
- const ready=beats.length>1&&grid.bpm>=20&&grid.bpm<=400;
- const data={...track,audio,skew,analysisError,prepared:ready,
-  bpm:ready?grid.bpm:0,firstBeatSec:ready?rf(beats[0].timeMs/1000,beats[0].beatNumber,grid.bpm,skew):0,
-  variable:ready&&grid.variable,beats:ready?beats.map(b=>({...b,timeSec:Math.max(0,b.timeMs/1000-skew)})):[],
+ const data={...track,audio,skew,analysisError,...readPreparedBeatGrid(analysis?.beats??[],skew),
   hotCues:(analysis?.hotCues??[]).map(c=>({...c,timeSec:Math.max(0,c.timeMs/1000-skew),...(c.type===2&&c.loopTimeMs!=null?{loopTimeSec:Math.max(0,c.loopTimeMs/1000-skew)}:{})})),
   threeBand:analysis?.waveform3Band?Buffer.from(analysis.waveform3Band).toString('base64'):'',
   rgb:analysis?.waveformColorDetail?Buffer.from(analysis.waveformColorDetail).toString('base64'):''};

@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import struct
 import subprocess
@@ -177,6 +178,54 @@ def native_render(source, track_id, expected_cues, label, expected_tracks=2):
 
 checks['native-usb-drag-render'] = native_render(root, track['id'], 1, 'one')
 assert stamp(root) == before
+
+def duplicate_beat(path):
+    data = bytearray(path.read_bytes())
+    assert data[12:16] == b'PQTZ'
+    first = 12 + 24
+    # Give the second beat a different tempo so it becomes an explicit
+    # variable grid, but place it on the first beat's timestamp.
+    struct.pack_into('>HI', data, first + 8 + 2, 12100, 0)
+    path.write_bytes(data)
+
+
+unusable = out / 'unusable-grid'
+shutil.copytree(root, unusable)
+analysis = unusable / 'PIONEER/USBANLZ/track.DAT'
+duplicate_beat(analysis)
+audio = unusable / 'Contents/tone.wav'
+rate = 8000
+pulse = []
+for i in range(rate):
+    phase = (i / rate - .125) % .5
+    value = int(.6 * math.exp(-50 * phase) * math.sin(2 * math.pi * 440 * i / rate) * 32767)
+    pulse.extend((value, value))
+with wave.open(str(audio), 'wb') as f:
+    f.setparams((2, 2, rate, 40 * rate, 'NONE', 'not compressed'))
+    f.writeframes(array.array('h', pulse).tobytes() * 40)
+unusable_before = stamp(unusable)
+run([*adapter, 'track', unusable, track['contentId'], out / 'unusable-usb-preparation.json'])
+unusable_metadata = read('unusable-usb-preparation.json')
+assert not unusable_metadata['prepared'] and unusable_metadata['beats'] == [], unusable_metadata
+assert unusable_metadata['hotCues'][0]['timeSec'] == 1.5
+
+run([exe, '--usb-render', out / 'unusable-grid-render.png', unusable, track['id']])
+fallback = read('unusable-grid-render.json')
+assert (fallback['status'] == 'PASS' and fallback['nativeFileRender'] and
+        fallback['analysisWorkerInvoked'] and not fallback['prepared'] and
+        abs(fallback['bpm'] - 120) < .01 and fallback['hotCues'] == 1), fallback
+assert stamp(unusable) == unusable_before
+
+collection_db = write_fixture(out / 'unusable-grid-collection', audio)
+duplicate_beat(collection_db.parent / 'share/ANLZ/track.DAT')
+collection_stamp = stamp(collection_db.parent)
+run([node, runtime / 'collection-library.mjs', 'track', collection_db, 'alpha', out / 'unusable-collection-preparation.json'])
+collection_preparation = read('unusable-collection-preparation.json')
+assert not collection_preparation['prepared'] and collection_preparation['beats'] == [], collection_preparation
+assert len(collection_preparation['hotCues']) == 2 and stamp(collection_db.parent) == collection_stamp
+checks['unusable-grid-native-fallback'] = dict(bpm=fallback['bpm'], hotCues=fallback['hotCues'],
+                                               nativeFileRender=True, collectionReadOnly=True, usbReadOnly=True)
+
 if args.collection:
     database = write_fixture(out / 'desktop-collection', root / 'Contents/tone.wav')
     encrypted = database.with_name('encrypted.db')
