@@ -58,7 +58,7 @@ class MidiRouter {
     std::map<InputKey,int> values;
     std::map<size_t,std::pair<int,int>> pairs;
     std::map<size_t,bool> pressed;
-    std::map<size_t,int> positions; // jog positions and pitch pickup, where -1 means no sample yet
+    std::map<size_t,int> positions; // jog positions and pickup, where -1 means no sample yet
     // Keep ownership through a deck reassignment so only affected gestures end.
     std::set<std::pair<size_t,juce::String>> activeJogTargets;
 
@@ -81,9 +81,11 @@ class MidiRouter {
         return juce::isPositiveAndBelow(deck,4)?deck:-1;
     }
 
-    void armPitchPickup(size_t index){
+    void armPickup(size_t index){
         const auto& b=bindings[index];
-        if(b.target.endsWith("@cdj-3000x:tempo")&&
+        const bool pitch=b.target.endsWith("@cdj-3000x:tempo");
+        const bool level=b.target.startsWith("mx@djm-a9:ch")&&b.target.endsWith(".fader");
+        if((pitch||level)&&
            (b.mode=="absolute"||b.mode=="cc14"||b.mode=="center-7bit"))
             positions[index]=-1;
     }
@@ -135,7 +137,7 @@ class MidiRouter {
             if(!affected(binding))continue;
             const int next=initiatingPlayer(binding)?destination:oldDeck;
             binding.target="d"+juce::String(next)+binding.target.substring(2);
-            armPitchPickup(i);
+            armPickup(i);
         }
         if(onCdjDeckAssigned)onCdjDeckAssigned(destination);
     }
@@ -147,7 +149,7 @@ public:
     juce::String name="My controller";
     std::function<void(const Event&)> emit;
     std::function<void(int)> onCdjDeckAssigned;
-    std::function<double(const juce::String&)> pitchPosition;
+    std::function<double(const juce::String&)> pickupPosition;
     const MidiTarget* target(const juce::String& id)const{static const auto all=midiTargets();for(const auto& t:all)if(t.id==id)return &t;return nullptr;}
     juce::String route(const juce::String& value)const{return routeWithBank(value,layers);}
     juce::String bindingTarget(const MidiBinding& binding)const{return binding.fixedDeck?binding.target:route(binding.target);}
@@ -174,7 +176,7 @@ public:
             return !binding.fixedDeck&&route(binding.target)!=routeWithBank(binding.target,next);
         };
         releaseBindings(moved);
-        for(size_t i=0;i<bindings.size();++i)if(moved(i))armPitchPickup(i);
+        for(size_t i=0;i<bindings.size();++i)if(moved(i))armPickup(i);
         layers=next;
     }
     static double relative(const juce::String& mode,int v){if(mode=="relative-offset")return v-64;if(mode=="relative-signed")return v<64?v:-(v-64);return v<64?v:v-128;}
@@ -231,19 +233,19 @@ public:
             };
             const auto normalized=normalize(value);
             if(const auto pending=positions.find(i);pending!=positions.end()){
-                if(pitchPosition){
-                    const auto destination=pitchPosition(routed);
+                if(pickupPosition){
+                    const auto destination=pickupPosition(routed);
                     const auto previous=pending->second;
                     const bool crossed=previous>=0&&
                         (normalize(previous)-destination)*(normalized-destination)<=0.;
                     if(!crossed&&std::abs(normalized-destination)>.5/max){
                         pending->second=value;
-                        if(previous<0)output(routed,"pitch-pickup");
+                        if(previous<0)output(routed,"pickup");
                         return;
                     }
                     // Matching or crossing takes ownership without moving the deck.
                     positions.erase(pending);
-                    output(routed,"pitch-pickup-complete");
+                    output(routed,"pickup-complete");
                     return;
                 }
                 positions.erase(pending);

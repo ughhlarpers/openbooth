@@ -78,7 +78,7 @@ inline juce::var midiRouterTests(){juce::Array<juce::var> rows;const auto all=[&
     all("Deck bank pitch pickup affects only the reassigned fader",[&]{
         MidiRouter r;
         r.layered=true;
-        r.pitchPosition=[](const auto&){return .5;};
+        r.pickupPosition=[](const auto&){return .5;};
         std::vector<MidiRouter::Event> events;
         r.emit=[&](const auto& event){events.push_back(event);};
         auto left=bind("d0@cdj-3000x:tempo",1,16,"cc14");
@@ -97,9 +97,9 @@ inline juce::var midiRouterTests(){juce::Array<juce::var> rows;const auto all=[&
         r.accept({1,0,17,100});
         r.accept({1,0,16,80});
         r.accept({1,0,16,81});
-        require(events.size()==4&&events[0].target=="d2@cdj-3000x:tempo"&&events[0].kind=="pitch-pickup"
+        require(events.size()==4&&events[0].target=="d2@cdj-3000x:tempo"&&events[0].kind=="pickup"
                 &&events[1].target=="d1@cdj-3000x:tempo"&&events[1].kind=="abs"
-                &&events[2].kind=="pitch-pickup-complete"&&events[3].kind=="abs"
+                &&events[2].kind=="pickup-complete"&&events[3].kind=="abs"
                 &&std::abs(events[3].value-(1.-10495./16383.))<1e-9,
                 "Pitch did not cross the destination before taking over, or disturbed the unchanged fader");
     });
