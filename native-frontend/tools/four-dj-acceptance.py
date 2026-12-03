@@ -377,7 +377,9 @@ try:
   for n in clients:command(n,dict(t='finish-probe'),ack=False)
  for n,proc in clients.items():
   assert proc.wait(timeout=110)==0
-  r=report(n);assert r['status']=='CAPTURED' and r['recordingReport']['status']=='PASS' and r['recordingReport']['droppedFrames']==0
+  r=report(n);recording=r['recordingReport']
+  assert r['status']=='CAPTURED' and recording['status']=='PASS'
+  assert recording['droppedFrames']==recording['rejectedFrames']==0, (n, recording)
   data=(out/(n+'.wav')).read_bytes();at=12;chunks={}
   while at+8<=len(data):key,size=struct.unpack_from('<4sI',data,at);chunks[key]=data[at+8:at+8+size];at+=8+size+(size&1)
   samples=array.array('f');samples.frombytes(chunks[b'data']);assert len(samples)>48000 and all(math.isfinite(v) for v in samples) and max(abs(v) for v in samples)>.01
