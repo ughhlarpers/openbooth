@@ -73,6 +73,7 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
         const bool connected=findPort(id)!=nullptr;
         const bool reconnecting=wantsReconnect(id);
         connect.setButtonText(connected?"DISCONNECT":reconnecting?"CANCEL RECONNECT":"CONNECT");
+        connect.setEnabled(id.isNotEmpty());
         juce::String text;
         if(id.isNotEmpty()){
             text=connected?"Connected":reconnecting?"Waiting to reconnect":"Disconnected";
@@ -334,7 +335,8 @@ public:
     MidiPanel(){for(auto* c:std::initializer_list<juce::Component*>{&invert,&sensitivity,&sensitivityLabel,&pick,&inpulse,&clubProfile,&midiChannel,&addClubProfile,&device,&target,&mode,&scan,&connect,&learn,&learnModifier,&clearModifier,&remove,&importButton,&exportButton,&cancel,&layered,&name,&status,&layerLabel,&table,&monitor,&capture,&copyTrace,&traceText,&rememberInputs})addAndMakeVisible(c);
         addAndMakeVisible(inputRoute);
         inputRoute.setTitle("Selected MIDI input status");
-        device.setTextWhenNothingSelected("No MIDI inputs detected");
+        device.setTextWhenNothingSelected("Select MIDI input");
+        device.setTextWhenNoChoicesAvailable("No MIDI inputs detected");
         profileFile=profileDirectory().getChildFile("midi-v1.json");
         readRememberedInputs();
         if(profileFile.existsAsFile())try{router.load(readJson(profileFile));}catch(const std::exception& e){status.setText("Saved MIDI profile not loaded: "+juce::String(e.what()),juce::dontSendNotification);}
@@ -488,7 +490,8 @@ public:
         const auto selected=selectedPort();
         devices=choices;
         device.clear(juce::dontSendNotification);
-        device.setTextWhenNothingSelected(devices.isEmpty()?"No MIDI inputs detected":"Select MIDI input");
+        device.setTextWhenNothingSelected("Select MIDI input");
+        device.setTextWhenNoChoicesAvailable("No MIDI inputs detected");
         int selection=0,id=1;
         for(const auto& d:devices){
             device.addItem(d.name+" ["+juce::String(id)+"]",id);
