@@ -140,6 +140,10 @@ public:
             sourceDevice->start(sourceCallback.get());
             if(!sourceDevice->isPlaying()||sourceCallback->faulted())
                 throw std::runtime_error("The selected audio device did not start");
+            auto configuration=sourceDeviceConfiguration(sourceDevice->getTypeName(),rate,
+                sourceDevice->getCurrentBufferSizeSamples(),sourceDevice->getOutputLatencyInSamples());
+            std::scoped_lock lock(stateMutex);
+            state.deviceHello=std::move(configuration);
         } catch(...) {
             stop();
             throw;

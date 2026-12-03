@@ -4,6 +4,7 @@
 #include "ProgrammeRecorder.h"
 #include "ProgrammeOutput.h"
 #include <juce_audio_devices/juce_audio_devices.h>
+#include <cmath>
 
 namespace syzygy {
 inline std::unique_ptr<juce::AudioIODeviceType> sourceAudioDeviceType() {
@@ -15,6 +16,16 @@ inline std::unique_ptr<juce::AudioIODeviceType> sourceAudioDeviceType() {
    #else
     return {};
    #endif
+}
+
+inline juce::var sourceDeviceConfiguration(const juce::String& backend,double rate,
+                                           int bufferFrames,int outputLatencyFrames){
+    return object({
+        {"backend",backend},
+        {"buffer_frames",bufferFrames>0?juce::var(bufferFrames):juce::var{}},
+        {"latency_ms",std::isfinite(rate)&&rate>0&&outputLatencyFrames>0
+            ?juce::var(outputLatencyFrames*1000./rate):juce::var{}}
+    });
 }
 
 class SourceDeviceCallback final : public juce::AudioIODeviceCallback {
