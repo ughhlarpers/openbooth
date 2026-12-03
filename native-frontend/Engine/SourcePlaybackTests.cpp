@@ -740,7 +740,16 @@ void liveJogControl() {
                 "nudge moves playhead in expected direction");
         require(engine.jog(0,epoch,false,false,0,false),"release nudge");
         for(int i=0;i<128&&engine.generatedPositions()[0].jogging;++i)sink.request(128);
-        require(!engine.generatedPositions()[0].jogging,"nudge settles");
+        const auto settled=engine.generatedPositions()[0];
+        require(!settled.jogging&&settled.jogLanding.has_value(),"nudge reports a render landing");
+        const auto landing=*settled.jogLanding;
+        require(landing.frame<engine.snapshot().renderedFrame &&
+                std::abs(settled.seconds-landing.position-(engine.snapshot().renderedFrame-landing.frame)/sampleRate)<1e-9,
+                "nudge anchor is the landing frame, not the end of the quantum");
+        sink.request(384);
+        const auto retained=engine.generatedPositions()[0].jogLanding;
+        require(retained && retained->frame==landing.frame && retained->position==landing.position,
+                "landing survives later render quanta");
     }
 
     require(engine.transport(0,epoch,{1,1,false}),"pause vinyl");
@@ -749,12 +758,14 @@ void liveJogControl() {
     require(engine.jog(0,epoch,true,true,-2,false),"reverse paused scratch");
     for(int i=0;i<8;++i)sink.request(128);
     const auto scratch=engine.generatedPositions()[0];
-    require(!scratch.playing&&scratch.jogging&&scratch.seconds<.955,"reverse scratch moves held playhead");
+    require(!scratch.playing&&scratch.jogging&&!scratch.jogLanding&&scratch.seconds<.955,"reverse scratch moves held playhead");
     require(sink.lanes[0][0]>sink.lanes[0][127]&&sink.lanes[0][127]>.2f
             &&std::abs(sink.lanes[1][127]+sink.lanes[0][127]/2)<1e-6,"reverse scratch generates stereo PCM");
     require(engine.jog(0,epoch,false,false,0,true),"stop vinyl scratch");
     sink.request(128);
-    require(!engine.generatedPositions()[0].jogging,"vinyl release settles immediately");
+    const auto paused=engine.generatedPositions()[0];
+    require(!paused.jogging && paused.jogLanding && paused.jogLanding->position==paused.seconds,
+            "stationary vinyl landing is reported without starting transport");
     sink.expect(0,128,{});
 
     require(engine.setCdjMode(0,epoch,true)&&engine.transport(0,epoch,{1.25,1,false}),"paused CDJ mode");

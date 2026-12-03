@@ -1,6 +1,7 @@
 #pragma once
 #include "ProgrammeCallbackAdapter.h"
 #include "ResolvedDeckMotion.h"
+#include <optional>
 
 namespace syzygy::experimental {
 // Continuous source engine. One control producer owns PCM preparation and
@@ -161,11 +162,16 @@ public:
         double target=0,landed=0,preStartSeconds=0;
         bool immediate=false;
     };
+    struct JogLanding {
+        std::uint64_t frame;
+        double position;
+    };
     struct Position {
         double seconds = 0, raw = 0, trim = 1;
         std::uint64_t identity = 0;
         bool playing = false, classic = false, jogging = false;
         Placement placement;
+        std::optional<JogLanding> jogLanding;
     };
     // Read by the consumer after process() returns. The value corresponds to
     // the end of the generated quantum, which can be ahead of delivery.
@@ -204,6 +210,7 @@ private:
         std::uint64_t epoch = 0, frame = 0;
         ResolvedDeckMotion gesture;
         Placement placement;
+        std::optional<JogLanding> jogLanding;
         double trim = 1;
         bool masterTempo = false, stretching = false, gestureBound = false, cdj = false, restartCue = false;
     };
@@ -328,12 +335,14 @@ private:
                              command.deadline.preStartSeconds,command.deadline.immediate};
             state.frame = frame;
             state.gestureBound = false;
+            state.jogLanding.reset();
             state.restartCue = true;
         }else if(command.kind == Kind::jogMode) {
             if(state.cdj!=command.cdj)state.restartCue=true;
             state.cdj=command.cdj;
             if(state.gestureBound)state.gesture.setPauseSound(pauseSound(state));
         }else if(command.kind == Kind::jog) {
+            if(command.active)state.jogLanding.reset();
             if(command.active&&!state.gestureBound)bindGesture(state,frame,command.duration);
             if(state.gestureBound)
                 state.gesture.jog(static_cast<double>(frame)/outputRate,command.active,command.scratch,command.hand,command.deadStop);
@@ -393,6 +402,9 @@ private:
             state.transport.position=state.loop.wrap(landed.position);
             state.frame=frame;
             latest.seconds=state.transport.position;
+            // Keep the exact landing until a new gesture or placement. The
+            // callback may render several quanta before publishing positions.
+            state.jogLanding=JogLanding{frame, state.transport.position};
         }
         const auto current=state.gesture.snapshot();
         latest.jogging=current.active||current.settling;
@@ -432,7 +444,9 @@ private:
             latest.seconds = std::clamp(state.loop.wrap(latest.raw),0.,static_cast<double>(info.frames)/info.rate);
             latest.trim = state.trim;
             const double duration = static_cast<double>(info.frames) / info.rate;
-            if(resolveGesture(state,latest,inputs[deck],frame,duration,plans[deck]))continue;
+            const bool renderedGesture=resolveGesture(state,latest,inputs[deck],frame,duration,plans[deck]);
+            latest.jogLanding=state.jogLanding;
+            if(renderedGesture)continue;
             if(!command.playing) continue;
             if(state.loop.enabled && state.loop.end > duration) continue;
 
