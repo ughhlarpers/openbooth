@@ -30,12 +30,14 @@ def main():
     out.mkdir(parents=True)
     original = make_track(out / "original.wav", 24000, 45, 220)
     valid = make_track(out / "replacement.wav", 24000, 35, 440)
+    library_track = make_track(out / "library-selection.wav", 24000, 20, 550)
     slow = make_track(out / "unprepared.wav", 48000, 180, 330)
     exit_candidate = make_track(out / "unprepared-on-exit.wav", 48000, 180, 550)
     corrupt = out / "corrupt.wav"
     corrupt.write_bytes(b"invalid WAV")
     original_id = hashlib.sha256(original.read_bytes()).hexdigest()
     valid_id = hashlib.sha256(valid.read_bytes()).hexdigest()
+    library_id = hashlib.sha256(library_track.read_bytes()).hexdigest()
     profile = out / "b-profile" / "SyzygyNativePreview"
     grid = profile / "grids-v1" / f"{valid_id}.json"
     grid.parent.mkdir(parents=True)
@@ -142,18 +144,43 @@ def main():
             wait_for(lambda: "already loaded" in host.report()["message"], "same room track recognized")
             assert snapshot() == checks["validReplacement"]
             checks["sameTrackKeepsDeckAndGrid"] = snapshot()
+
+            root = str(out / "library")
+            content_id = "fixture-library-selection"
+            selection = dict(t="library-load", deck=0, root=root, id=1, contentId=content_id)
+            guest.batch(
+                dict(t="library-resolve", root=root, map={"1": dict(contentId=content_id,
+                     preparation=dict(prepared("Library selection", 134), audio=str(library_track)))}),
+                dict(t="library-hold"),
+                dict(t="load", deck=0, source=str(original), preparation=prepared("Superseded file", 120)),
+                selection,
+            )
+            wait_for(lambda: guest.report()["commandId"] == len(guest.commands)
+                     and deck(guest)["preflightStarts"] > 0, "latest library request held before resolving")
+            time.sleep(1.5)
+            while_held = snapshot()
+            checks["librarySupersedesStagedFile"] = {"whileHeld": while_held}
+            assert while_held == checks["validReplacement"], "Superseded file replaced the deck during library lookup"
+            guest.command(t="library-release")
+            wait_for(lambda: all(deck(booth)["ready"] and deck(booth)["identity"] == library_id for booth in booths),
+                     "latest library choice installed on both booths")
+            library_replacement = snapshot()
+            checks["librarySupersedesStagedFile"]["afterRelease"] = library_replacement
+            assert all(row["gridBpm"] == 134 and row["cueBank"][0]["comment"] == "Library selection"
+                       for row in library_replacement.values())
+
             guest.command(t="load", deck=0, source=str(exit_candidate))
             wait_for(lambda: "Preparing replacement" in guest.report()["message"], "leave candidate staged")
             guest.command(t="leave-room")
             wait_for(lambda: guest.report()["session"]["phase"] == "offline" and
                      not guest.report()["session"]["networkWorkerRunning"], "leave cancels staged replacement")
-            assert snapshot() == checks["validReplacement"] and playback(False)
+            assert snapshot() == library_replacement and playback(False)
             checks["leaveRetainsLoadedDeck"] = snapshot()
             for booth in booths:
                 assert booth.process.wait(timeout=38) == 0
                 final = booth.report()
                 assert not final["errors"] and final["status"] == "CAPTURED"
-                assert deck(booth)["identity"] == valid_id
+                assert deck(booth)["identity"] == library_id
             result.update(status="PASS", transport=expected_path,
                           programme={booth.name: programme_evidence(booth, first[booth.name], last[booth.name])
                                      for booth in booths})

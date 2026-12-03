@@ -1469,6 +1469,13 @@ public:
         if(!shared->clock.synced()){status.setText("Wait for the shared clock before loading",dontSendNotification);return;}
         status.setText(id?"Resolving library selection...":"Preparing M4A for the room...",dontSendNotification);
         cancelLoadPreflight(index);
+        // This selection already supersedes any file waiting to replace the
+        // current deck. Do not let it commit while library lookup is pending.
+        if(d.stagingReplacement){
+            if(cancelled[index])cancelled[index]->store(true);
+            d.stagingReplacement=false;
+            d.loadSource=File{};
+        }
         auto cancel=std::make_shared<std::atomic_bool>(false);
         loadPreflightCancel[index]=cancel;
         ++loadPreflightStarts[index];
