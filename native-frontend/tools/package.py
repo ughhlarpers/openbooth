@@ -37,11 +37,18 @@ elif mode=='pinned-live':
 else:
  raise SystemExit('Unrecognized audio engine build mode')
 if dest.exists():raise SystemExit('Refusing to replace an existing delivery')
-extras={'README.md':native/'README.md',a.report.name:a.report.resolve(),
-        'JUCE-LICENSE.md':a.juce_license.resolve(),'NODE-LICENSE.txt':a.node_license.resolve()}
+documents=[
+ ('README.md',native/'README.md'),
+ ('docs/BOOTH-ACCEPTANCE.md',native/'docs/BOOTH-ACCEPTANCE.md'),
+ ('docs/MIXED-OS-ROOM-ACCEPTANCE.md',native/'docs/MIXED-OS-ROOM-ACCEPTANCE.md'),
+ (a.report.name,a.report.resolve()),
+ ('JUCE-LICENSE.md',a.juce_license.resolve()),
+ ('NODE-LICENSE.txt',a.node_license.resolve()),
+]
+extras=dict(documents)
 documentation_names={name.casefold() for name in extras}
 runtime_names={name.casefold() for name in (*files,manifest.name)}
-if len(documentation_names)!=4 or documentation_names & runtime_names:
+if len(documentation_names)!=len(documents) or documentation_names & runtime_names:
  raise SystemExit('Documentation archive names overlap one another or runtime files')
 for f in extras.values():
  if not f.is_file() or not f.stat().st_size:raise SystemExit(f'Required documentation is missing or empty: {f}')

@@ -3,7 +3,7 @@
 **A native DJ application for solo sets and a shared four-deck booth over the internet.**
 
 ![Status](https://img.shields.io/badge/status-pre--1.0%20development-orange)
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20(planned)-blue)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20preview-blue)
 
 Load tracks from local audio files, a rekordbox collection, or a USB export—then mix solo or share a live four-deck booth with another DJ using a room code. Instead of streaming compressed audio back and forth, **each DJ renders the master output locally** on their own machine, enabling real private headphone cueing with a compatible audio interface.
 
@@ -28,7 +28,9 @@ Syzygy is actively moving toward its **1.0 release**.
 | Playback, recording, library, MIDI, and local shared-booth | Automated test coverage on Windows dev builds |
 | Separate-network remote sessions | Current native build awaits a two-network booth test |
 | Physical hardware behavior & live audio quality | Awaiting attended equipment and listening checks |
-| macOS support | Source build path available, current preview acceptance pending |
+| macOS support | Earlier Apple Silicon and Intel software builds verified. Current candidate and physical booth acceptance pending. |
+
+See [booth acceptance](native-frontend/docs/BOOTH-ACCEPTANCE.md) for the physical MIDI, audio routing, and listening checks.
 
 ---
 
