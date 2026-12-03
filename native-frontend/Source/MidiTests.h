@@ -84,6 +84,30 @@ inline juce::var midiRouterTests(){juce::Array<juce::var> rows;const auto all=[&
     all("r45 schema round trip",[&]{MidiRouter r;r.name="Inpulse / test";r.layered=true;auto b=bind("midi:d0.loop-size",1,16,"relative-2c");b.sensitivity=.5;b.modifier=MidiPacket{0,0,63,1};r.bind(b);MidiRouter copy;copy.load(juce::JSON::parse(juce::JSON::toString(r.save())));require(copy.bindings.size()==1&&copy.bindings[0].sensitivity==.5&&copy.bindings[0].modifier&&copy.layered&&copy.name==r.name,"Profile round-trip changed metadata");});
     all("Unsupported import is atomic",[&]{MidiRouter r;r.bind(bind("d0@cdj-3000x:play",0,60));auto value=r.save();(*value["profile"]["bindings"].getArray())[0].getDynamicObject()->setProperty("target","unknown:unimplemented-control");bool rejected=false;try{r.load(value);}catch(...){rejected=true;}require(rejected&&r.bindings.size()==1&&r.bindings[0].target=="d0@cdj-3000x:play","Import lost supported mappings");});
     all("Invalid / duplicate import is atomic",[&]{MidiRouter r;r.bind(bind("d0@cdj-3000x:play",0,60));auto value=r.save();auto* rows=value["profile"]["bindings"].getArray();rows->add((*rows)[0].clone());bool rejected=false;try{r.load(value);}catch(...){rejected=true;}require(rejected&&r.bindings.size()==1,"Duplicate accepted");});
+    all("MIDI Learn waits for CC button presses and accepts axis zero",[&]{
+        MidiPanel panel;
+        panel.router.bindings.clear();
+        const auto deliver=[&](int number,int value){panel.consumePacket({1,0,number,value},{},true);};
+        require(panel.chooseTarget("d0@cdj-3000x:play"),"Play target is missing");
+        deliver(41,0);
+        require(panel.router.bindings.empty(),"Another CC button's release stole MIDI Learn");
+        deliver(42,127);
+        require(panel.router.bindings.size()==1&&panel.router.bindings.back().source.number==42,
+                "The intended CC button press did not bind");
+
+        require(panel.chooseTarget("mx@djm-a9:ch0.fader"),"Fader target is missing");
+        deliver(43,0);
+        require(panel.router.bindings.size()==2&&panel.router.bindings.back().source.number==43,
+                "A fader at its minimum did not bind");
+
+        panel.invert.setToggleState(true,juce::dontSendNotification);
+        require(panel.chooseTarget("d0@cdj-3000x:cue"),"CUE target is missing");
+        deliver(44,127);
+        require(panel.router.bindings.size()==2,"An inverted CC button learned its inactive value");
+        deliver(45,0);
+        require(panel.router.bindings.size()==3&&panel.router.bindings.back().source.number==45
+                &&panel.router.bindings.back().invert,"An active-low CC button did not bind");
+    });
     all("Bounded ingress overflow releases CUE",[&]{MidiPanel p;std::vector<MidiRouter::Event> events;p.router.bindings.clear();p.router.emit=[&](const auto& e){events.push_back(e);};p.router.bind(bind("d0@cdj-3000x:cue",0,60));p.router.accept({0,0,60,127});for(int i=0;i<3000;++i)p.enqueue({1,0,1,i%128});p.drain();require(events.size()==2&&events.back().kind=="up"&&p.status.getText().contains("overload"),"Overflow did not release held controls");p.disconnect();});
     all("Ingress drain preserves controller values",[&]{MidiPanel p;std::vector<MidiRouter::Event> events;p.router.bindings.clear();p.router.emit=[&](const auto& e){events.push_back(e);};p.router.bind(bind("control:master.gain",1,7,"absolute"));for(int i=0;i<1000;++i)p.enqueue({1,0,7,i%128});p.drain();require(events.size()==1000&&std::abs(events.back().value-(999%128)/127.)<1e-9,"Queue reordered controller events");p.disconnect();});
     bool pass=true;for(const auto& row:rows)pass&=row["status"].toString()=="PASS";return object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"midiDeviceOpened",false},{"rows",rows}});
