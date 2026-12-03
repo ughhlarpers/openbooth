@@ -120,15 +120,28 @@ def main():
     parser.add_argument("--direct", action="store_true")
     parser.add_argument("--show", choices=("a", "b"))
     parser.add_argument("--expect-progress", action="store_true")
+    parser.add_argument("--profile-waveforms", action="store_true",
+                        help="Sample native waveform repaint cadence with the Performance panel open")
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("This rehearsal currently uses the Windows desktop package")
+    if args.profile_waveforms and not args.show:
+        parser.error("--profile-waveforms requires --show")
     exe, out = args.exe.resolve(strict=True), args.out.resolve()
     if exe.with_name("syzygy-engine-x64.exe").exists():
         parser.error("Use the source-only Windows package")
     out.mkdir(parents=True, exist_ok=False)
     prepared = make_track(out / "prepared.wav", 24000, 45, 440)
     incoming = make_track(out / "unprepared.wav", 48000, 180, 330)
+    prepared_bands = bytes([32, 64, 96]) * (45 * 150)
+    if args.profile_waveforms:
+        # Exercise different heights and colour layers as the waveform scrolls.
+        bands = bytearray()
+        for column in range(45 * 150):
+            envelope = math.exp(-(column % 75) / 20)
+            bands.extend(int(10 + envelope * (48 + 29 * math.sin(column * frequency)))
+                         for frequency in (.09, .23, .37))
+        prepared_bands = bands
     with incoming.open("rb") as source:
         expected_identity = hashlib.file_digest(source, "sha256").hexdigest()
     tools = Path(__file__).resolve().parent
@@ -154,7 +167,11 @@ def main():
                 assert not ready["engineSimulation"]
                 room = ready["session"]["room"]
                 if args.show == name:
-                    booth.command(t="library-ui", action="show-window")
+                    if args.profile_waveforms:
+                        booth.command(t="performance-ui", action="show-booth")
+                        wait_for(lambda: booth.report()["performancePolling"], "waveform performance polling")
+                    else:
+                        booth.command(t="library-ui", action="show-window")
             a, b = booths
 
             def reports():
@@ -167,13 +184,15 @@ def main():
                 for name, r in reports().items():
                     old, new = r["decks"][:2]
                     assert old["nativePlaying"] and r["recording"] and not r["errors"], (name, stage, r["errors"])
-                    samples.append(dict(client=name, stage=stage, at=time.monotonic(),
-                                        sequence=r["probeSequence"], frame=r["recordingReport"]["acceptedFrames"],
-                                        position=old["rawPosition"], loop=r["messageLoop"],
-                                        loadPending=new["analysisInFlight"] or new["localPreparing"],
-                                        analysisHash=new["analysisHash"],
-                                        loadLabel=new["metadata"],
-                                        secondReady=new["ready"], session=r["session"]["transportPath"]))
+                    row = dict(client=name, stage=stage, at=time.monotonic(),
+                               sequence=r["probeSequence"], frame=r["recordingReport"]["acceptedFrames"],
+                               position=old["rawPosition"], loop=r["messageLoop"],
+                               loadPending=new["analysisInFlight"] or new["localPreparing"],
+                               analysisHash=new["analysisHash"], loadLabel=new["metadata"],
+                               secondReady=new["ready"], session=r["session"]["transportPath"])
+                    if args.profile_waveforms and name == args.show:
+                        row["waveforms"] = r["performance"]["waveforms"]["decks"]
+                    samples.append(row)
 
             def hold(stage, seconds):
                 end = time.monotonic() + seconds
@@ -184,7 +203,7 @@ def main():
             a.command(t="load", deck=0, source=str(prepared), preparation=dict(
                 prepared=True, bpm=120, firstBeatSec=0, key="6A",
                 title="Prepared reference", variable=False, beats=[],
-                threeBand=base64.b64encode(bytes([32, 64, 96]) * (45 * 150)).decode(),
+                threeBand=base64.b64encode(prepared_bands).decode(),
                 rgb="", hotCues=[]))
             wait_for(lambda: both(lambda r: r["decks"][0]["ready"] and
                                    r["decks"][0]["gridBpm"] == 120), "prepared deck ready")
@@ -258,6 +277,21 @@ def main():
                         reports=len(unique), uiAtEnd=phase[-1]["loop"],
                         reportGapP95Ms=percentile(intervals, .95) if intervals else None,
                         reportGapMaxMs=max(intervals, default=None))
+                    if args.profile_waveforms and booth.name == args.show:
+                        moving = (0, 1) if stage == "both-playing" else (0,)
+                        reports_by_deck = {}
+                        for index in moving:
+                            waves = [row["waveforms"][index] for row in unique]
+                            valid = [wave for wave in waves if wave["moving"] and wave["visible"]
+                                     and wave["paintsPerSecond"] is not None]
+                            assert valid and valid[-1]["intervalMs"]["recentCount"] >= 10, (stage, index)
+                            rates = [wave["paintsPerSecond"] for wave in valid]
+                            reports_by_deck[str(index)] = dict(
+                                paintRateMedian=percentile(rates, .5),
+                                paintRateMinimum=min(rates),
+                                windowEndIntervalMs=valid[-1]["intervalMs"],
+                                windowEndPaintDurationMs=valid[-1]["paintCallbackDurationMs"])
+                        metrics[booth.name][stage]["waveforms"] = reports_by_deck
                 assert booth.process.wait(timeout=36) == 0
                 final = booth.report()
                 assert final["status"] == "CAPTURED" and final["nativeServoDropped"] == 0
@@ -267,6 +301,10 @@ def main():
                           visibleBooth=args.show, transport="direct" if args.direct else "relay",
                           loadElapsedSeconds=load_elapsed, secondDeckBpm=sender["gridBpm"],
                           analysisHash=sender["analysisHash"], visibleProgressPercent=progress, metrics=metrics)
+            if args.profile_waveforms:
+                result["waveformScope"] = ("Native main-waveform repaint callbacks with the Performance panel open. "
+                                           "Rates use a trailing second, intervals and costs use up to 128 recent paints. "
+                                           "These measurements do not observe display presentation.")
         except Exception as error:
             result["error"] = repr(error)
             raise
