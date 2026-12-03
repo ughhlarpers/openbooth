@@ -42,8 +42,25 @@ void Booth::publishSharedTrack(size_t i){
     }),true);
 }
 void Booth::sharedTrackEvent(const var& event){
-    if(observeSharedTrack)observeSharedTrack(event);
     const auto type=event["t"].toString(),key=event["identity"].toString()+":"+event["analysisHash"].toString();
+    if(type=="track-progress"){
+        if(!sharedTrackMode()||sharedAssets.find(key)!=sharedAssets.end())return;
+        const auto request=requestedAssets.find(key);
+        const auto percent=event["percent"];
+        if(request==requestedAssets.end()||request->second!=event["from"].toString()
+            ||!percent.isInt()||static_cast<int>(percent)<1||static_cast<int>(percent)>99)return;
+        const auto label="Receiving shared track "+percent.toString()+"%";
+        for(size_t i=0;i<decks.size();++i){
+            const auto load=shared->timelines.load(static_cast<int>(i));
+            auto& deck=decks[i];
+            if(localPreparing[i]||deck.track||assetKey(load)!=key||loadStamp(load)!=desiredLoad[i])continue;
+            deck.wave.status=label;
+            deck.metadata.setText(label,dontSendNotification);
+            deck.wave.repaint();
+        }
+        return;
+    }
+    if(observeSharedTrack)observeSharedTrack(event);
     if(type=="track-registered"){
         const auto it=sharedAssets.find(key);if(it==sharedAssets.end())return;auto& asset=it->second;const auto request=event["requestId"].toString();
         if(request.isNotEmpty()){if(request!=asset.registrationId)return;}else if(!asset.registered&&!asset.received)return;
@@ -92,6 +109,13 @@ void Booth::reconcileSharedDeck(size_t i){
     if(asset.owner){
         if(installedAsset[i]!=key||decks[i].track!=asset.owner){installedAsset[i]=key;appliedTransport[i].clear();submittedTransports[i].clear();submittedLoops[i].clear();loopProjection[i].clear();decks[i].show(asset.owner);cueProjection[i].clear();gridProjection[i].clear();decks[i].engineReady=false;if(audioReady)upload(i);}
         applySharedCues(i);applySharedGrid(i);applySharedTransport(i);return;
+    }
+    auto& deck=decks[i];
+    const String label="Preparing shared track...";
+    if(!deck.track&&deck.wave.status!=label){
+        deck.wave.status=label;
+        deck.metadata.setText(label,dontSendNotification);
+        deck.wave.repaint();
     }
     if(asset.loading)return;asset.loading=true;asset.cancel=std::make_shared<std::atomic_bool>(false);
     const auto cancel=asset.cancel;auto source=asset.source;const auto analysis=asset.analysis,root=tempRoot;const auto epoch=sharedEpoch;std::shared_ptr<std::atomic_bool> preparationGate;

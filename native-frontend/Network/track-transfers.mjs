@@ -6,6 +6,7 @@ import {createHash,randomBytes} from 'node:crypto';
 const HASH=/^[a-f0-9]{64}$/,PEER=/^[a-z0-9]{4,16}$/;
 const EXT=new Set(['.wav','.mp3','.flac','.aif','.aiff','.ogg']);
 const CHUNK=65536,WINDOW=4*CHUNK,MAX_AUDIO=512*1024*1024,MAX_ANALYSIS=16*1024*1024;
+const PROGRESS_INTERVAL_MS=250;
 const MAGIC=Buffer.from('SYT1');
 const keyOf=m=>`${m.identity}:${m.analysisHash}`;
 const validKey=m=>HASH.test(m?.identity)&&HASH.test(m?.analysisHash);
@@ -70,7 +71,7 @@ export class TrackTransfers {
     if(this.closed||this.downloads.has(key)||this.completed.has(key))return;
     const wanted=this.wanted.get(key);if(!wanted)return;const offer=this.offers.get(`${wanted.peer}:${key}`);if(!offer)return;
     if(this.downloads.size>=4){this.emit({t:'track-error',operation:'receive',from:wanted.peer,identity:wanted.identity,analysisHash:wanted.analysisHash,message:'Too many simultaneous track downloads'});return;}
-    const d={peer:wanted.peer,manifest:offer,parts:new Map(),directory:'',closed:false,started:performance.now()};this.downloads.set(key,d);
+    const d={peer:wanted.peer,manifest:offer,parts:new Map(),directory:'',closed:false,started:performance.now(),progressAt:-Infinity,percent:0};this.downloads.set(key,d);
     try{
       d.directory=await fs.mkdtemp(path.join(this.directory,'bundle-'));
       if(d.closed||this.closed){await fs.rm(d.directory,{recursive:true,force:true});return;}
@@ -156,6 +157,7 @@ export class TrackTransfers {
       if(s.closed||this.closed)return;let at=0;
       while(at<bytes.length){const {bytesWritten}=await s.handle.write(bytes,at,bytes.length-at,s.written+at);if(!bytesWritten)throw Error('Cannot write temporary track');at+=bytesWritten;}
       if(s.closed||this.closed)return;s.hash.update(bytes);s.written+=bytes.length;this.receivedBytes+=bytes.length;s.queuedBytes-=bytes.length;--s.queuedPackets;s.last=performance.now();
+      this.reportProgress(attempt,s.last);
       if(s.written===s.size){
         if(s.hash.digest('hex')!==s.expected)throw Error('Track checksum mismatch');
         await s.handle.close();s.handle=null;await fs.rename(s.partial,s.file);s.done=true;this.receiving.delete(id);
@@ -168,6 +170,18 @@ export class TrackTransfers {
         }
       }this.control(peer,{t:'track-ack',id,offset:s.written});this.disarm();
     }).catch(e=>{if(this.downloads.get(s.key)===attempt)this.task(this.failDownload(s.key,e.message));});
+  }
+  reportProgress(attempt,now){
+    if(now-attempt.progressAt<PROGRESS_INTERVAL_MS)return;
+    const {identity,analysisHash,size,analysisSize}=attempt.manifest;
+    const audio=attempt.reusedAudio?size:attempt.parts.get('audio')?.written??0;
+    const analysis=attempt.parts.get('analysis')?.written??0;
+    // This is a local worker event. Readiness still requires both hashes.
+    const percent=Math.min(99,Math.floor(100*(audio+analysis)/(size+analysisSize)));
+    if(percent<=attempt.percent)return;
+    attempt.percent=percent;
+    attempt.progressAt=now;
+    this.emit({t:'track-progress',from:attempt.peer,identity,analysisHash,percent});
   }
   ready(item,cached){this.emit({t:'track-ready',...item.manifest,source:item.source,analysis:item.analysis,cached,reusedAudio:!!item.reusedAudio,elapsedMs:cached?0:item.elapsedMs,receivedBytes:this.receivedBytes,sentBytes:this.sentBytes,highWaterBytes:this.highWaterBytes});}
   async stopSend(id){const s=this.sending.get(id);if(!s)return;s.closed=true;this.sending.delete(id);clearTimeout(s.paceTimer);s.paceResolve?.();s.paceTimer=s.paceResolve=null;this.disarm();if(s.handle){await s.handle.close().catch(()=>{});s.handle=null;}}

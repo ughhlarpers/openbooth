@@ -35,8 +35,19 @@ test('actual service transfers exact audio + authoritative analysis, cache hits 
   const h=await setup();try{
     const f=await fixture(h,'track');h.transfers[1].request({peer:'aaaa',...f.manifest});await wait(()=>ready(h,f.manifest));const r=ready(h,f.manifest);
     assert.deepEqual(await fs.readFile(r.source),f.audio);assert.deepEqual(await fs.readFile(r.analysis),f.analysis);assert.equal(r.cached,false);
+    const progress=h.events[1].filter(e=>e.t==='track-progress');
+    assert.ok(progress.length>0);
+    for(const [index,event] of progress.entries()){
+      assert.equal(event.from,'aaaa');
+      assert.equal(event.identity,f.manifest.identity);
+      assert.equal(event.analysisHash,f.manifest.analysisHash);
+      assert.ok(Number.isInteger(event.percent)&&event.percent>(progress[index-1]?.percent??0)&&event.percent<100);
+      assert.ok(h.events[1].indexOf(event)<h.events[1].indexOf(r));
+    }
+    assert.ok(!h.events[0].some(e=>e.t==='track-progress'||e.data?.t==='track-progress'));
     assert.equal(h.transfers[1].receivedBytes,f.audio.length+f.analysis.length);assert.ok(r.highWaterBytes<=8*65536&&r.highWaterBytes>0);
     const bytes=h.transfers[1].receivedBytes;h.transfers[1].request({peer:'aaaa',...f.manifest});await wait(()=>h.events[1].some(e=>e.t==='track-ready'&&e.cached));assert.equal(h.transfers[1].receivedBytes,bytes);
+    assert.equal(h.events[1].filter(e=>e.t==='track-progress').length,progress.length);
     await wait(()=>!h.transfers[0].sending.size);assert.equal(h.transfers[0].timer,null);assert.equal(h.transfers[1].timer,null);
     assert.ok(h.service.metrics().traffic.binaryRelayPayloadBytes>=bytes);await h.transfers[1].release(f.manifest);assert.deepEqual(await fs.readdir(h.transfers[1].directory),[]);
     assert.deepEqual(await fs.readFile(f.source),f.audio);assert.deepEqual(await fs.readFile(f.file),f.analysis);assert.ok(!h.events.flat().some(e=>e.t==='error'||e.t==='track-error'));
@@ -153,6 +164,7 @@ test('closing during the first chunk removes partial files and prevents late rea
     h.clients[1].onBinary=(from,bytes)=>{const used=receive(from,bytes);if(!closing)closing=h.transfers[1].close();return used;};
     h.transfers[1].request({peer:'aaaa',...f.manifest});await wait(()=>!!closing);await h.transfers[1].close();await assert.rejects(fs.stat(folder),{code:'ENOENT'});await closing;
     assert.equal(ready(h,f.manifest),undefined);assert.equal(h.transfers[1].receiving.size,0);assert.equal(h.transfers[1].timer,null);assert.deepEqual(await fs.readFile(f.source),f.audio);
+    assert.ok(!h.events[1].some(e=>e.t==='track-progress'));
   }finally{await h.close();}
 });
 
