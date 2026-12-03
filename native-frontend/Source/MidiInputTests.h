@@ -637,6 +637,88 @@ struct MidiInputTests {
                   &&restarted.legacyPort.isEmpty()&&!restarted.isTimerRunning());
         }
        #endif
+        {
+            std::vector<MidiRouter::Event> events;
+            MidiPanel edits;
+            edits.router.load(object({{"schemaVersion",1},{"profile",object({
+                {"name","Profile edit fixture"},{"deckRouting","fixed"},{"bindings",juce::Array<juce::var>{}}
+            })}}));
+            edits.name.setText(edits.router.name,false);
+            edits.layered.setToggleState(false,juce::dontSendNotification);
+            const auto editFile=MidiPanel::profileDirectory().getChildFile("profile-edit-test.json");
+            edits.profileFile=editFile;
+            const auto addCue=[&](const char* input,const char* target){
+                MidiBinding cue;
+                cue.inputId=input;
+                cue.target=target;
+                cue.source={0,0,6,0};
+                edits.router.bind(cue);
+            };
+            addCue("edit-left","d0@cdj-3000x:cue");
+            addCue("edit-right","d1@cdj-3000x:cue");
+            auto baseline=edits.router.save();
+            edits.saveProfile(baseline);
+            const auto bytesBeforeEdits=editFile.loadFileAsString();
+            const auto failPath=editFile.getChildFile("blocked.json");
+            edits.router.emit=[&](const auto& event){events.push_back(event);};
+            const auto holdBoth=[&]{
+                edits.router.accept({0,0,6,127},"edit-left",false);
+                edits.router.accept({0,0,6,127},"edit-right",false);
+                events.clear();
+            };
+            holdBoth();
+            edits.refreshTable();
+            edits.table.selectRow(0);
+            edits.profileFile=failPath;
+            edits.remove.onClick();
+            const bool removeKeptLive=edits.router.bindings.size()==2&&events.empty();
+            check("A failed mapping removal preserves both held actions and the saved profile",
+                  removeKeptLive&&editFile.loadFileAsString()==bytesBeforeEdits
+                  &&edits.status.getText().contains("Could not create MIDI profile folder"));
+            if(!removeKeptLive){
+                edits.router.load(baseline);
+                holdBoth();
+                edits.refreshTable();
+                edits.table.selectRow(0);
+            }
+            edits.profileFile=editFile;
+            edits.remove.onClick();
+            MidiRouter reloaded;
+            reloaded.load(readJson(editFile));
+            check("A saved removal releases only its own CUE",
+                  edits.router.bindings.size()==1&&reloaded.bindings.size()==1
+                  &&reloaded.bindings[0].inputId=="edit-right"&&events.size()==1
+                  &&events[0].target=="d0@cdj-3000x:cue"&&events[0].kind=="up");
+
+            const auto bytesAfterRemoval=editFile.loadFileAsString();
+            edits.profileFile=failPath;
+            edits.name.setText("Unwritable rename",false);
+            edits.name.onReturnKey();
+            check("A failed rename restores the saved profile name",
+                  edits.router.name=="Profile edit fixture"&&edits.name.getText()==edits.router.name
+                  &&editFile.loadFileAsString()==bytesAfterRemoval
+                  &&edits.status.getText().contains("Could not create MIDI profile folder"));
+            events.clear();
+            edits.layered.setToggleState(true,juce::dontSendNotification);
+            edits.layered.onClick();
+            check("A failed bank setting preserves the active route and held CUE",
+                  !edits.router.layered&&!edits.layered.getToggleState()&&events.empty()
+                  &&editFile.loadFileAsString()==bytesAfterRemoval
+                  &&edits.status.getText().contains("Could not create MIDI profile folder"));
+            events.clear();
+            edits.router.accept({0,0,6,0},"edit-right",false);
+            check("The remaining CUE receives its physical release after a failed edit",
+                  events.size()==1&&events[0].target=="d1@cdj-3000x:cue"&&events[0].kind=="up");
+            edits.profileFile=editFile;
+            edits.name.setText("Saved rename",false);
+            edits.name.onReturnKey();
+            edits.layered.setToggleState(true,juce::dontSendNotification);
+            edits.layered.onClick();
+            reloaded.load(readJson(editFile));
+            check("Retrying profile name and bank setting persists both changes",
+                  reloaded.name=="Saved rename"&&reloaded.layered&&reloaded.bindings.size()==1
+                  &&edits.router.name==reloaded.name&&edits.router.layered);
+        }
         return object({{"status",passed?"PASS":"FAIL"},{"checks",checks},{"capture",report},{"audioDeviceOpened",false},{"midiDeviceOpened",false}});
     }
 };
