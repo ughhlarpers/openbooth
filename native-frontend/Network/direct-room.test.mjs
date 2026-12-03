@@ -114,11 +114,19 @@ test('rejoining guest can receive an offer before its direct peer is ready',asyn
   const a=new RoomClient(()=>{}),b=new RoomClient(()=>{});
   let resume;
   const pause=new Promise(resolve=>{resume=resolve;});
+  const waitDirect=async stage=>{
+    try{
+      await wait(()=>a.directPath()==='direct'&&b.directPath()==='direct');
+    }catch(error){
+      const routes=[a,b].map(client=>({phase:client.phase,...client.transportEvidence()}));
+      assert.fail(`${error.message} at ${stage}: ${JSON.stringify(routes)}`);
+    }
+  };
   try{
     await a.start({...config,service:service.url,mode:'host',peer:'aaaa'});
     await wait(()=>a.phase==='joined');
     await b.start({...config,service:service.url,mode:'join',code:a.room,peer:'bbbb'});
-    await wait(()=>a.directPath()==='direct'&&b.directPath()==='direct');
+    await waitDirect('initial direct setup');
     const oldConnection=b.directPeers.get('aaaa').pc.id;
     const library=b.rtcPromise;
     let guestAnnounced=false,arrival=false,sendHeldHello;
@@ -152,12 +160,7 @@ test('rejoining guest can receive an offer before its direct peer is ready',asyn
     assert.equal(b.directPeers.get('aaaa')?.pc,undefined,'offer arrived before setup');
     assert.equal(b.directPeers.get('aaaa')?.earlyDescription?.type,'offer','early offer retained for this generation');
     resume();
-    try{
-      await wait(()=>a.directPath()==='direct'&&b.directPath()==='direct');
-    }catch(error){
-      const routes=[a,b].map(client=>({phase:client.phase,...client.transportEvidence()}));
-      assert.fail(`${error.message} after retained offer: ${JSON.stringify(routes)}`);
-    }
+    await waitDirect('reconnect after retained offer');
     assert.notEqual(b.directPeers.get('aaaa').pc.id,oldConnection);
   }finally{resume();a.stop(false);b.stop(false);await service.close();}
 });
