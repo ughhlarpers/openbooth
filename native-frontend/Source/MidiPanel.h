@@ -335,7 +335,7 @@ public:
     MidiPanel(){for(auto* c:std::initializer_list<juce::Component*>{&invert,&sensitivity,&sensitivityLabel,&pick,&inpulse,&clubProfile,&midiChannel,&addClubProfile,&device,&target,&mode,&scan,&connect,&learn,&learnModifier,&clearModifier,&remove,&importButton,&exportButton,&cancel,&layered,&name,&status,&layerLabel,&table,&monitor,&capture,&copyTrace,&traceText,&rememberInputs})addAndMakeVisible(c);
         addAndMakeVisible(inputRoute);
         inputRoute.setTitle("Selected MIDI input status");
-        device.setTextWhenNothingSelected("Select MIDI input");
+        device.setTextWhenNothingSelected("No MIDI inputs detected");
         device.setTextWhenNoChoicesAvailable("No MIDI inputs detected");
         profileFile=profileDirectory().getChildFile("midi-v1.json");
         readRememberedInputs();
@@ -496,6 +496,8 @@ public:
             if(d.identifier==selected||(selection==0&&wantsReconnect(d.identifier)))selection=id;
             ++id;
         }
+        device.setTextWhenNothingSelected(device.getNumItems()==0?"No MIDI inputs detected":"Select MIDI input");
+        device.setTextWhenNoChoicesAvailable("No MIDI inputs detected");
         if(selection>0)device.setSelectedId(selection,juce::dontSendNotification);
         if(selectedPort()!=selected)learning=0;
         refreshSelectedInput();

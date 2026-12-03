@@ -372,15 +372,20 @@ struct MidiInputTests {
             passed&=ok;
             checks.add(object({{"case",label},{"status",ok?"PASS":"FAIL"}}));
         };
+        juce::Array<juce::MidiDeviceInfo> noInputs;
+        panel.setDeviceChoices(noInputs);
         check("Empty MIDI input list explains no devices",
-              panel.device.getTextWhenNoChoicesAvailable()=="No MIDI inputs detected"
+              panel.device.getNumItems()==0
+              &&panel.device.getTextWhenNothingSelected()=="No MIDI inputs detected"
+              &&panel.device.getTextWhenNoChoicesAvailable()=="No MIDI inputs detected"
               &&!panel.connect.isEnabled());
         juce::Array<juce::MidiDeviceInfo> available;
         available.add({"CDJ-3000","left"});
         available.add({"DJM-A9","mixer"});
         panel.setDeviceChoices(available);
         check("Available MIDI inputs wait for an explicit selection",
-              panel.device.getSelectedId()==0
+              panel.device.getNumItems()==2
+              &&panel.device.getSelectedId()==0
               &&panel.device.getTextWhenNothingSelected()=="Select MIDI input"
               &&!panel.connect.isEnabled());
         panel.device.setSelectedId(2,juce::dontSendNotification);
