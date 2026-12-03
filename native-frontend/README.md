@@ -44,6 +44,8 @@ Use J- or J+ with the selected length to jump backward or forward. Fixed jump co
 
 ## Multiple MIDI inputs
 
+Changing a controller's deck bank releases held controls whose deck assignment changes. Controls on the other side and on fixed-assignment players stay active until you release them.
+
 In MIDI, choose Refresh, select each device in turn, and choose Connect. To learn a control, select its input, pick the on-screen control, and move the physical control. With two identical players, identify each entry by learning a control and checking the intended deck. The profile saves the selected input with each newly learned mapping. Existing mappings without an assigned input use the first device connected in the MIDI panel. Connect that device first if you still use those mappings. For controllers with a starter profile, connect and select the controller before adding its mappings.
 
 Enable **Reconnect on launch** in MIDI to remember explicitly connected devices that have stable system IDs. Syzygy attempts to reopen them when it starts. A missing device stays listed until it returns or you choose **Cancel Reconnect**. Choose **Disconnect** to remove a connected device from the remembered list. The original default input for older mappings remains assigned even if another device comes online first.
