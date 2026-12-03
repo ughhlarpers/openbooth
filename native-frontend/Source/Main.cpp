@@ -1827,6 +1827,16 @@ public:
             else if(now-a.at<700000000)return expected;
             else {a.valid=false;status.setText("Deck timing report differs from the last action",dontSendNotification);}}
         return p.hostNs>0&&(p.playing||gesture)?actual:decks[i].wave.position;}
+    void stopDeckAtTrackEnd(size_t index){
+        auto& deck=decks[index];
+        if(!deck.playing||deck.wave.position<deck.wave.duration-.001||deck.jog.active()||sharedJogBusy(index))return;
+        // The playhead can enter the end tolerance before the renderer wraps
+        // a tail loop. A room uses the loop effective now, not a queued edit.
+        const bool looping=sharedTrackMode()
+            ?static_cast<bool>(shared->timelines.loopAt(static_cast<int>(index),shared->now())["active"])
+            :deck.wave.loopActive;
+        if(!looping)deck.transport(deck.wave.duration,false,false);
+    }
     String outputChoiceProblem()const{
         if(outputChoiceAvailable)return audioOutputFailure;
         if(scanningOutputs)return "Checking saved output...";
@@ -2305,7 +2315,14 @@ public:
             const auto& d=decks[i];
             return d.engineReady&&(d.playing||sharedJogBusy(i)||d.jog.active()||nowMs<d.jogDisplayUntil);
         };
-        for(size_t i=0;i<4;++i){auto& d=decks[i];d.jog.tick(nowMs);if(deckMoving(i)){moving=true;d.setPosition(position(i));if(d.playing&&d.wave.position>=d.wave.duration-.001&&!d.jog.active()&&!sharedJogBusy(i))d.transport(d.wave.duration,false,false);}}
+        for(size_t i=0;i<4;++i){
+            auto& d=decks[i];
+            d.jog.tick(nowMs);
+            if(!deckMoving(i))continue;
+            moving=true;
+            d.setPosition(position(i));
+            stopDeckAtTrackEnd(i);
+        }
         if(sharedTrackMode()&&!shared->clock.synced())fxGridSent=false;
         if(audioReady){const auto i=static_cast<size_t>(jlimit(0,3,fx.source.getSelectedId()-1));updateAutomaticFxTempo(i,decks[i].wave.position);if(!fxGridSent||std::abs(lastFxBpm-fx.effectiveBpm())>.0001)sendFxGrid();}
         if(sharedTrackMode())for(size_t i=0;i<4;++i)applySharedTransport(i);
@@ -3527,6 +3544,7 @@ public:
         }
         if(args.size()==3&&args[0]=="--shared-mixer-probe"){sharedMixerProbe(File(args[1]),File(args[2]));return;}
         if(args.size()==2&&args[0]=="--musical-loop-boundaries-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());
             const File out(args[1]);out.getParentDirectory().createDirectory();
             Deck deck;
             auto track=std::make_shared<Track>();
@@ -3599,9 +3617,26 @@ public:
             const auto variableSixteenthStart=deck.wave.loopStart;
             const bool variableSixteenth=deck.wave.loopActive&&closeEnough(variableSixteenthStart,.54375)&&
                 closeEnough(deck.wave.loopEnd,.5875)&&closeEnough(deck.loopBeats,1./16);
+            auto& tailDeck=booth->decks[0];
+            tailDeck.show(track);
+            tailDeck.applyLoopState(syzygy::object({{"active",true},{"hasLoop",true},{"start",6.8},{"end",7.3},{"beats",1.}}));
+            tailDeck.applyTransportState(7.2998,true);
+            int stopCount=0;
+            tailDeck.onTransport=[&](double pos,bool play,bool jump){
+                if(!play&&!jump&&pos==track->duration)++stopCount;
+                return true;
+            };
+            booth->stopDeckAtTrackEnd(0);
+            const bool tailLoopKeepsPlaying=tailDeck.playing&&stopCount==0;
+            auto exitedLoop=tailDeck.loopRecord();
+            exitedLoop.getDynamicObject()->setProperty("active",false);
+            tailDeck.applyLoopState(exitedLoop);
+            booth->stopDeckAtTrackEnd(0);
+            const bool naturalEndStillStops=!tailDeck.playing&&stopCount==1;
+            tailDeck.onTransport={};
             const bool pass=recalled&&half&&doubled&&snappedTailBar&&snappedIntro&&noEligibleBarKeepsPosition
                 &&inGridFraction&&refusedTruncated&&validLoop&&refusedTruncatedResize&&fixedTooLong&&fixedEndsExactly
-                &&quantizedSixteenth&&variableSixteenth;
+                &&quantizedSixteenth&&variableSixteenth&&tailLoopKeepsPlaying&&naturalEndStillStops;
             syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},
                 {"recalledBeats",recalledBeats},{"variableHotLoop",recalled},{"half",half},{"double",doubled},
                 {"tailBarSec",tailBar},{"tailBar",snappedTailBar},{"introBeatSec",introBeat},{"introBeat",snappedIntro},
@@ -3609,7 +3644,8 @@ public:
                 {"inGridFraction",inGridFraction},{"validLoop",validLoop},{"refusedTruncatedResize",refusedTruncatedResize},
                 {"fixedRefusesTruncated",fixedTooLong},{"fixedEndsExactly",fixedEndsExactly},
                 {"quantizedSixteenth",quantizedSixteenth},{"quantizedSixteenthStart",quantizedSixteenthStart},
-                {"variableSixteenth",variableSixteenth},{"variableSixteenthStart",variableSixteenthStart}}));
+                {"variableSixteenth",variableSixteenth},{"variableSixteenthStart",variableSixteenthStart},
+                {"tailLoopKeepsPlaying",tailLoopKeepsPlaying},{"naturalEndStillStops",naturalEndStillStops}}));
             if(!pass)setApplicationReturnValue(1);
             quit();return;
         }
