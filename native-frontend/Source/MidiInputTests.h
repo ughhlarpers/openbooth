@@ -570,6 +570,16 @@ struct MidiInputTests {
         level.inputId=controller.identifier;
         level.mode="absolute";
         panel.router.bind(level);
+        auto master=level;
+        master.target="control:master.gain";
+        master.source.number=21;
+        panel.router.bind(master);
+#if defined(SYZYGY_SOURCE_ONLY)
+        auto crossfader=level;
+        crossfader.target="mx@djm-a9:xf.pos";
+        crossfader.source.number=22;
+        panel.router.bind(crossfader);
+#endif
         panel.router.layered=true;
         panel.router.layers={0,1};
         panel.router.switchBank("left");
@@ -620,10 +630,55 @@ struct MidiInputTests {
         if(port){port->enqueue({0,0,6,127});panel.drain();}
         check("The saved mapping works on the reconnected port",a.cueHeld&&a.playing);
         panel.reconcileInputs({},open);
+        bankedLevel.setValue(.6,juce::dontSendNotification);
+        const auto masterAtHalf=booth.master.getMinimum()
+            + .5*(booth.master.getMaximum()-booth.master.getMinimum());
+        booth.master.setValue(masterAtHalf,juce::dontSendNotification);
+        const auto liveMaster=booth.master.getValue();
+#if defined(SYZYGY_SOURCE_ONLY)
+        booth.crossfader.position.setValue(.5,juce::dontSendNotification);
+#endif
+        panel.reconcileInputs({controller},open);
+        const auto sendReturning=[&](int number,int value){
+            if(auto* input=panel.findPort(controller.identifier)){
+                input->enqueue({1,0,number,value});
+                panel.drain();
+            }
+        };
+        sendReturning(20,127);
+        check("Reconnecting an acquired channel fader keeps the live level",
+              std::abs(bankedLevel.getValue()-.6)<.001);
+        sendReturning(20,64);
+        check("Reacquiring an established channel fader does not jump at the crossing",
+              std::abs(bankedLevel.getValue()-.6)<.001);
+        sendReturning(20,57);
+        check("Acquired channel fader follows the next hardware value",
+              std::abs(bankedLevel.getValue()-57./127)<.001);
+        sendReturning(21,127);
+        check("First returning master level leaves the live setting alone",
+              booth.master.getValue()==liveMaster);
+        sendReturning(21,20);
+        check("Master level holds through the pickup crossing",booth.master.getValue()==liveMaster);
+        sendReturning(21,10);
+        const auto expectedMaster=booth.master.getMinimum()
+            + (10./127)*(booth.master.getMaximum()-booth.master.getMinimum());
+        check("Master level follows hardware after pickup",
+              std::abs(booth.master.getValue()-expectedMaster)<.001);
+#if defined(SYZYGY_SOURCE_ONLY)
+        sendReturning(22,127);
+        check("First returning crossfader value leaves the live setting alone",
+              booth.crossfader.position.getValue()==.5);
+        sendReturning(22,20);
+        check("Crossfader holds through the pickup crossing",booth.crossfader.position.getValue()==.5);
+        sendReturning(22,10);
+        check("Crossfader follows hardware after pickup",
+              std::abs(booth.crossfader.position.getValue()-10./127)<.001);
+#endif
+        panel.reconcileInputs({},open);
         panel.forgetInput(controller.identifier);
         panel.reconcileInputs({controller},open);
         check("Cancel stops polling and prevents the returning input from reopening",
-              !panel.isTimerRunning()&&panel.ports.empty()&&openAttempts==3&&!a.cueHeld);
+              !panel.isTimerRunning()&&panel.ports.empty()&&openAttempts==4&&!a.cueHeld);
 
         panel.legacyPort=controller.identifier;
         panel.reconnectInputs={controller,sameName,controller,{"Unstable","Unstable"}};
