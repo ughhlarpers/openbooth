@@ -36,3 +36,9 @@ The source-only desktop rendered 384,000 stereo frames through its normal render
 The source control worker drains retired PCM leases every 50 ms while idle or processing controls. A deck keeps its PCM until the audio renderer returns the lease. The copyable Performance report's audio.sourcePcmResidentBytes counts the source engine's owned PCM capacity. Process memory also includes other allocations and shared pages.
 
 Run the source-only preview with --source-pcm-retirement-test <absolute-result.json> and an isolated SYZYGY_NATIVE_PREVIEW_HOME. The fixture loads four 8 MiB decks, starts software playback, ejects one deck during continuous mixer commands, and checks for 24 MiB while commands still run and zero bytes after ejecting all four.
+
+### Preparing samples during playback
+
+The standalone source engine reads and validates decoded PCM on one background worker. The control producer installs the immutable PCM in queue order and applies the same memory budget. One request per deck can wait for preparation. A superseded or ejected track cannot publish an older load, and closing audio cancels work before the next graph starts. The Performance report includes the deck number while its PCM is being prepared.
+
+Run the source-only preview with --source-preparation-test <absolute-result.json> and an isolated SYZYGY_NATIVE_PREVIEW_HOME. The device-free fixture changes an active deck fader during preparation of a 128 MiB second track and checks programme response before installation. It also checks invalid PCM, replacement and shutdown while a read is in progress, and successful audio restart.

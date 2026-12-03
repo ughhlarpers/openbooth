@@ -24,7 +24,10 @@ juce::var Booth::performanceReport(){
         {"audio",syzygy::object({{"running",engine.running()},{"ready",a.ready},{"device",a.device},{"sampleRate",sampleRate},{"channels",a.channels},{"bufferFrames",h["buffer_frames"]},{"bufferDurationMs",duration(h["buffer_frames"])},{"periodFrames",h["period_frames"]},{"queueFrames",h["queue_frames"]},{"queueDurationMs",duration(h["queue_frames"])},{"deviceReportedLatencyMs",static_cast<double>(h["latency_ms"])>0?h["latency_ms"]:var{}},{"endToEndLatencyMs",var{}},{"latencyScope","Configured buffers are not measured end-to-end output latency"},{"engineHealth",a.health.report()},{"positionReports",static_cast<int64>(a.positionReports)},{"servoDropped",static_cast<int64>(a.servoDropped)},{"anchorDropped",static_cast<int64>(a.anchorDropped)}})},
         {"waveforms",wavePaints.report(Time::getMillisecondCounterHiRes())},{"reducedMovingWaveformDetail",reduceMovingWaveformDetail},{"decks",deckStates},{"backgroundJobs",jobs.getNumJobs()},{"recording",recording},{"programmeOutput",engine.programmeOutput.report()}});
    #if defined(SYZYGY_SOURCE_ONLY)
-    report["audio"].getDynamicObject()->setProperty("sourcePcmResidentBytes",engine.sourcePcmResidentBytes());
+    auto* audio=report["audio"].getDynamicObject();
+    audio->setProperty("sourcePcmResidentBytes",engine.sourcePcmResidentBytes());
+    const auto preparing=engine.sourcePcmPreparingDeck();
+    audio->setProperty("sourcePcmPreparingDeck",preparing<0?var{}:var(preparing+1));
    #endif
     return report;
 }
