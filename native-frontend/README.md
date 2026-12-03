@@ -18,7 +18,7 @@ Click the range beside a deck's pitch fader to cycle 6%, 10%, 16% and Wide. The 
 
 Windows loads AAC audio in `.m4a` files through Media Foundation. When you load one in a room, Syzygy prepares a temporary lossless WAV on the loading computer and transfers it using the usual room track path. The receiving DJ uses the same audio samples and timing without an AAC decoder. WAV copies must fit the existing 512 MiB transfer limit.
 
-If an M4A is already loaded in Offline Solo, unload it before opening a room and load it again after connecting. On Windows without Media Foundation, M4A preparation reports the missing dependency. Standard WAV, MP3, FLAC, AIFF and Ogg loads use their usual path.
+Paused M4A tracks already loaded in Offline Solo can stay on their decks when opening a room. Room entry prepares copies in the background. Use Cancel in the Room panel to stay in Solo. On Windows without Media Foundation, M4A preparation reports the missing dependency. Standard WAV, MP3, FLAC, AIFF and Ogg loads use their usual path.
 
 ## Beat loops
 

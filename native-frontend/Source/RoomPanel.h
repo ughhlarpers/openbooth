@@ -38,10 +38,11 @@ public:
     juce::String connectionText()const{return connection.getText();}
     void refresh(){
         const auto r=state?state():object({{"phase","offline"}});const auto phase=r["phase"].toString();const bool active=phase!="offline",connected=phase=="joined";
-        host.setEnabled(!active);join.setEnabled(!active);djName.setEnabled(!active);roomCode.setEnabled(!active);service.setEnabled(!active);leave.setEnabled(active);copy.setEnabled(active&&r["room"].toString().isNotEmpty());leave.setButtonText(phase=="failed"?"Back to Solo":"Leave room");
+        host.setEnabled(!active);join.setEnabled(!active);djName.setEnabled(!active);roomCode.setEnabled(!active);service.setEnabled(!active);leave.setEnabled(active);copy.setEnabled(active&&r["room"].toString().isNotEmpty());leave.setButtonText(phase=="preparing"?"Cancel":phase=="failed"?"Back to Solo":"Leave room");
         roomLabel.setText(active?r["room"].toString():juce::String("-"),juce::dontSendNotification);
         const auto path=r["transportPath"].toString();const juce::String route=path=="direct"?"Direct peer":path=="mixed"?"Direct + relay":"Application relay";
         juce::String text="Offline Solo";if(connected){text=(r["authority"]==r["peer"]?"Hosting":"Connected")+juce::String(" / ")+route;if(static_cast<int>(r["compatiblePeers"])<static_cast<int>(r["peers"]))text="Checking client compatibility / "+route;}else if(phase=="connecting"||phase=="signaling")text="Connecting...";else if(phase=="reconnecting")text="Reconnecting...";else if(phase=="failed")text="Connection failed - return to Solo to retry";
+        else if(phase=="preparing")text="Preparing room tracks...";
         if(connected&&r["legacyJogMode"]==juce::var(true))text+=" / Match VINYL on the older DJ build";
         connection.setText(text,juce::dontSendNotification);juce::StringArray names;if(auto* o=r["names"].getDynamicObject())for(const auto& entry:o->getProperties())names.add(entry.value.toString());people.setText(names.isEmpty()?(connected?"Waiting for another DJ":""):"Other DJs: "+names.joinIntoString(", "),juce::dontSendNotification);
     }
