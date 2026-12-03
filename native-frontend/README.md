@@ -34,6 +34,8 @@ In MIDI, choose Refresh, select each device in turn, and choose Connect. To lear
 
 ## CDJ-3000 and DJM-A9 presets
 
+During a session, Syzygy can reconnect a previously connected MIDI input when the operating system reports the same stable identifier. Unplugging releases held controls on that input. Use **Cancel Reconnect** in MIDI to stop waiting for it. If the device returns with a different identifier, connect it manually and relearn or reinstall its mappings for that input.
+
 Connect each device in MIDI. Select the CDJ port, the deck you want it to control, and its MIDI channel, then choose Add Preset. Repeat for the second CDJ, then select the mixer port and the DJM-A9 preset. The default is MIDI channel 1. After installing the preset, hold TRACK FILTER and press Hot Cue A–D to assign that player to a deck. If another CDJ is on the requested deck, the players swap assignments. The shortcut saves the new routes and leaves manual mappings in place. With an older preset, choose Add Preset again on the original player and its current deck to add these shortcuts. Existing manual assignments take precedence when a preset is installed. The presets are for MIDI input in software control mode. For the DJM-A9, enable MIDI on the mixer and use Toggle for its MIDI button type. The CUE A buttons select the private monitor channels when using a compatible output with private CUE enabled.
 
 ## Capture MIDI input

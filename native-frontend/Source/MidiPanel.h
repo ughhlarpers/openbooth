@@ -51,6 +51,7 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
     InputPort simulated{*this};
     std::vector<std::unique_ptr<InputPort>> ports;
     juce::Array<juce::MidiDeviceInfo> devices;
+    juce::Array<juce::MidiDeviceInfo> reconnectInputs;
     juce::String legacyPort,modifierPort;
     int learning=0;
     std::optional<MidiPacket> modifier;
@@ -66,7 +67,42 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
         return juce::isPositiveAndBelow(index,devices.size())?devices[index].identifier:juce::String{};
     }
     void updateConnectButton(){
-        connect.setButtonText(findPort(selectedPort())?"DISCONNECT":"CONNECT");
+        const auto id=selectedPort();
+        connect.setButtonText(findPort(id)?"DISCONNECT":wantsReconnect(id)?"CANCEL RECONNECT":"CONNECT");
+    }
+    bool wantsReconnect(const juce::String& id)const{
+        return std::any_of(reconnectInputs.begin(),reconnectInputs.end(),[&](const auto& input){return input.identifier==id;});
+    }
+    static bool stableInputId(const juce::MidiDeviceInfo& input){
+        const auto& id=input.identifier;
+        if(id.isEmpty()||id==input.name)return false;
+       #if JUCE_WINDOWS
+        // JUCE can fall back to a device name or number duplicate IDs.
+        // Only reopen device-interface paths and unnumbered container GUIDs.
+        if(id.length()==38&&id.startsWithChar('{')&&id.endsWithChar('}'))
+            return id.substring(1,37).containsOnly("0123456789abcdefABCDEF-");
+        const auto suffix=id.fromLastOccurrenceOf("-",false,false);
+        return id.startsWith("\\\\?\\")&&!(suffix.isNotEmpty()&&suffix.containsOnly("0123456789"));
+       #elif JUCE_MAC
+        const auto number=id.startsWithChar('-')?id.substring(1):id;
+        return number.isNotEmpty()&&number.containsOnly("0123456789");
+       #else
+        return false;
+       #endif
+    }
+    bool openInput(const juce::MidiDeviceInfo& info){
+        auto port=std::make_unique<InputPort>(*this,info.identifier);
+        port->label=info.name;
+        port->input=juce::MidiInput::openDevice(info.identifier,port.get());
+        if(!port->input)return false;
+        if(legacyPort.isEmpty())legacyPort=info.identifier;
+        ports.push_back(std::move(port));
+        ports.back()->input->start();
+        return true;
+    }
+    void updateInputWatch(){
+        if(ports.empty()&&reconnectInputs.isEmpty())stopTimer();
+        else if(!isTimerRunning())startTimer(2000);
     }
     void removePort(const juce::String& id){
         const auto found=std::find_if(ports.begin(),ports.end(),[&](const auto& port){return port->id==id;});
@@ -75,11 +111,14 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
         if(modifierPort==id){modifier.reset();modifierPort.clear();learnModifier.setButtonText("LEARN SHIFT");}
         if(selectedPort()==id)learning=0;
         ports.erase(found);
-        if(ports.empty()){
-            stopTimer();
-            if(captureTicket.load(std::memory_order_relaxed)!=0)finishCapture();
-        }
+        if(ports.empty()&&captureTicket.load(std::memory_order_relaxed)!=0)finishCapture();
         updateConnectButton();
+    }
+    void forgetInput(const juce::String& id){
+        for(int i=reconnectInputs.size();--i>=0;)
+            if(reconnectInputs.getReference(i).identifier==id)reconnectInputs.remove(i);
+        removePort(id);
+        updateInputWatch();
     }
     void finishCapture(){
         captureTicket.store(0,std::memory_order_relaxed);
@@ -117,17 +156,31 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
         resized();
     }
     void handleAsyncUpdate()override{drain();}
-    void timerCallback()override{
-        const auto available=juce::MidiInput::getAvailableDevices();
+    template<class Open>
+    void reconcileInputs(const juce::Array<juce::MidiDeviceInfo>& available,Open open){
+        const auto deviceInfo=[&](const juce::String& id){return std::find_if(available.begin(),available.end(),[&](const auto& d){return d.identifier==id;});};
         juce::StringArray missing;
         for(const auto& port:ports)
-            if(std::none_of(available.begin(),available.end(),[&](const auto& d){return d.identifier==port->id;}))
-                missing.add(port->id);
+            if(deviceInfo(port->id)==available.end())missing.add(port->id);
         for(const auto& id:missing)removePort(id);
-        if(!missing.isEmpty()){
-            scanDevices();
-            status.setText("MIDI input disconnected. Other inputs remain connected.",juce::dontSendNotification);
+        int restored=0,waiting=0;
+        auto choices=available;
+        for(const auto& requested:reconnectInputs){
+            const auto current=deviceInfo(requested.identifier);
+            if(current==available.end())choices.add(requested.withName(requested.name+" (waiting for reconnect)"));
+            if(findPort(requested.identifier))continue;
+            if(current!=available.end()&&open(*current))++restored;
+            else ++waiting;
         }
+        const bool choicesChanged=devices!=choices;
+        setDeviceChoices(choices);
+        updateInputWatch();
+        if(restored>0)status.setText(juce::String(restored)+" MIDI input(s) reconnected",juce::dontSendNotification);
+        else if(waiting>0&&choicesChanged)status.setText("Waiting for "+juce::String(waiting)+" MIDI input(s) to reconnect",juce::dontSendNotification);
+        else if(!missing.isEmpty())status.setText("MIDI input disconnected. Select it to connect again.",juce::dontSendNotification);
+    }
+    void timerCallback()override{
+        reconcileInputs(juce::MidiInput::getAvailableDevices(),[this](const auto& info){return openInput(info);});
     }
     void refreshTable(){table.updateContent();table.repaint();layerLabel.setText("LEFT "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+router.layers[0]))+" / RIGHT "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+router.layers[1])),juce::dontSendNotification);}
     void saveProfile(const juce::var& profile){
@@ -219,19 +272,16 @@ public:
         connect.onClick=[this]{
             const auto id=selectedPort();
             if(id.isEmpty()){status.setText("Select a MIDI input first",juce::dontSendNotification);return;}
-            if(findPort(id)){
-                removePort(id);
+            if(findPort(id)||wantsReconnect(id)){
+                forgetInput(id);
+                scanDevices();
                 status.setText("Disconnected selected input",juce::dontSendNotification);
                 return;
             }
-            auto port=std::make_unique<InputPort>(*this,id);
-            port->label=device.getText();
-            port->input=juce::MidiInput::openDevice(id,port.get());
-            if(!port->input){status.setText("MIDI input could not open. Check whether another app is using it.",juce::dontSendNotification);return;}
-            if(legacyPort.isEmpty())legacyPort=id;
-            ports.push_back(std::move(port));
-            ports.back()->input->start();
-            startTimer(2000);
+            const auto info=devices[device.getSelectedItemIndex()];
+            if(!openInput(info)){status.setText("MIDI input could not open. Check whether another app is using it.",juce::dontSendNotification);return;}
+            if(stableInputId(info))reconnectInputs.add(info);
+            updateInputWatch();
             updateConnectButton();
             status.setText(juce::String(ports.size())+" inputs connected. Select an input to map or disconnect it.",juce::dontSendNotification);
         };
@@ -269,8 +319,13 @@ public:
     ~MidiPanel()override{disconnect();cancelPendingUpdate();table.setModel(nullptr);}
     bool chooseTarget(const juce::String& id){for(size_t i=0;i<targets.size();++i)if(targets[i].id==id){target.setSelectedId(static_cast<int>(i+1),juce::dontSendNotification);target.onChange();learn.onClick();return true;}return false;}
     void scanDevices(){
+        status.setText("Select an input to connect or map. Connect each device separately.",juce::dontSendNotification);
+        timerCallback();
+    }
+    void setDeviceChoices(const juce::Array<juce::MidiDeviceInfo>& choices){
+        if(devices==choices){updateConnectButton();return;}
         const auto selected=selectedPort();
-        devices=juce::MidiInput::getAvailableDevices();
+        devices=choices;
         device.clear(juce::dontSendNotification);
         int selection=1,id=1;
         for(const auto& d:devices){
@@ -281,12 +336,12 @@ public:
         if(!devices.isEmpty())device.setSelectedId(selection,juce::dontSendNotification);
         if(selectedPort()!=selected)learning=0;
         updateConnectButton();
-        status.setText("Select an input to connect or map. Connect each device separately.",juce::dontSendNotification);
     }
     void disconnect(){
         stopTimer();
         if(captureTicket.load(std::memory_order_relaxed)!=0)finishCapture();
         ports.clear();
+        reconnectInputs.clear();
         legacyPort.clear();
         cancelPendingUpdate();
         router.releaseAll();
