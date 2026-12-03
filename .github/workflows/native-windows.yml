@@ -187,6 +187,8 @@ jobs:
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           python native-frontend/tools/shared-mixer-acceptance.py --exe "$exe" --out ci-evidence/shared-mixer --source-software
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python native-frontend/tools/shared-mixer-acceptance.py --exe "$exe" --out ci-evidence/delayed-shared-mixer --source-software --delayed-relay
           exit $LASTEXITCODE
       - name: Verify shared cue holds, edit ordering and succession
         run: |
@@ -269,6 +271,7 @@ jobs:
             ci-evidence/delayed-hot-cues/result.json
             ci-evidence/shared-cues/result.json
             ci-evidence/shared-mixer/result.json
+            ci-evidence/delayed-shared-mixer/result.json
             ci-evidence/shared-replacement/result.json
             ci-evidence/receiver-admission/result.json
             ci-evidence/library-input/result.json
