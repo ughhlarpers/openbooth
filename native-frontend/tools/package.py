@@ -45,6 +45,8 @@ documents=[
  ('JUCE-LICENSE.md',a.juce_license.resolve()),
  ('NODE-LICENSE.txt',a.node_license.resolve()),
 ]
+if mode=='source-only' and (app/'Syzygy Native Preview.exe').is_file():
+ documents.append(('tools/mixed-room-acceptance.py',native/'tools/mixed-room-acceptance.py'))
 extras=dict(documents)
 documentation_names={name.casefold() for name in extras}
 runtime_names={name.casefold() for name in (*files,manifest.name)}
