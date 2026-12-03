@@ -6,6 +6,7 @@ clean idle performance benchmarks. No physical MIDI or clipboard is touched.
 import argparse, array, json, math, os, pathlib, struct, subprocess, sys, time
 p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path)
 p.add_argument('--source-software',action='store_true',help='Use the compiled-in engine with device-free software output')
+p.add_argument('--require-gpu-counter',action='store_true',help='Require a Windows GPU sample for the visible booth')
 a=p.parse_args()
 exe=a.exe.resolve();out=a.out.resolve();root=pathlib.Path(__file__).resolve().parents[2]
 if a.source_software and (exe.parent/'syzygy-engine-x64.exe').exists():
@@ -84,7 +85,9 @@ try:
    assert len(rows)>=3 and engine_child
   assert q['privateCommittedBytes']==sum(x['privateCommittedBytes'] for x in rows)>0;assert 'workingSetBytes' not in q
   assert 0<=q['cpuPercentHostCapacity']<=100 and all(x['workingSetBytes']>0 for x in rows)
-  assert q['gpuUtilizationPercent'] is None and r['audio']['endToEndLatencyMs'] is None
+  gpu=q['gpuUtilizationPercent']
+  assert gpu is None or (type(gpu) in (int,float) and 0<=gpu<=100)
+  assert r['audio']['endToEndLatencyMs'] is None
   buffer_ms=r['audio']['bufferDurationMs']
   assert (a.source_software and buffer_ms is None) or (buffer_ms is not None and buffer_ms>0)
   assert r['audio']['queueDurationMs'] is None or r['audio']['queueDurationMs']>0
@@ -94,6 +97,11 @@ try:
   assert all(x['paintsPerSecond'] is None for x in r['waveforms']['decks'])
  capture('activePanelAndProcessCounters')
  command('a',dict(t='performance-ui',action='show-booth'));wait(lambda:any(x['paintsPerSecond'] is not None and x['paintsPerSecond']>0 for x in perf('a')['waveforms']['decks']));capture('VisibleWaveformPaints')
+ if a.require_gpu_counter:
+  wait(lambda:perf('a')['processes']['gpuUtilizationPercent'] is not None)
+  gpu=perf('a')['processes']['gpuUtilizationPercent']
+  assert type(gpu) in (int,float) and 0<=gpu<=100
+  capture('VisibleAppGpuCounter')
  before={n:perf(n)['network']['freshControlLatenessMs']['count'] for n in clients};time.sleep(3)
  assert all(perf(n)['network']['freshControlLatenessMs']['count']==before[n] for n in clients);capture('SnapshotRepairDoesNotCountAsFresh')
  command('a',dict(t='ui-control',path='ch0.fader',value=.613));wait(lambda:perf('b')['network']['freshControlLatenessMs']['count']>before['b']);capture('FreshDirectControlCounted')

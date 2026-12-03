@@ -33,7 +33,7 @@ endif()
 target_link_libraries(SyzygyNative PRIVATE juce::juce_gui_extra juce::juce_audio_formats juce::juce_audio_devices
   juce::juce_cryptography juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 if(MSVC)
-  target_link_libraries(SyzygyNative PRIVATE ole32 propsys uuid psapi)
+  target_link_libraries(SyzygyNative PRIVATE ole32 propsys uuid psapi pdh)
   target_compile_options(SyzygyNative PRIVATE /utf-8)
 endif()
 
