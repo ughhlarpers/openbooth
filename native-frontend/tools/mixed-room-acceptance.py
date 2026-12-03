@@ -120,7 +120,7 @@ def app_probe(args):
     out = args.out
     out.mkdir(parents=True, exist_ok=False)
     host = args.role == "host"
-    direct = args.path == "direct"
+    direct = args.path != "relay"
     source = out / "synthetic-track.wav"
     code_only = args.rendezvous is None
     rendezvous = read(args.rendezvous) if not host and not code_only else {}
@@ -160,7 +160,7 @@ def app_probe(args):
             position, session = row["decks"][0], row["session"]
             carrier = session["transportPath"]
             assert carrier in ("direct", "relay") and position["nativePlaying"]
-            if require_initial_carrier:
+            if require_initial_carrier and args.path != "auto":
                 assert carrier == args.path
             assert row["privateCue"][0] is (not host)
             raw_session = session["sessionNow"] + (position["rawHostNs"] - row["nativeNowNs"]) / 1e6
@@ -258,7 +258,16 @@ def app_probe(args):
             assert len(peers) == 1 and (host or peers[0] == host_peer), "Expected the other acceptance probe"
             if host:
                 guest_peer = peers[0]
-        observe("required carrier", lambda s: s["session"]["transportPath"] == args.path, 15)
+        if args.path == "auto":
+            # Give ICE its usual attempt before loading. The live app can
+            # continue on relay when the direct connection is unavailable.
+            try:
+                observe("preferred direct carrier", lambda s: s["session"]["transportPath"] == "direct", 12)
+            except TimeoutError:
+                observe("relay fallback available", lambda s: s["session"]["phase"] == "joined" and
+                        s["session"]["compatiblePeers"] == 1 and s["session"]["transportPath"] == "relay")
+        else:
+            observe("required carrier", lambda s: s["session"]["transportPath"] == args.path, 15)
         load_started = time.monotonic()
         if host:
             issue(t="load", deck=0, source=str(source))
@@ -284,14 +293,20 @@ def app_probe(args):
         transport = route["transportEvidence"]
         actual = transport["bulk"]
         carrier_issues = []
-        if transport["path"] != args.path:
+        if args.path == "auto":
+            if transport["path"] not in ("direct", "relay"):
+                carrier_issues.append("no usable bulk carrier after playback")
+            if host and actual["directBytes"] + actual["relayBytes"] < track["bytes"]:
+                carrier_issues.append("bulk accounting did not cover the complete audio payload")
+        elif transport["path"] != args.path:
             carrier_issues.append("unexpected transport path after playback")
-        required_key, other_key = ("directBytes", "relayBytes") if direct else ("relayBytes", "directBytes")
-        if actual[other_key] != 0:
-            carrier_issues.append("bulk bytes used the other carrier")
-        if host and actual[required_key] < track["bytes"]:
-            carrier_issues.append("required carrier did not account for the full audio payload")
-        if direct:
+        if args.path != "auto":
+            required_key, other_key = ("directBytes", "relayBytes") if direct else ("relayBytes", "directBytes")
+            if actual[other_key] != 0:
+                carrier_issues.append("bulk bytes used the other carrier")
+            if host and actual[required_key] < track["bytes"]:
+                carrier_issues.append("required carrier did not account for the full audio payload")
+        if args.path == "direct":
             links = transport["links"]
             if len(links) != 1 or links[0]["path"] != "direct":
                 carrier_issues.append("expected one direct peer")
@@ -381,6 +396,13 @@ def compare(host_path, guest_path, out, expect_recovery=False, expect_succession
         "status": "PASS" if alignment_passed and carrier_passed else "FAIL",
         "alignmentPassed": alignment_passed, "carrierPassed": carrier_passed,
         "carrierIssues": carrier_issues,
+        "initialCarriers": {
+            role: {
+                "sampled": sorted({row["carrier"] for row in report["samples"]}),
+                "bulkBytes": report["transport"]["bulk"],
+            }
+            for role, report in (("host", host), ("guest", guest))
+        },
         "matchedSamples": len(differences), "maxNativeDifferenceMs": max(differences),
         "differencesMs": differences,
         "recovery": recovery,
@@ -467,7 +489,7 @@ def main():
             invitation.add_argument("--rendezvous", type=Path)
             invitation.add_argument("--room-code", type=room_code, help="Code printed by a standalone host probe")
         mode.add_argument("--service", dest="service", default=PUBLIC_SERVICE)
-        mode.add_argument("--path", choices=("direct", "relay"), default="relay")
+        mode.add_argument("--path", choices=("auto", "direct", "relay"), default="relay")
         mode.add_argument("--recover", action="store_true", help="Reconnect the guest and hand off authority during playback")
         mode.add_argument("--succession", action="store_true", help="Also disconnect the new authority during playback")
     delayed = modes.add_parser("delayed-relay", help="Run both booths with a delayed local relay")

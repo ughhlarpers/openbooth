@@ -7,15 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       carrier:
-        description: Required track-transfer carrier
+        description: Track-transfer carrier policy
         type: choice
         options:
+          - auto
           - direct
           - relay
-        default: direct
+        default: auto
 
 env:
-  SYZYGY_WAN_CARRIER: ${{ inputs.carrier || 'direct' }}
+  SYZYGY_WAN_CARRIER: ${{ inputs.carrier || 'auto' }}
 
 permissions:
   actions: read
