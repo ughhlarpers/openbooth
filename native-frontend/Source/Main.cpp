@@ -575,8 +575,8 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             hot[i].setTooltip("Set or trigger cue; Ctrl replaces at playhead; Shift deletes");hot[i].onClick=[this,i]{
                 const auto modifiers=ModifierKeys::getCurrentModifiersRealtime();
                 activateHot(i,modifiers.isCtrlDown(),modifiers.isShiftDown());};}
-        unload.onClick=[this]{if(jog.active())return;pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();loadSource=File{};metadata.setTooltip({});wave.endGesture();++generation;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();if(onUnload)onUnload();track.reset();playing=false;cueHeld=cueWasPlaying=false;engineReady=false;wave.clearWaveData();overview.clearWaveData();
-            wave.duration=overview.duration=0;wave.hotCues={};overview.hotCues={};hotLoopEnds={};hotLabels={};applyCuePoint(0);settingGrid=true;grid.setGrid({});settingGrid=false;grid.setEnabled(false);metadata.setText({},dontSendNotification);wave.loopActive=false;wave.status=syzygy::Waveform::dropHint;play.setButtonText("PLAY");title.setText("No track loaded",dontSendNotification);
+        unload.onClick=[this]{if(jog.active())return;pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();loadSource=File{};metadata.setTooltip({});wave.endGesture();++generation;clearTrackLoop();if(onUnload)onUnload();track.reset();playing=false;cueHeld=cueWasPlaying=false;engineReady=false;wave.clearWaveData();overview.clearWaveData();
+            wave.duration=overview.duration=0;wave.hotCues={};overview.hotCues={};hotLoopEnds={};hotLabels={};applyCuePoint(0);settingGrid=true;grid.setGrid({});settingGrid=false;grid.setEnabled(false);metadata.setText({},dontSendNotification);wave.status=syzygy::Waveform::dropHint;play.setButtonText("PLAY");title.setText("No track loaded",dontSendNotification);
             refreshLoopButtons();cue.setRange(0,1);cue.setValue(0,dontSendNotification);repaint();};
     }
     void applyCuePoint(double value){cuePoint=jlimit(0.,track?track->duration:0.,value);cueButton.setTooltip("Cue at "+String(cuePoint,3)+" s; hold to audition, Shift-click sets at playhead");}
@@ -739,7 +739,16 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     void applyLoopState(const var& state){if(!syzygy::validLoopState(state))return;wave.loopActive=state["active"];hasLoop=state["hasLoop"];wave.loopStart=state["start"];wave.loopEnd=state["end"];loopBeats=state["beats"];if(!wave.loopActive)loopAdjust=0;
         wave.loopInMark=state["pending"].isVoid()?std::nullopt:std::optional<double>{static_cast<double>(state["pending"])};overview.loopInMark=wave.loopInMark;overview.loopStart=wave.loopStart;overview.loopEnd=wave.loopEnd;overview.loopActive=wave.loopActive;refreshLoopButtons();wave.repaint();overview.repaint();}
     void sendLoop(String kind="edit"){if(wave.loopActive)hasLoop=true;else loopAdjust=0;refreshLoopButtons();overview.loopStart=wave.loopStart;overview.loopEnd=wave.loopEnd;overview.loopActive=wave.loopActive;overview.loopInMark=wave.loopInMark;wave.repaint();overview.repaint();if(onLoop)onLoop(kind);}
-    void show(std::shared_ptr<Track> value){pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();loadSource=File{};wave.status.clear();wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);track=std::move(value);playing=false;cueHeld=cueWasPlaying=false;applyCuePoint(track->grid.origin>=0&&track->grid.origin<track->duration?track->grid.origin:0.);wave.loopActive=false;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();refreshLoopButtons();unload.setEnabled(true);load.setEnabled(true);usb.setEnabled(true);
+    void clearTrackLoop(){
+        hasLoop=false;
+        loopAdjust=0;
+        for(auto* display:{&wave,&overview}){
+            display->loopActive=false;
+            display->loopStart=display->loopEnd=0.;
+            display->loopInMark.reset();
+        }
+    }
+    void show(std::shared_ptr<Track> value){pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();loadSource=File{};wave.status.clear();wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);track=std::move(value);playing=false;cueHeld=cueWasPlaying=false;applyCuePoint(track->grid.origin>=0&&track->grid.origin<track->duration?track->grid.origin:0.);clearTrackLoop();refreshLoopButtons();unload.setEnabled(true);load.setEnabled(true);usb.setEnabled(true);
         grid.setEnabled(true);
         title.setText(track->title.isEmpty()?track->source.getFileName():track->title+(track->artist.isEmpty()?"":"  |  "+track->artist),dontSendNotification);
         metadata.setTooltip({});metadata.setText((track->prepared?"REKORDBOX | ":"NATIVE | ")+String(track->duration,1)+" s | "+(track->bpm>0?String(track->bpm,3)+" BPM":"Grid unavailable")+" | "+track->key,dontSendNotification);
@@ -3552,9 +3561,47 @@ public:
         }
         if(args.size()==2&&args[0]=="--deck-gestures-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();auto t=std::make_shared<Track>();t->pcm=booth->tempRoot.getChildFile("gestures.f32");t->frames=24000*12;t->sampleRate=24000;t->channels=2;t->duration=12;t->grid={120,0,{},false};t->bpm=120;t->identity=String::repeatedString("c",64);t->bands.resize(12*150*3,40);
+            const auto loopReplacement=[&]{
+                Deck deck,reference;
+                deck.setSize(560,350);
+                reference.setSize(560,350);
+                deck.show(t);
+                deck.quantize.setToggleState(false,dontSendNotification);
+                deck.setPosition(1.);
+                deck.startBeatLoop(2.);
+                const bool originalLoopVisible=deck.wave.loopActive&&deck.overview.loopActive&&deck.overview.loopEnd==2.;
+                auto next=std::make_shared<Track>();
+                next->title="Replacement track";
+                next->duration=10;
+                next->grid={120,0,{},false};
+                next->bpm=120;
+                next->bands.resize(10*150*3,75);
+                reference.show(next);
+                deck.show(next);
+                const auto actual=deck.overview.createComponentSnapshot(deck.overview.getLocalBounds());
+                const auto expected=reference.overview.createComponentSnapshot(reference.overview.getLocalBounds());
+                bool sameOverview=actual.isValid()&&expected.isValid()&&actual.getBounds()==expected.getBounds();
+                for(int y=0;y<actual.getHeight()&&sameOverview;++y)
+                    for(int x=0;x<actual.getWidth()&&sameOverview;++x)
+                        sameOverview=actual.getPixelAt(x,y)==expected.getPixelAt(x,y);
+                const auto loopCleared=[&]{
+                    return !deck.hasLoop&&!deck.loopAdjust&&!deck.wave.loopActive&&!deck.overview.loopActive
+                        &&deck.wave.loopStart==0.&&deck.wave.loopEnd==0.&&deck.overview.loopStart==0.&&deck.overview.loopEnd==0.
+                        &&!deck.wave.loopInMark&&!deck.overview.loopInMark;
+                };
+                const bool replacementCleared=originalLoopVisible&&loopCleared()&&sameOverview;
+                deck.setPosition(3.);
+                deck.reloop();
+                const bool newLoop=deck.wave.loopActive&&deck.overview.loopActive&&deck.overview.loopStart==3.
+                    &&deck.overview.loopEnd==4.&&deck.loopBeats==2.;
+                deck.unload.onClick();
+                const bool ejectCleared=newLoop&&loopCleared()&&deck.track==nullptr;
+                return syzygy::object({{"replacementCleared",replacementCleared},{"overviewMatchesFreshLoad",sameOverview},
+                    {"newLoopUsesNewPosition",newLoop},{"ejectCleared",ejectCleared}});
+            }();
             {FileOutputStream pcm(t->pcm);for(int c=0;c<2;++c)for(int i=0;i<t->frames;++i)pcm.writeFloat(static_cast<float>(.04*std::sin(i*2*MathConstants<double>::pi*440/24000)));}booth->decks[0].show(t);booth->startSimulation(out.withFileExtension("ipc.json"));const auto started=Time::getMillisecondCounterHiRes();
             struct Checks{int stage=0;double at=0;uint64_t commands=0;};auto checks=std::make_shared<Checks>();testTimer=std::make_unique<CallbackTimer>();
-            testTimer->action=[this,booth,out,started,checks]{const auto now=Time::getMillisecondCounterHiRes();auto& d=booth->decks[0];if(checks->stage==0&&booth->audioReady&&d.engineReady){d.play.onClick();checks->commands=booth->transportCommands;d.wave.beginAt(100);checks->at=now;checks->stage=1;}
+            testTimer->action=[this,booth,out,started,checks,loopReplacement]{const auto now=Time::getMillisecondCounterHiRes();auto& d=booth->decks[0];if(checks->stage==0&&booth->audioReady&&d.engineReady){d.play.onClick();checks->commands=booth->transportCommands;d.wave.beginAt(100);checks->at=now;checks->stage=1;}
                 else if(checks->stage==1&&now-checks->at>35){d.wave.dragTo(120);const bool scrub=d.jog.active()&&d.jog.scratch()&&d.jog.hand<0&&booth->transportCommands==checks->commands;d.wave.endGesture();const bool release=!d.jog.active();
                     d.edit.onClick();const auto origin=d.grid.value.origin;const auto history=d.grid.history.size();d.wave.beginAt(100);d.wave.dragTo(110);d.wave.dragTo(120);const auto expected=origin+20.*8/d.wave.getWidth();const bool grid=d.grid.value.origin==expected&&d.grid.history.size()==history+1&&booth->transportCommands==checks->commands&&!d.jog.active();d.wave.endGesture();d.grid.undo.onClick();const bool undo=d.grid.value.origin==origin;d.edit.onClick();
                     d.transport(1.25,false,true);d.positionNow=[&d]{return d.wave.position;};d.quantize.setToggleState(false,dontSendNotification);d.manualIn();d.setPosition(3.5);d.manualOut();const bool loop=d.wave.loopActive&&d.wave.loopStart==1.25&&d.wave.loopEnd==3.5;
@@ -3583,7 +3630,7 @@ public:
                     writerGate->signal();
                     const bool gesturesPass=scrub&&release&&grid&&undo&&loop&&reloop&&boundary&&variable&&roundTrip;
                     testTimer->stopTimer();
-                    auto finish=[this,booth,out,gesturesPass,scrub,release,grid,undo,loop,reloop,boundary,variable,roundTrip,coalesced,beforeFlush,whileWriting,diskStillOld,newerWins,latestGrid]{
+                    auto finish=[this,booth,out,gesturesPass,scrub,release,grid,undo,loop,reloop,boundary,variable,roundTrip,coalesced,beforeFlush,whileWriting,diskStillOld,newerWins,latestGrid,loopReplacement]{
                         const bool writesRetired=booth->pendingGridSaves.empty();
                         auto& deck=booth->decks[1];
                         deck.settingGrid=true;
@@ -3629,10 +3676,11 @@ public:
                         restore();
                         const bool pass=gesturesPass&&coalesced&&beforeFlush&&whileWriting&&diskStillOld&&newerWins
                             &&restoredFromDisk&&rejectedGrids==static_cast<int>(malformedGrids.size())
-                            &&restoredConstant&&savedGridRestored;
+                            &&restoredConstant&&savedGridRestored&&static_cast<bool>(loopReplacement["replacementCleared"])
+                            &&static_cast<bool>(loopReplacement["ejectCleared"]);
                         {FileOutputStream image(out.withFileExtension("png"));PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),image);}
                         booth->stopAudio();
-                        syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"scrubWithoutSeeks",scrub},{"scrubRelease",release},{"gridDragLiveWithoutTransport",grid},{"gridGestureUndo",undo},{"manualLoop",loop},{"reloopRetainsBounds",reloop},{"loopBoundaryDragWithoutSeeks",boundary},{"variableGridJump",variable&&roundTrip},{"gridSavesCoalesced",coalesced},{"recentGridBeforeFlush",beforeFlush},{"recentGridDuringWrite",whileWriting},{"olderGridStillOnDisk",diskStillOld},{"newerGridWins",newerWins},{"restoredLatestGridFromDisk",restoredFromDisk},{"malformedGridFilesRejected",rejectedGrids},{"legacyConstantGridRestored",restoredConstant}}));
+                        syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"scrubWithoutSeeks",scrub},{"scrubRelease",release},{"gridDragLiveWithoutTransport",grid},{"gridGestureUndo",undo},{"manualLoop",loop},{"reloopRetainsBounds",reloop},{"loopBoundaryDragWithoutSeeks",boundary},{"variableGridJump",variable&&roundTrip},{"gridSavesCoalesced",coalesced},{"recentGridBeforeFlush",beforeFlush},{"recentGridDuringWrite",whileWriting},{"olderGridStillOnDisk",diskStillOld},{"newerGridWins",newerWins},{"restoredLatestGridFromDisk",restoredFromDisk},{"malformedGridFilesRejected",rejectedGrids},{"legacyConstantGridRestored",restoredConstant},{"loopReplacement",loopReplacement}}));
                         if(!pass)setApplicationReturnValue(1);
                         quit();
                     };
