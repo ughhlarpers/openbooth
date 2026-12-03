@@ -1,0 +1,146 @@
+"""Verify that an invalid or superseded room replacement leaves the loaded deck in place."""
+
+import argparse
+import base64
+import hashlib
+import importlib
+import json
+from pathlib import Path
+import subprocess
+import time
+
+room_probe = importlib.import_module("mixed-analysis-playback-acceptance")
+Booth, make_track = room_probe.Booth, room_probe.make_track
+programme_evidence, wait_for = room_probe.programme_evidence, room_probe.wait_for
+
+
+def prepared(title, bpm):
+    return dict(title=title, prepared=True, bpm=bpm, firstBeatSec=.125, key="6A", variable=False,
+                beats=[], hotCues=[dict(hotCue=1, timeSec=1.25, comment=title)],
+                threeBand=base64.b64encode(bytes([30, 60, 90]) * 1500).decode())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--exe", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--direct", action="store_true")
+    args = parser.parse_args()
+    exe, out = args.exe.resolve(strict=True), args.out.resolve()
+    out.mkdir(parents=True)
+    original = make_track(out / "original.wav", 24000, 45, 220)
+    valid = make_track(out / "replacement.wav", 24000, 35, 440)
+    slow = make_track(out / "unprepared.wav", 48000, 180, 330)
+    exit_candidate = make_track(out / "unprepared-on-exit.wav", 48000, 180, 550)
+    corrupt = out / "corrupt.wav"
+    corrupt.write_bytes(b"invalid WAV")
+    original_id = hashlib.sha256(original.read_bytes()).hexdigest()
+    valid_id = hashlib.sha256(valid.read_bytes()).hexdigest()
+
+    def deck(booth):
+        return booth.report()["decks"][0]
+
+    def playback(expected):
+        return all(deck(booth)["nativePlaying"] == expected for booth in booths)
+
+    checks = {}
+    result = {"status": "FAIL", "checks": checks}
+    booths = []
+    with (out / "service.log").open("w", encoding="utf-8") as log:
+        service = subprocess.Popen([str(exe.with_name("node.exe")),
+                                    str(Path(__file__).with_name("room-test-service.mjs").resolve())],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
+                                   creationflags=subprocess.CREATE_NO_WINDOW)
+        try:
+            url = json.loads(service.stdout.readline())["url"]
+            room = None
+            for name in ("a", "b"):
+                booth = Booth(name, out, exe, url, room, args.direct, False)
+                booths.append(booth)
+                ready = wait_for(lambda: (r if (r := booth.report())["recording"] and
+                                          r["session"]["phase"] == "joined" else None), "room ready")
+                assert ready["sourceSoftware"] and not ready["audioDeviceOpened"]
+                room = ready["session"]["room"]
+            host, guest = booths
+            expected_path = "direct" if args.direct else "relay"
+            wait_for(lambda: all(booth.report()["session"]["clockSynced"] and
+                                 booth.report()["session"]["transportPath"] == expected_path
+                                 for booth in booths), "clock and carrier ready")
+            host.command(t="load", deck=0, source=str(original), preparation=prepared("Original", 120))
+            wait_for(lambda: all(deck(booth)["ready"] and deck(booth)["identity"] == original_id for booth in booths),
+                     "original installed in both booths")
+            host.command(t="seek", deck=0, position=4.25)
+            wait_for(lambda: all(abs(deck(booth)["position"] - 4.25) < .001 for booth in booths), "original positioned")
+            fields = ("identity", "nativeTrackId", "gridBpm", "cueBank", "waveBytes", "loop", "unloadCalls", "uploadCalls", "publishCalls")
+
+            def snapshot():
+                rows = {booth.name: deck(booth) for booth in booths}
+                return {name: {key: row[key] for key in fields} for name, row in rows.items()}
+
+            before = snapshot()
+            for source in (out / "missing.wav", corrupt):
+                previous_error = deck(guest)["metadataTooltip"]
+                guest.command(t="load", deck=0, source=str(source))
+                wait_for(lambda: guest.report()["commandId"] == len(guest.commands), "failed load acknowledged")
+                wait_for(lambda: (row := deck(guest))["metadata"].startswith("Load failed") and
+                         row["metadataTooltip"] and row["metadataTooltip"] != previous_error and
+                         all(deck(booth)["ready"] for booth in booths), "failed replacement reported")
+                after = snapshot()
+                checks[source.stem] = {"before": before, "after": after}
+                assert before == after, f"{source.stem}: failed replacement changed the live deck"
+                assert all(abs(deck(booth)["position"] - 4.25) < .001 for booth in booths)
+
+            guest.command(t="load", deck=0, source=str(slow))
+            wait_for(lambda: "Preparing replacement" in guest.report()["message"], "replacement staged in background")
+            assert snapshot() == before
+            host.command(t="play", deck=0)
+            wait_for(lambda: playback(True), "old deck starts on both booths while staging")
+            first = {booth.name: booth.report()["recordingReport"]["acceptedFrames"] for booth in booths}
+            wait_for(lambda: "Replacement cancelled because the deck is in use" in guest.report()["message"],
+                     "remote playback prevents replacement commit")
+            assert snapshot() == before and playback(True)
+            time.sleep(.3)
+            last = {booth.name: booth.report()["recordingReport"]["acceptedFrames"] for booth in booths}
+            checks["remotePlayDuringPreparation"] = {"before": before, "after": snapshot()}
+
+            host.command(t="play", deck=0)
+            wait_for(lambda: playback(False), "previous deck paused")
+            guest.command(t="load", deck=0, source=str(valid), preparation=prepared("Replacement", 126))
+            wait_for(lambda: all(deck(booth)["ready"] and deck(booth)["identity"] == valid_id for booth in booths),
+                     "next valid replacement installed")
+            checks["validReplacement"] = snapshot()
+            assert all(row["gridBpm"] == 126 and row["cueBank"][0]["comment"] == "Replacement" and
+                       row["nativeTrackId"] != before[name]["nativeTrackId"]
+                       for name, row in checks["validReplacement"].items())
+            assert playback(False)
+            guest.command(t="load", deck=0, source=str(exit_candidate))
+            wait_for(lambda: "Preparing replacement" in guest.report()["message"], "leave candidate staged")
+            guest.command(t="leave-room")
+            wait_for(lambda: guest.report()["session"]["phase"] == "offline" and
+                     not guest.report()["session"]["networkWorkerRunning"], "leave cancels staged replacement")
+            assert snapshot() == checks["validReplacement"] and playback(False)
+            checks["leaveRetainsLoadedDeck"] = snapshot()
+            for booth in booths:
+                assert booth.process.wait(timeout=38) == 0
+                final = booth.report()
+                assert not final["errors"] and final["status"] == "CAPTURED"
+                assert deck(booth)["identity"] == valid_id
+            result.update(status="PASS", transport=expected_path,
+                          programme={booth.name: programme_evidence(booth, first[booth.name], last[booth.name])
+                                     for booth in booths})
+        except Exception as error:
+            result.update(status="FAIL", error=repr(error))
+            raise
+        finally:
+            for booth in booths:
+                if booth.process.poll() is None:
+                    booth.process.terminate()
+                    booth.process.wait(timeout=5)
+            service.stdin.close()
+            service.wait(timeout=8)
+            (out / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    print(json.dumps({"status": result["status"], "checks": list(checks)}, indent=2))
+
+
+if __name__ == "__main__":
+    main()
