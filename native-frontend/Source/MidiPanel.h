@@ -500,9 +500,15 @@ public:
                     if(p.number>31)throw std::runtime_error("Learn the MSB controller (0-31) for 14-bit CC");
                     binding.lsb=p.number+32;
                 }
-                router.bind(binding);
+                MidiRouter candidate;
+                candidate.bindings=router.bindings;
+                candidate.name=router.name;
+                candidate.layered=router.layered;
+                candidate.bind(binding);
+                // A failed write returns the input to normal routing with its old mapping.
                 learning=0;
-                persist();
+                saveProfile(candidate.save());
+                router.bind(std::move(binding));
                 refreshTable();
                 status.setText("Mapped: "+selected.label,juce::dontSendNotification);
             }catch(const std::exception& e){status.setText(e.what(),juce::dontSendNotification);}
