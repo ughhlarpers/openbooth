@@ -1248,6 +1248,30 @@ public:
         beginDeckLoad(index);
         return true;
     }
+    bool admitDecodedTrack(size_t index,const Track& track){
+       #if defined(SYZYGY_SOURCE_ONLY)
+        const auto decodedBytes=[](const Track& source){
+            return source.frames*source.channels*static_cast<int64>(sizeof(float));
+        };
+        // Admission covers the intended deck set, including decoded tracks
+        // waiting for upload. The renderer also checks live allocations and leases.
+        auto total=decodedBytes(track);
+        for(size_t i=0;i<decks.size();++i)
+            if(i!=index&&decks[i].track)total+=decodedBytes(*decks[i].track);
+        if(total>static_cast<int64>(syzygy::LiveEngine::sourcePcmBudget)){
+            const String error="Not enough deck audio memory. Eject another track and retry.";
+            if(decks[index].stagingReplacement){
+                decks[index].stagingReplacement=false;
+                reportDeckLoadError(index,error);
+            }else failedPreparation(index,error);
+            if(afterLoad)afterLoad();
+            return false;
+        }
+       #else
+        ignoreUnused(index,track);
+       #endif
+        return true;
+    }
     void acceptSharedTrack(size_t index,const std::shared_ptr<Track>& track) {
         const auto current=shared->timelines.load(static_cast<int>(index));
         if(current["identity"].toString()==track->identity&&current["analysisHash"].toString().isNotEmpty()){
@@ -1304,6 +1328,7 @@ public:
                 MessageManager::callAsync([safe,index,currentRequest,pendingReplacement,sharedLoad,track,error,workerInvoked,requestedAt]{
                     if(!currentRequest())return;
                     auto& d=safe->decks[index];
+                    if(track&&(pendingReplacement()||!d.track)&&!safe->admitDecodedTrack(index,*track))return;
                     if(pendingReplacement()){
                         if(!track){
                             d.stagingReplacement=false;
@@ -1351,7 +1376,8 @@ public:
                 MessageManager::callAsync([safe,index,track,root,cancellation,preparation,completed,currentRequest,pendingReplacement,sharedLoad]{
                     // A room needs a complete analysis before it can publish a
                     // replacement. Keep the existing deck through that work.
-                    if(!currentRequest()||(!sharedLoad&&pendingReplacement()&&!safe->commitSoloReplacement(index)))return;
+                    if(!currentRequest()||!safe->admitDecodedTrack(index,*track)
+                       ||(!sharedLoad&&pendingReplacement()&&!safe->commitSoloReplacement(index)))return;
                     // The renderer sees its own metadata snapshot, never the
                     // object still being mutated by the analysis worker.
                     if(!safe->sharedTrackMode()){
@@ -1542,7 +1568,8 @@ public:
                     &&safe->installedAsset[index]==assetKey(safe->shared->timelines.load(static_cast<int>(index)))){
                     safe->cancelled[index]=cancel;
                     safe->decks[index].stagingReplacement=true;
-                    if(safe->canCommitStagedReplacement(index))safe->publishStagedRoomTrack(index,converted,requestedAt,
+                    if(safe->admitDecodedTrack(index,*converted)&&safe->canCommitStagedReplacement(index))
+                        safe->publishStagedRoomTrack(index,converted,requestedAt,
                         [safe,index,cancel,roomEpoch,deckGeneration,roomLoad]{
                             return safe&&!cancel->load()&&safe->sharedTrackMode()&&safe->sharedEpoch==roomEpoch
                                 &&safe->decks[index].generation==deckGeneration&&safe->decks[index].stagingReplacement
@@ -1551,6 +1578,7 @@ public:
                     return;
                 }
                 safe->beginDeckLoad(index);
+                if(!safe->admitDecodedTrack(index,*converted))return;
                 safe->acceptSharedTrack(index,converted);
                 if(safe->afterLoad)safe->afterLoad();
             });

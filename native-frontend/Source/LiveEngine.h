@@ -95,6 +95,8 @@ public:
         startSourceGraph("Source engine / software output",4,48000,driver);
     }
 
+    static constexpr std::size_t sourcePcmBudget = 512ull * 1024 * 1024;
+
     static const char* sourceFormatError(juce::int64 frames,double rate,int channels) noexcept {
         if(frames<4)return "Track needs at least four audio frames";
         if(channels<1||channels>2)return "Native decks require mono or stereo audio";
@@ -309,7 +311,6 @@ private:
         }catch(const std::exception& e){fail(e.what());u->finish(false);}
     }
    #if defined(SYZYGY_SOURCE_ONLY)
-    static constexpr std::size_t sourcePcmBudget = 512ull * 1024 * 1024;
     friend struct SourcePcmRetirementTest;
     friend struct SourcePreparationTest;
     std::atomic<std::size_t> sourcePcmBytes{0};
