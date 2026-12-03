@@ -82,6 +82,28 @@ public:
     }
     uint64_t rasterBuildCount()const{return rasterBuilds;}
     size_t rasterBytes()const{return waveRaster.isNull()?0:static_cast<size_t>(waveRaster.getWidth())*waveRaster.getHeight()*4;}
+    int overviewPlayheadColumn(double seconds) const {
+        if ((bands.empty() && rgb.empty()) || duration <= 0 || getWidth() <= 0)
+            return -1;
+        return static_cast<int>(seconds / duration * getWidth());
+    }
+    juce::Rectangle<int> overviewPlayheadArea(int column) const {
+        if (column < 0) return {};
+        // Leave one logical pixel on either side for fractional display scales.
+        return getLocalBounds().getIntersection({column - 1, 0, 3, getHeight()});
+    }
+    void setPosition(double seconds) {
+        const int previous = overview ? overviewPlayheadColumn(position) : -1;
+        position = seconds;
+        if (!overview) {
+            repaint();
+            return;
+        }
+        const int next = overviewPlayheadColumn(position);
+        if (previous == next) return;
+        repaint(overviewPlayheadArea(previous));
+        repaint(overviewPlayheadArea(next));
+    }
     std::function<void(double,double)> frameObserved;
     void paint(juce::Graphics& g) override {
         struct PaintObservation {std::function<void(double,double)>& callback;double began;~PaintObservation(){if(callback)callback(began,juce::Time::getMillisecondCounterHiRes());}};
@@ -113,7 +135,9 @@ public:
         }
         for(size_t i=0;i<hotCues.size();++i)if(hotCues[i]&&*hotCues[i]>=start&&*hotCues[i]<start+span){const auto x=static_cast<int>((*hotCues[i]-start)/span*width);g.setColour(juce::Colour(hotColors[i]));g.fillRect(x,0,16,14);g.setColour(juce::Colours::white);g.drawText(juce::String::charToString(static_cast<juce::juce_wchar>('A'+i)),x,0,16,14,juce::Justification::centred);}
         g.setColour(juce::Colours::white);
-        g.drawVerticalLine(static_cast<int>((position - start) / span * width), 0, static_cast<float>(getHeight()));
+        const int playhead = overview ? overviewPlayheadColumn(position)
+                                      : static_cast<int>((position - start) / span * width);
+        g.drawVerticalLine(playhead, 0, static_cast<float>(getHeight()));
     }
     std::function<bool()> onGestureStart;
     std::function<void(double)> onGestureChange;

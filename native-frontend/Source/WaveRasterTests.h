@@ -31,6 +31,41 @@ inline var waveRasterTests(const File& out){
         auto replacement=packed?rgb:bands;for(auto& v:replacement)v=static_cast<unsigned char>(v/2);w.setWaveData(packed?std::vector<unsigned char>{}:replacement,packed?replacement:std::vector<unsigned char>{},20);compare(w,scale,label+"-replacement");
         w.setSize(399,overview?41:199);compare(w,scale,label+"-resize");passed&=w.rasterBytes()>0;w.clearWaveData();passed&=w.rasterBytes()==0;
     }
+    Array<var> overviewPlayheadRows;
+    for (const auto scale:{1.f,1.25f,1.5f,2.f}) {
+        syzygy::Waveform w;
+        w.overview=true;
+        w.setSize(420,36);
+        w.setWaveData(bands,rgb,20);
+        w.loopActive=true;w.loopStart=7;w.loopEnd=9;w.loopInMark=6.5;w.hotCues[0]=7.5;
+        w.setPosition(0);
+        auto incremental=render(w,scale);
+        const auto builds=w.rasterBuildCount();
+        int mismatchedPixels=0;
+        for (const double next:{.001,.058,7.5,8.,6.5,19.99,20.,0.}) {
+            const auto previous=w.overviewPlayheadColumn(w.position);
+            w.setPosition(next);
+            const auto current=w.overviewPlayheadColumn(w.position);
+            if (previous!=current) {
+                const auto physicalArea=[&](int column){
+                    return (w.overviewPlayheadArea(column).toFloat()*scale).getSmallestIntegerContainer();
+                };
+                RectangleList<int> dirty(physicalArea(previous));
+                dirty.add(physicalArea(current));
+                Graphics g(incremental);
+                g.reduceClipRegion(dirty);
+                g.addTransform(AffineTransform::scale(scale));
+                w.paint(g);
+            }
+            const auto expected=render(w,scale);
+            for (int y=0;y<expected.getHeight();++y)
+                for (int x=0;x<expected.getWidth();++x)
+                    mismatchedPixels+=incremental.getPixelAt(x,y)!=expected.getPixelAt(x,y);
+        }
+        const bool ok=mismatchedPixels==0&&w.rasterBuildCount()==builds;
+        passed&=ok;
+        overviewPlayheadRows.add(syzygy::object({{"scale",scale},{"mismatchedPixels",mismatchedPixels},{"pass",ok}}));
+    }
     // Four decks, each with a main and overview view. Use the normal
     // 150-column packing and retain both encodings as prepared tracks do.
     constexpr int longSeconds=1800,shortSeconds=180,columnsPerSecond=150;
@@ -137,7 +172,7 @@ inline var waveRasterTests(const File& out){
         {"buildsOversized",static_cast<juce::int64>(limitOversizedBuilds)},
         {"buildsRestored",static_cast<juce::int64>(limitRestoredBuilds)},
         {"restoredMaximumChannelError",limitError},{"pass",limitOk}});
-    return syzygy::object({{"waveformCapacityCycles",memory},
+    return syzygy::object({{"waveformCapacityCycles",memory},{"overviewPlayhead",overviewPlayheadRows},
         {"compactPlaceholder",syzygy::object({{"showsDropHint",showsDropHint},{"showsStatus",showsStatus},{"quietOverview",quietOverview}})},
         {"rasterPolicy",policyReport},{"rasterLimit",limitReport},
         {"status",passed?"PASS":"FAIL"},{"rows",rows},{"scope","Original path geometry versus rasterized waveform on software image targets at 1x/1.25x/1.5x/2x; band/RGB, overlays, track replacement, resize and unload. No audio device or physical display acceptance."}});

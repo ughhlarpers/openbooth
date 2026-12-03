@@ -507,7 +507,13 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     bool transport(double pos,bool run,bool jump){if(!track)return false;transportStateHandled=false;if(onTransport&&!onTransport(pos,run,jump))return false;if(!transportStateHandled&&!(sharedTransportActive&&sharedTransportActive()))applyTransportState(pos,run);return true;}
     void setQueuedStart(bool queued){queuedStart=queued;unload.setEnabled(!playing&&!queued);load.setEnabled(!playing&&!queued);usb.setEnabled(!playing&&!queued);play.setButtonText(startupPending?"STARTING":queued?"QUEUED":playing?"PAUSE":"PLAY");}
     void applyTransportState(double pos,bool run){playing=run;setQueuedStart(false);setPosition(pos);}
-    void setPosition(double pos){if(std::abs(wave.position-jlimit(0.,wave.duration,pos))<.00001)return;wave.position=overview.position=jlimit(0.0,wave.duration,pos);cue.setValue(wave.position,dontSendNotification);wave.repaint();overview.repaint();}
+    void setPosition(double pos){
+        const auto next=jlimit(0.,wave.duration,pos);
+        if(std::abs(wave.position-next)<.00001)return;
+        wave.setPosition(next);
+        overview.setPosition(next);
+        cue.setValue(next,dontSendNotification);
+    }
     void refreshMetadata(){if(!track)return;const auto bpm=grid.value.bpm;const bool edited=std::abs(bpm-track->grid.bpm)>1e-7||std::abs(grid.value.origin-track->grid.origin)>1e-7;
         metadata.setText((loadError.isEmpty()?String{}:"Load failed | previous shared track restored | ")+String(track->fromSharedAnalysis?"SHARED ":String{})+(track->prepared?"REKORDBOX":"NATIVE")+String(edited?" + LOCAL GRID | ":" | ")+String(track->duration,1)+" s | "+
             (bpm>0?String(bpm,3)+" -> "+String(bpm*nominalRate,2)+" BPM":"Grid unavailable")+" | "+track->key,dontSendNotification);}
