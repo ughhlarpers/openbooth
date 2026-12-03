@@ -55,7 +55,8 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     environment = dict(os.environ, SYZYGY_NATIVE_PREVIEW_HOME=str(out / "profile"))
     exercise = run(executable, out / "exercise.json", "exercise", environment)
-    for key in ("openingErrorPreservesPlayback", "folderChangeLockedDuringTake", "defaultResetKeepsLastTake"):
+    for key in ("openingErrorPreservesPlayback", "folderChangeLockedDuringTake", "defaultResetKeepsLastTake",
+                "priorTakeVisibleAfterFailure", "priorTakeBytesUnchanged", "newOpeningErrorVisible"):
         assert exercise[key] is True, exercise
     restored = run(executable, out / "reload.json", "reload", environment)
     folder = out / "chosen-takes"
@@ -72,7 +73,8 @@ def main():
            for channel in range(2)]
     assert min(rms) > .02, rms
     result = dict(status="PASS", restored=True, recordedFrames=frames, stereoRms=rms,
-                  droppedFrames=recorder["droppedFrames"], audioDeviceOpened=False)
+                  droppedFrames=recorder["droppedFrames"], audioDeviceOpened=False,
+                  priorTakeVisibleAfterFailure=True, priorTakeBytesUnchanged=True, newOpeningErrorVisible=True)
     (out / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(json.dumps(result, indent=2))
 
