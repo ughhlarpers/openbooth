@@ -6,6 +6,7 @@ import argparse,array,base64,hashlib,json,math,os,pathlib,shutil,struct,subproce
 from concurrent.futures import ThreadPoolExecutor
 from urllib.request import ProxyHandler, Request, build_opener
 from programme_feed_fixture import capture_stereo_pcm
+from canonical_wave_fixture import canonical_wave
 p=argparse.ArgumentParser()
 p.add_argument('--exe',required=True,type=pathlib.Path)
 p.add_argument('--out',required=True,type=pathlib.Path)
@@ -13,7 +14,9 @@ p.add_argument('--source-software',action='store_true')
 p.add_argument('--measured-callback',action='store_true',help='Use measured callback-entry timestamps with the software audio sink')
 p.add_argument('--direct',action='store_true',help='Require direct peers in the source software test, with loopback signaling and no STUN')
 p.add_argument('--retry-transfer',action='store_true',help='Interrupt and retry the first transfer in the source software test')
-p.add_argument('--mp3-encoder',type=pathlib.Path,help='Use this FFmpeg executable to encode the synthetic first track for a compressed-audio run')
+first_encoding=p.add_mutually_exclusive_group()
+first_encoding.add_argument('--mp3-encoder',type=pathlib.Path,help='Use FFmpeg to encode the synthetic first track as MP3')
+first_encoding.add_argument('--m4a-encoder',type=pathlib.Path,help='Use FFmpeg to encode an M4A fixture, then test a lossless WAV copy over the existing room protocol')
 p.add_argument('--stream-decoder',type=pathlib.Path,help='Use this FFmpeg executable to verify independent local feeds during shared playback')
 p.add_argument('--crossfader',action='store_true',help='Check shared post-fader programme routing in both recordings')
 p.add_argument('--legacy-crossfader-peer',type=pathlib.Path,help='Check bypass with an earlier source-only desktop as guest')
@@ -25,6 +28,8 @@ if a.direct and not a.source_software:p.error('--direct requires --source-softwa
 if a.retry_transfer and not a.source_software:p.error('--retry-transfer requires --source-software')
 if a.stream_decoder and not a.source_software:p.error('--stream-decoder requires --source-software')
 if a.crossfader and not a.source_software:p.error('--crossfader requires --source-software')
+if a.m4a_encoder and (os.name!='nt' or not a.source_software or a.legacy_crossfader_peer):
+ p.error('--m4a-encoder requires two current Windows source-only clients')
 if a.legacy_crossfader_peer and not a.crossfader:p.error('--legacy-crossfader-peer requires --crossfader')
 crossfader_check=a.crossfader
 legacy_guest=a.legacy_crossfader_peer.resolve(strict=True) if a.legacy_crossfader_peer else None
@@ -37,10 +42,17 @@ for i in range(24000*24):
  data.extend((int(25000*(kick+.06*math.sin(2*math.pi*440*t))),int(25000*(kick+.06*math.sin(2*math.pi*660*t)))))
 with wave.open(str(source),'wb') as f:f.setnchannels(2);f.setsampwidth(2);f.setframerate(24000);f.writeframes(data.tobytes())
 reference=source
+canonical=None
 if a.mp3_encoder:
  source=reference.with_suffix('.mp3')
  subprocess.run([str(a.mp3_encoder.resolve(strict=True)),'-nostdin','-v','error','-i',str(reference),
                  '-c:a','libmp3lame','-b:a','128k',str(source)],check=True,timeout=30)
+if a.m4a_encoder:
+ encoded=reference.with_suffix('.m4a')
+ subprocess.run([str(a.m4a_encoder.resolve(strict=True)),'-nostdin','-v','error','-i',str(reference),
+                 '-c:a','aac','-b:a','128k',str(encoded)],check=True,timeout=30)
+ source=out/'m4a-canonical.wav'
+ canonical=canonical_wave(exe,encoded,source)
 source_software,direct=a.source_software,a.direct
 windows=os.name=='nt'
 process_flags=subprocess.CREATE_NO_WINDOW if windows else 0
@@ -78,7 +90,9 @@ def command(name,c):
 def launch(name,mode,code=None):
  config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':name*4,'name':name,'durationMs':40000,'sharedTracks':True,**({'sourceSoftware':True,'sourceDirect':direct,'sourceMeasuredCallback':measured_callback} if source_software else {})}));commands[name]=[]
  runtime=legacy_guest if name=='b' and legacy_guest else exe
- clients[name]=subprocess.Popen([str(runtime),'--shared-mixer-probe',str(config),str(out/(name+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))},creationflags=process_flags)
+ environment={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))}
+ if canonical is not None:environment['SYZYGY_DISABLE_MEDIA_FOUNDATION']='1'
+ clients[name]=subprocess.Popen([str(runtime),'--shared-mixer-probe',str(config),str(out/(name+'.json'))],env=environment,creationflags=process_flags)
  wait(lambda:report(name).get('audioReady') and report(name).get('recording') and state(name)['phase']=='joined')
 def capture_marks(playing=True):
  marks={}
@@ -412,8 +426,11 @@ try:
                            'direct path returns after reconnect and survives local audio restart and authority handoff',
                            'private CUE remains local across reconnect and handoff'])
  if source!=reference:
-  result['firstTrackFormat']='MP3'
+  result['firstTrackFormat']='Float32 WAV from M4A' if canonical is not None else 'MP3'
   result['firstTrackSHA256']=identity
+ if canonical is not None:
+  result['canonicalWave']=canonical
+  result['checks'].append('sender M4A decode round-trips through IEEE Float32 WAV sample-for-sample and the room clients play it without Media Foundation')
  if retry_transfer:
   result['checks'].append('transfer failure exposes Retry and recovery preserves shared journals')
  if stream_decoder:
