@@ -2,6 +2,12 @@
 
 Extract the entire Windows ZIP before launching Syzygy Native Preview.exe. The development bundle contains the native desktop, local library and analysis workers, and shared-booth networking. See the checkpoint report included in the ZIP for the engine variant, test results and outstanding acceptance checks.
 
+## Deck controls
+
+Play, Cue, Loop, File, Browse and Grid stay in the main control row. The deck control selector switches the row below between Hot cues, Loops, Beat jump and Options. Eject and quantization are in Options. The selector also works while choosing a MIDI Learn target.
+
+Use LIBRARY to open or close the browser and make more room for the decks. At shorter window heights, opening Grid gives the edited deck more waveform space.
+
 ## Tempo range and reset
 
 Click the range beside a deck's pitch fader to cycle 6%, 10%, 16% and Wide. The same control can be learned or used from the CDJ preset. The fader retains its relative position as you change range. Tap RESET to use the original tempo, then tap again to restore the fader rate. Moving the fader also ends reset. Scroll adjusts 0.1 BPM, or 0.01 BPM with Shift. In a shared booth both DJs hear the same effective tempo. The range and reset buttons describe how your local fader behaves.
