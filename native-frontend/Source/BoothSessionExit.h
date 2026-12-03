@@ -33,6 +33,7 @@ bool Booth::leaveShared(){
 bool Booth::enterRoom(const var& config){
     if(shared&&shared->active()){status.setText("Leave the current room before opening another",dontSendNotification);return false;}
     for(const auto& d:decks)if(!d.analysisError.isEmpty()){status.setText("Track analysis failed - reload or unload that track before opening a room",dontSendNotification);return false;}
+    for(const auto& d:decks)if(d.stagingSoloReplacement){status.setText("Wait for the replacement track before opening a room",dontSendNotification);return false;}
     for(const auto& d:decks)if(d.analysisInFlight||d.pendingAnalysis){status.setText("Wait for analysis and pause to apply timing before opening a room",dontSendNotification);return false;}
     const double now=engine.nowNs()*1e-6;
     for(size_t i=0;i<4;++i)if(decks[i].playing||decks[i].queuedStart||decks[i].jog.active()||decks[i].cueHeld||soloTimeline.pending(static_cast<int>(i),now)||!soloLoopStages[i].empty()){

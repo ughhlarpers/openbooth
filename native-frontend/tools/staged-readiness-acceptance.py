@@ -157,6 +157,13 @@ try:
     wait(lambda: deck()['cueBank'][2] is not None, 'local cue edit before analysis')
     saved_cue = deck()['cueBank'][2]
     native_id = deck()['nativeTrackId']
+    command(dict(t='load', deck=0, source=str(out / 'missing-replacement.wav')))
+    wait(lambda: 'Cannot load track' in report()['message'], 'invalid replacement while analysis is held')
+    assert deck()['identity']==first_id and deck()['ready'] and deck()['analysisInFlight']
+    assert deck()['nativeTrackId']==native_id and deck()['cueBank'][2]==saved_cue
+    assert kernel.WaitForSingleObject(helpers[first_id], 0)==0x102, 'Original analyzer stopped'
+    mark('failed-replacement-retains-current-audio-and-analysis')
+
     command(dict(t='load', deck=3, source=str(first)))
     wait(lambda: deck(3)['ready'], 'concurrent uncached load ready')
     command(dict(t='play', deck=0))
