@@ -61,7 +61,10 @@ jobs:
       - name: Build source-only Apple Silicon app
         if: runner.os == 'macOS'
         run: |
-          python3 native-frontend/tools/build.py --source-only --juce ci-juce --node "$(command -v node)" --build ci-native
+          node_license="$(dirname "$(command -v node)")/../LICENSE"
+          test -f "$node_license" || node_license="$(dirname "$(command -v node)")/LICENSE"
+          test -f "$node_license"
+          python3 native-frontend/tools/build.py --source-only --juce ci-juce --node "$(command -v node)" --juce-license ci-juce/LICENSE.md --node-license "$node_license" --build ci-native
           ditto -c -k --keepParent "ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app" runtime.zip
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
