@@ -207,6 +207,9 @@ def main():
                 rgb="", hotCues=[]))
             wait_for(lambda: both(lambda r: r["decks"][0]["ready"] and
                                    r["decks"][0]["gridBpm"] == 120), "prepared deck ready")
+            if args.profile_waveforms:
+                # Let both booths settle into their paused display cadence.
+                time.sleep(.5)
             a.command(t="play", deck=0)
             wait_for(lambda: both(lambda r: r["decks"][0]["nativePlaying"] and
                                    r["decks"][0]["rawPosition"] > .5), "prepared deck playing")
@@ -284,10 +287,12 @@ def main():
                             waves = [row["waveforms"][index] for row in unique]
                             valid = [wave for wave in waves if wave["moving"] and wave["visible"]
                                      and wave["paintsPerSecond"] is not None]
-                            assert valid and valid[-1]["intervalMs"]["recentCount"] >= 10, (stage, index)
+                            assert valid, (stage, index, "no visible moving waveform")
                             rates = [wave["paintsPerSecond"] for wave in valid]
+                            median_rate = percentile(rates, .5)
+                            assert median_rate >= 40, (stage, index, median_rate, "slow moving waveform")
                             reports_by_deck[str(index)] = dict(
-                                paintRateMedian=percentile(rates, .5),
+                                paintRateMedian=median_rate,
                                 paintRateMinimum=min(rates),
                                 windowEndIntervalMs=valid[-1]["intervalMs"],
                                 windowEndPaintDurationMs=valid[-1]["paintCallbackDurationMs"])
