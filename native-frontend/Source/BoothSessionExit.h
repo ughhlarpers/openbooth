@@ -33,8 +33,8 @@ bool Booth::leaveShared(){
 
 bool Booth::enterRoom(const var& config){
     if(shared&&shared->active()){status.setText("Leave the current room before opening another",dontSendNotification);return false;}
-    for(const auto& d:decks)if(localOnlyM4a(d.track?d.track->source:File{})||localOnlyM4a(d.loadSource)){
-        status.setText("M4A is local-only; unload it before hosting or joining a room",dontSendNotification);return false;}
+    for(const auto& d:decks)if(isM4aSource(d.track?d.track->source:File{})||isM4aSource(d.loadSource)){
+        status.setText("Unload Solo M4A tracks before opening a room, then load them again in the room",dontSendNotification);return false;}
     for(const auto& d:decks)if(!d.analysisError.isEmpty()){status.setText("Track analysis failed - reload or unload that track before opening a room",dontSendNotification);return false;}
     for(const auto& d:decks)if(d.stagingSoloReplacement){status.setText("Wait for the replacement track before opening a room",dontSendNotification);return false;}
     for(const auto& d:decks)if(d.analysisInFlight||d.pendingAnalysis){status.setText("Wait for analysis and pause to apply timing before opening a room",dontSendNotification);return false;}

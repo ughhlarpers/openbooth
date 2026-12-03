@@ -14,9 +14,11 @@ Use the large LEVEL knob at the top of a mixer channel to set its level. Double-
 
 Click the range beside a deck's pitch fader to cycle 6%, 10%, 16% and Wide. The same control can be learned or used from the CDJ preset. The fader retains its relative position as you change range. Tap RESET to use the original tempo, then tap again to restore the fader rate. Moving the fader also ends reset. Scroll adjusts 0.1 BPM, or 0.01 BPM with Shift. In a shared booth both DJs hear the same effective tempo. The range and reset buttons describe how your local fader behaves.
 
-## Local M4A playback on Windows
+## M4A playback and transfer
 
-Windows can load AAC audio in `.m4a` files through Media Foundation. M4A is available in Offline Solo. Unload local M4A tracks before hosting or joining a room. Standard WAV, MP3, FLAC, AIFF and Ogg files use the regular loading path. If Windows is missing Media Foundation, M4A reports that dependency and other formats remain available.
+Windows loads AAC audio in `.m4a` files through Media Foundation. When you load one in a room, Syzygy prepares a temporary lossless WAV on the loading computer and transfers it using the usual room track path. The receiving DJ uses the same audio samples and timing without an AAC decoder. WAV copies must fit the existing 512 MiB transfer limit.
+
+If an M4A is already loaded in Offline Solo, unload it before opening a room and load it again after connecting. On Windows without Media Foundation, M4A preparation reports the missing dependency. Standard WAV, MP3, FLAC, AIFF and Ogg loads use their usual path.
 
 ## Beat loops
 
