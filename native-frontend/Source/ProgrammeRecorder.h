@@ -49,16 +49,26 @@ class ProgrammeRecorder {
     std::atomic<bool> active{false},stopping{false};
     std::atomic<unsigned> producers{0};
     std::atomic<uint64_t> epoch{0};
-    std::atomic<juce::int64> accepted{0},written{0},dropped{0};
+    std::atomic<juce::int64> accepted{0},written{0},dropped{0},rejected{0};
     std::atomic<int> fault{0};
     void fail(int reason,juce::int64 count=0,bool signalConsumer=true){int expected=0;fault.compare_exchange_strong(expected,reason);dropped+=count;active=false;stopping=true;if(signalConsumer)wake.signal();}
+    void rejectInput(int reason,int count,bool signalConsumer){
+        rejected+=count;
+        fail(reason,count,signalConsumer);
+    }
 public:
     ~ProgrammeRecorder(){stop();}
     bool running()const{return active.load();}
     bool failed()const{return fault.load()!=0;}
     juce::int64 framesAccepted()const{return accepted.load();}
     juce::var report()const{const int code=fault.load();const char* why=code==1?"Recording queue overflow":code==2?"Recording write or flush failed":code==3?"Invalid programme samples":code==4?"Programme source interrupted; recording incomplete":"";
-        return object({{"status",code?"FAIL":"PASS"},{"acceptedFrames",accepted.load()},{"writtenFrames",written.load()},{"droppedFrames",std::max(dropped.load(),accepted.load()-written.load())},{"error",why},{"sourceInterrupted",code==4},{"lossCountKnown",code!=4}});}
+        // Written frames were acknowledged by the writer. A failed write or
+        // final flush can leave the readable extent uncertain. Legacy
+        // droppedFrames does not include input after admission closed.
+        const auto acceptedFrames=accepted.load(),writtenFrames=written.load();
+        return object({{"status",code?"FAIL":"PASS"},{"acceptedFrames",acceptedFrames},{"writtenFrames",writtenFrames},
+            {"rejectedFrames",rejected.load()},{"droppedFrames",std::max(dropped.load(),acceptedFrames-writtenFrames)},
+            {"error",why},{"sourceInterrupted",code==4},{"takeIncomplete",code!=0},{"lossCountKnown",code==0}});}
     // A broken child/tap source can truncate a valid WAV without losing any
     // already accepted frames. Preserve them, but never report a complete take.
     void sourceFailed(){if(active.load())fail(4);}
@@ -85,7 +95,7 @@ private:
     void startWriterWithStatus(std::unique_ptr<juce::AudioFormatWriter> writer, std::shared_ptr<bool> outputFailed) {
         stop();
         if(!writer||writer->getNumChannels()!=2)throw std::runtime_error("Recording requires a stereo writer");
-        samples.setSize(2,capacity);fifo.reset();accepted=0;written=0;dropped=0;fault=0;stopping=false;++epoch;active=true;
+        samples.setSize(2,capacity);fifo.reset();accepted=0;written=0;dropped=0;rejected=0;fault=0;stopping=false;++epoch;active=true;
         try{disk=std::thread([this,writer=std::move(writer),outputFailed=std::move(outputFailed)]()mutable{juce::int64 flushed=0;try{
             while(!stopping||producers.load()!=0||fifo.getNumReady()>0){int a=0,n=0,b=0,m=0;fifo.prepareToRead(8192,a,n,b,m);
                 if(!n&&!m){wake.wait(20);continue;}
@@ -104,10 +114,10 @@ public:
     void push(const float* left,const float* right,int count,bool signalConsumer=true){if(count<=0)return;const auto generation=epoch.load();if(!active)return;++producers;
         struct Release {std::atomic<unsigned>& value;~Release(){--value;}} release{producers};
         if(!active||epoch.load()!=generation)return;
-        if(count>capacity-1||fifo.getFreeSpace()<count){fail(1,count,signalConsumer);return;}
-        for(int i=0;i<count;++i)if(!std::isfinite(left[i])||!std::isfinite(right[i])){fail(3,count,signalConsumer);return;}
+        if(count>capacity-1||fifo.getFreeSpace()<count){rejectInput(1,count,signalConsumer);return;}
+        for(int i=0;i<count;++i)if(!std::isfinite(left[i])||!std::isfinite(right[i])){rejectInput(3,count,signalConsumer);return;}
         int a=0,n=0,b=0,m=0;fifo.prepareToWrite(count,a,n,b,m);
-        if(n+m!=count){fail(1,count,signalConsumer);return;}
+        if(n+m!=count){rejectInput(1,count,signalConsumer);return;}
         for(int channel=0;channel<2;++channel){const auto* source=channel?right:left;if(n)juce::FloatVectorOperations::copy(samples.getWritePointer(channel,a),source,n);if(m)juce::FloatVectorOperations::copy(samples.getWritePointer(channel,b),source+n,m);}
         fifo.finishedWrite(count);accepted+=count;if(signalConsumer)wake.signal();}
     // Close sample admission now; draining/joining remains a disk-worker job.

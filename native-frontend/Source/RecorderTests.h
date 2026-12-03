@@ -45,20 +45,61 @@ inline juce::var recorderTests(const juce::File& root){root.createDirectory();ju
                     && report["error"].toString() == "Recording write or flush failed"
                     && static_cast<juce::int64>(report["writtenFrames"]) == 64,
                     "Failed final header reported a successful take");
+            require(report["takeIncomplete"]==juce::var(true)&&report["lossCountKnown"]==juce::var(false)
+                    &&static_cast<juce::int64>(report["rejectedFrames"])==0,
+                    "A failed WAV finalization cannot establish total take loss");
         });
     }
     check("Existing file is preserved",[&]{const auto file=root.getChildFile("existing.wav");file.replaceWithText("keep this file");ProgrammeRecorder recorder;bool rejected=false;try{recorder.start(file,48000);}catch(...){rejected=true;}require(rejected&&file.loadFileAsString()=="keep this file","Existing destination overwritten");});
     check("FIFO wrap preserves frame order",[&]{ProgrammeRecorder recorder;auto stats=std::make_shared<Stats>();recorder.startWriter(std::make_unique<MemoryWriter>(stats,false,true));std::array<float,4096> l,r;
         for(int block=0;block<70;++block){for(int i=0;i<4096;++i){l[static_cast<size_t>(i)]=static_cast<float>((block*4096+i)%997)/997.f;r[static_cast<size_t>(i)]=-l[static_cast<size_t>(i)];}recorder.push(l.data(),r.data(),4096);juce::Thread::sleep(1);}recorder.stop();require(stats->ordered&&stats->frames==70*4096&&recorder.report()["status"].toString()=="PASS","FIFO wrap lost/reordered samples");});
-    check("Queue overflow is explicit failure",[&]{ProgrammeRecorder recorder;recorder.startWriter(std::make_unique<MemoryWriter>(std::make_shared<Stats>()));const float sample=0;recorder.push(&sample,&sample,262144);recorder.stop();require(recorder.report()["status"].toString()=="FAIL"&&static_cast<juce::int64>(recorder.report()["droppedFrames"])==262144,"Overflow reported success");});
-    check("Disk write/flush failure is explicit",[&]{ProgrammeRecorder recorder;recorder.startWriter(std::make_unique<MemoryWriter>(std::make_shared<Stats>(),true));std::array<float,64> data{};recorder.push(data.data(),data.data(),64);recorder.stop();const auto report=recorder.report();require(report["status"].toString()=="FAIL"&&static_cast<juce::int64>(report["droppedFrames"])==64,"Write failure lost diagnostics");});
-    check("Nonfinite samples are rejected",[&]{ProgrammeRecorder recorder;recorder.startWriter(std::make_unique<MemoryWriter>(std::make_shared<Stats>()));std::array<float,8> data{};data[3]=std::numeric_limits<float>::quiet_NaN();recorder.push(data.data(),data.data(),8);recorder.stop();require(recorder.report()["status"].toString()=="FAIL"&&static_cast<juce::int64>(recorder.report()["writtenFrames"])==0,"NaN recorded");});
+    check("Queue overflow is explicit failure",[&]{
+        ProgrammeRecorder recorder;
+        recorder.startWriter(std::make_unique<MemoryWriter>(std::make_shared<Stats>()));
+        const float sample=0;
+        recorder.push(&sample,&sample,262144);
+        recorder.push(&sample,&sample,1);
+        recorder.stop();
+        const auto report=recorder.report();
+        require(report["status"].toString()=="FAIL"&&static_cast<juce::int64>(report["droppedFrames"])==262144,"Overflow reported success");
+        require(report["takeIncomplete"]==juce::var(true)&&report["lossCountKnown"]==juce::var(false)
+                &&static_cast<juce::int64>(report["rejectedFrames"])==262144,
+                "The rejected block is observable but later missing frames are unknown");
+    });
+    check("Disk write/flush failure is explicit",[&]{
+        ProgrammeRecorder recorder;
+        recorder.startWriter(std::make_unique<MemoryWriter>(std::make_shared<Stats>(),true));
+        std::array<float,64> data{};
+        recorder.push(data.data(),data.data(),64);
+        recorder.stop();
+        const auto report=recorder.report();
+        require(report["status"].toString()=="FAIL"&&static_cast<juce::int64>(report["droppedFrames"])==64,"Write failure lost diagnostics");
+        require(report["lossCountKnown"]==juce::var(false)&&report["takeIncomplete"]==juce::var(true)
+                &&static_cast<juce::int64>(report["rejectedFrames"])==0
+                &&static_cast<juce::int64>(report["acceptedFrames"])==64
+                &&static_cast<juce::int64>(report["writtenFrames"])==0,"Write failure conflated input rejection with unwritten frames");
+    });
+    check("Nonfinite samples are rejected",[&]{
+        ProgrammeRecorder recorder;
+        recorder.startWriter(std::make_unique<MemoryWriter>(std::make_shared<Stats>()));
+        std::array<float,8> data{};
+        data[3]=std::numeric_limits<float>::quiet_NaN();
+        recorder.push(data.data(),data.data(),8);
+        recorder.stop();
+        const auto report=recorder.report();
+        require(report["status"].toString()=="FAIL"&&static_cast<juce::int64>(report["writtenFrames"])==0,"NaN recorded");
+        require(report["lossCountKnown"]==juce::var(false)&&static_cast<juce::int64>(report["rejectedFrames"])==8,
+                "Invalid input rejection was not isolated");
+    });
     check("Repeated start/stop joins disk workers",[&]{ProgrammeRecorder recorder;std::array<float,64> data{};for(int i=0;i<20;++i){auto stats=std::make_shared<Stats>();recorder.startWriter(std::make_unique<MemoryWriter>(stats));recorder.push(data.data(),data.data(),64);recorder.stop();require(!recorder.running()&&stats->frames==64,"Recorder thread remained active or lost frames");}});
     check("Source failure preserves frames and next take resets fault",[&]{ProgrammeRecorder recorder;auto stats=std::make_shared<Stats>();std::array<float,64> data{};data.fill(.125f);
         recorder.startWriter(std::make_unique<MemoryWriter>(stats));recorder.push(data.data(),data.data(),64);recorder.sourceFailed();recorder.stop();const auto report=recorder.report();
         require(report["status"].toString()=="FAIL"&&report["sourceInterrupted"]==juce::var(true)&&report["lossCountKnown"]==juce::var(false)&&stats->frames==64,"Interrupted source was successful or accepted frames lost");
         auto retry=std::make_shared<Stats>();recorder.startWriter(std::make_unique<MemoryWriter>(retry));recorder.push(data.data(),data.data(),64);recorder.stop();recorder.sourceFailed();
-        require(recorder.report()["status"].toString()=="PASS"&&recorder.report()["sourceInterrupted"]==juce::var(false)&&retry->frames==64,"Old source failure poisoned next take or idle recorder");});
+        const auto recovered=recorder.report();
+        require(recovered["status"].toString()=="PASS"&&recovered["sourceInterrupted"]==juce::var(false)&&retry->frames==64,"Old source failure poisoned next take or idle recorder");
+        require(recovered["takeIncomplete"]==juce::var(false)&&recovered["lossCountKnown"]==juce::var(true)
+                &&static_cast<juce::int64>(recovered["rejectedFrames"])==0,"Complete take retained loss or rejection status");});
     check("End input freezes admission but drains accepted frames",[&]{ProgrammeRecorder recorder;auto stats=std::make_shared<Stats>();std::array<float,64> data{};data.fill(.125f);
         recorder.startWriter(std::make_unique<MemoryWriter>(stats));recorder.push(data.data(),data.data(),64);recorder.endInput();recorder.endInput();recorder.push(data.data(),data.data(),64);recorder.sourceFailed();recorder.stop();
         const auto report=recorder.report();require(stats->frames==64&&static_cast<juce::int64>(report["acceptedFrames"])==64&&report["status"].toString()=="PASS"&&report["sourceInterrupted"]==juce::var(false),"Late input/source fault crossed requested stop boundary");
