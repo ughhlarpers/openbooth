@@ -101,6 +101,7 @@ File engineFile() {
 struct Track {
     File source, pcm;
     std::shared_ptr<Track> pcmOwner;
+    std::shared_ptr<TemporaryFile> roomWave;
     String identity, key, analysisHash, originalIdentity;
     File sharedRecordFile;bool fromSharedAnalysis=false,ownsSource=false;
     double duration = 0, sampleRate = 0, bpm = 0, firstBeat = 0;
@@ -260,16 +261,20 @@ std::shared_ptr<Track> loadTrack(const File& source, const File& tempRoot, const
     auto result=decodeTrack(source,tempRoot,cancelled,prepared,authoritative);
     completeTrack(result,tempRoot,cancelled,prepared,std::move(authoritative));return result;
 }
+void adoptRoomWave(Track& track,std::shared_ptr<TemporaryFile> wave){
+    if(track.title.isEmpty())track.title=track.source.getFileNameWithoutExtension();
+    track.originalIdentity=track.identity;
+    track.roomWave=std::move(wave);
+    track.source=track.roomWave->getFile();
+    track.identity=syzygy::fileHash(track.source);
+}
 std::shared_ptr<Track> prepareRoomM4a(const File& source,const File& temporary,
                                       const std::shared_ptr<std::atomic_bool>& cancelled,const var& preparation){
     auto track=decodeTrack(source,temporary,cancelled,preparation);
-    track->source=syzygy::writeRoomWave(track->pcm,temporary,track->frames,track->sampleRate,track->channels,*cancelled);
-    track->ownsSource=true;
+    auto wave=syzygy::writeRoomWave(track->pcm,temporary,track->frames,track->sampleRate,track->channels,*cancelled);
     completeTrack(track,temporary,cancelled,preparation);
-    track->originalIdentity=track->identity;
     track->savedSoloCues=syzygy::readSoloCues(syzygy::soloCueFolder(track->soloIdentity()),track->duration);
-    if(track->title.isEmpty())track->title=source.getFileNameWithoutExtension();
-    track->identity=syzygy::fileHash(track->source);
+    adoptRoomWave(*track,std::move(wave));
     return track;
 }
 
@@ -716,6 +721,16 @@ public:
     struct SoloDeferredFollow{syzygy::SyncCarryResult result;size_t source=0;std::string sourceLoad;double wanted=1;};
     std::array<std::optional<SoloDeferredFollow>,4> soloDeferredFollow;
     bool leaveShared();bool enterRoom(const var&);
+    bool roomEntryAllowed();
+    bool beginRoomSession(const var&);
+    var roomPanelStatus()const;
+    std::shared_ptr<std::atomic_bool> roomEntryPreparation;
+    bool cancelRoomEntry(){
+        if(!roomEntryPreparation)return false;
+        roomEntryPreparation->store(true);
+        roomEntryPreparation.reset();
+        return true;
+    }
     syzygy::SyncPolicy soloSyncState();
     bool applySoloManual(size_t,const syzygy::SyncPlacement&,const var& geometry={});
     bool triggerSoloHot(size_t,size_t);
@@ -1046,6 +1061,7 @@ public:
         render.onClick=[this]{renderProgramme();};addAndMakeVisible(performanceButton);performanceButton.onClick=[this]{showPerformance();};addAndMakeVisible(roomButton);addAndMakeVisible(roomState);roomButton.onClick=[this]{showRoom();};roomState.setText("Offline Solo",dontSendNotification);setSize(1440,900);beginMidiPick(false);refreshSyncControls();
     }
     ~Booth() override {
+        cancelRoomEntry();
         libraryWatch.stopTimer();
         quantizationSaveTimer.stopTimer();if(quantizationSaveTimer.action)quantizationSaveTimer.action();
 
@@ -1433,7 +1449,9 @@ public:
             cancelAudioPlay(i);if(!request.followRoom)d.transport(request.position,true,false);
         }
     }
-    void stopAudio(){for(size_t i=0;i<4;++i){cancelLoadPreflight(i);cancelAudioPlay(i);}for(size_t i=0;i<4;++i)flushSharedGrid(i);finishSharedJogForStop();ScopedValueSetter<bool> suppress(applyingShared,true);sharedJog={};localJog={};appliedTransport={};submittedTransports={};submittedLoops={};for(size_t i=0;i<4;++i)resetSharedServo(i);if(shared)shared->clock.audioLive=false;for(auto& d:decks){d.wave.endGesture();d.jog.end(Time::getMillisecondCounterHiRes(),true);}finishRecording();recordButton.setEnabled(false);stopTimer();++audioEpoch;engine.stop();audioReady=false;outputDevice.setEnabled(true);routing.setEnabled(true);refreshDevice.setEnabled(true);for(auto& c:channels)c.meter.update(0);masterMeter.update(0);for(auto& a:displayAnchors)a.valid=false;refreshAudioSummary();for(auto& d:decks){d.playing=false;d.engineReady=false;d.play.setButtonText("PLAY");d.load.setEnabled(true);d.usb.setEnabled(true);d.unload.setEnabled(true);}for(size_t i=0;i<4;++i){soloImported[i]=false;soloLoopStages[i].clear();decks[i].playbackRate=decks[i].nominalRate=rate[i].getValue();soloTimeline.reset(static_cast<int>(i),decks[i].generation,decks[i].wave.position,rate[i].getValue());soloProjectedAt[i]=0;}for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();status.setText("Native audio stopped",dontSendNotification);}
+    void stopAudio(){
+        if(cancelRoomEntry())refreshRoom();
+        for(size_t i=0;i<4;++i){cancelLoadPreflight(i);cancelAudioPlay(i);}for(size_t i=0;i<4;++i)flushSharedGrid(i);finishSharedJogForStop();ScopedValueSetter<bool> suppress(applyingShared,true);sharedJog={};localJog={};appliedTransport={};submittedTransports={};submittedLoops={};for(size_t i=0;i<4;++i)resetSharedServo(i);if(shared)shared->clock.audioLive=false;for(auto& d:decks){d.wave.endGesture();d.jog.end(Time::getMillisecondCounterHiRes(),true);}finishRecording();recordButton.setEnabled(false);stopTimer();++audioEpoch;engine.stop();audioReady=false;outputDevice.setEnabled(true);routing.setEnabled(true);refreshDevice.setEnabled(true);for(auto& c:channels)c.meter.update(0);masterMeter.update(0);for(auto& a:displayAnchors)a.valid=false;refreshAudioSummary();for(auto& d:decks){d.playing=false;d.engineReady=false;d.play.setButtonText("PLAY");d.load.setEnabled(true);d.usb.setEnabled(true);d.unload.setEnabled(true);}for(size_t i=0;i<4;++i){soloImported[i]=false;soloLoopStages[i].clear();decks[i].playbackRate=decks[i].nominalRate=rate[i].getValue();soloTimeline.reset(static_cast<int>(i),decks[i].generation,decks[i].wave.position,rate[i].getValue());soloProjectedAt[i]=0;}for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();status.setText("Native audio stopped",dontSendNotification);}
     void applyChannel(size_t i){if(!engine.running())return;auto& c=channels[i];const auto node="strip"+String(static_cast<int>(i));
         for(const auto& value:std::initializer_list<std::pair<String,double>>{{"model",2},{"trim",c.trim.getValue()},{"eqHi",c.hi.getValue()},{"eqMidHi",c.mid.getValue()},{"eqLo",c.low.getValue()},{"colorType",fx.color.selectedType},{"colorOn",1},{"color",c.filter.getValue()},{"fader",c.fader.getValue()}})engine.send(syzygy::mixerParam(node,value.first,value.second));applySoundColorFx();}
     Slider* sharedSlider(const String& path){if(!syzygy::mixerControlPath(path))return nullptr;auto& c=channels[static_cast<size_t>(path[2]-'0')];const auto name=path.substring(4);return name=="trim"?&c.trim:name=="eqHi"?&c.hi:name=="eqMidHi"?&c.mid:name=="eqLo"?&c.low:name=="color"?&c.filter:&c.fader;}
@@ -3476,31 +3494,31 @@ public:
         const auto record=[&](const String& name,bool ok,var detail={}){
             checks.add(syzygy::object({{"name",name},{"pass",ok},{"detail",detail}}));pass&=ok;};
 
-        // A loaded local M4A blocks Host and Join before session state changes.
+        // A playing local M4A blocks Host and Join before session state changes.
         auto local=std::make_shared<Track>();local->source=m4a;local->title="Local M4A";local->duration=2.0;
         local->frames=96000;local->sampleRate=48000;local->channels=2;
         local->identity=String::repeatedString(String::charToString('m'),64);
-        booth->decks[0].track=local;booth->decks[0].loadSource=File{};
+        booth->decks[0].track=local;booth->decks[0].loadSource=File{};booth->decks[0].playing=true;
         const auto epoch=booth->sharedEpoch;
         for(const auto* mode:{"host","join"}){
             const bool accepted=booth->enterRoom(syzygy::object({{"name","Guard"},{"service","offline"},
                 {"room","LOCAL"},{"mode",String(mode)}}));
-            record(String("loaded-")+mode,!accepted&&booth->status.getText().contains("Unload Solo M4A")
+            record(String("playing-")+mode,!accepted&&booth->status.getText().contains("Pause decks")
                 &&booth->decks[0].track==local&&booth->sharedEpoch==epoch
                 &&(!booth->shared||!booth->shared->active()),
                 syzygy::object({{"accepted",accepted},{"status",booth->status.getText()}}));
         }
-        booth->decks[0].track.reset();
+        booth->decks[0].track.reset();booth->decks[0].playing=false;
 
-        // A local M4A that is still preparing blocks admission the same way.
-        booth->decks[0].loadSource=m4a;
+        // Analysis must settle before room entry can use a Solo track.
+        booth->decks[0].loadSource=m4a;booth->decks[0].analysisInFlight=true;
         const auto preparingGeneration=booth->decks[0].generation;
         const bool loadingAccepted=booth->enterRoom(syzygy::object({{"name","Guard"},{"service","offline"},
             {"room","LOCAL"},{"mode","host"}}));
-        record("loading-host",!loadingAccepted&&booth->status.getText().contains("Unload Solo M4A")
+        record("loading-host",!loadingAccepted&&booth->status.getText().contains("Wait for analysis")
             &&booth->decks[0].generation==preparingGeneration&&booth->decks[0].loadSource==m4a,
             syzygy::object({{"accepted",loadingAccepted},{"status",booth->status.getText()}}));
-        booth->decks[0].loadSource=File{};
+        booth->decks[0].loadSource=File{};booth->decks[0].analysisInFlight=false;
 
         syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"checks",checks}}));
         if(!pass)setApplicationReturnValue(1);

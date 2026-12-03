@@ -3,12 +3,13 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
 
 namespace syzygy {
 // Wrap the decoder's planar Float32 bytes in the WAV variant already accepted
 // by v21. This runs on a preparation worker and never opens an audio device.
-inline juce::File writeRoomWave(const juce::File& pcm, const juce::File& folder,
+inline std::shared_ptr<juce::TemporaryFile> writeRoomWave(const juce::File& pcm, const juce::File& folder,
                                juce::int64 frames, double rate, int channels,
                                const std::atomic_bool& cancelled) {
     constexpr juce::int64 headerBytes=56, maxTransferBytes=512*1024*1024;
@@ -24,11 +25,11 @@ inline juce::File writeRoomWave(const juce::File& pcm, const juce::File& folder,
         if (cancelled.load()) throw std::runtime_error("Room track preparation cancelled");
     };
     check();
-    const auto destination=folder.getNonexistentChildFile("room-audio", ".wav");
-    const juce::TemporaryFile staged(destination,folder.getNonexistentChildFile("room-wave", ".tmp"));
+    const auto staged=std::make_shared<juce::TemporaryFile>(
+        juce::File{},folder.getNonexistentChildFile("room-audio", ".wav"));
     {
         juce::FileInputStream left(pcm),right(pcm);
-        juce::FileOutputStream out(staged.getFile());
+        juce::FileOutputStream out(staged->getFile());
         const auto frameBytes=4*channels;
         const auto sampleRate=static_cast<int>(rate);
         if (!left.openedOk()||!right.openedOk()||!out.openedOk()||
@@ -66,8 +67,8 @@ inline juce::File writeRoomWave(const juce::File& pcm, const juce::File& folder,
         if (out.getStatus().failed()) throw std::runtime_error("Cannot flush room WAV");
     }
     check();
-    if (staged.getFile().getSize()!=dataBytes+headerBytes||!staged.overwriteTargetFileWithTemporary())
+    if (staged->getFile().getSize()!=dataBytes+headerBytes)
         throw std::runtime_error("Cannot finalize room WAV");
-    return destination;
+    return staged;
 }
 }

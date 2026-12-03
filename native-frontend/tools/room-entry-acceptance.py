@@ -1,10 +1,13 @@
 """Exercise the desktop room entry workflow with native playback."""
 import argparse,array,base64,json,math,os,pathlib,shutil,struct,subprocess,tempfile,time,wave
-p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);p.add_argument('--service');p.add_argument('--rehost-revisions',action='store_true');p.add_argument("--source-software", action="store_true", help="Use the source engine with no audio device");a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
+from canonical_wave_fixture import canonical_wave
+p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);p.add_argument('--service');p.add_argument('--rehost-revisions',action='store_true');p.add_argument("--source-software", action="store_true", help="Use the source engine with no audio device");p.add_argument('--m4a-encoder',type=pathlib.Path);a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
 source_options = {'sourceSoftware': True, 'sourceDirect': False} if a.source_software else {}
 if a.source_software and exe.with_name('syzygy-engine-x64.exe').exists():
  raise ValueError('Use a source-only executable to verify source-engine room transitions')
 if a.rehost_revisions and (not a.source_software or a.service):p.error('--rehost-revisions requires local software audio')
+if a.m4a_encoder and (os.name!='nt' or not a.source_software or a.service or a.rehost_revisions):
+ p.error('--m4a-encoder requires the local two-client Windows source rehearsal')
 if a.source_software and a.service:
  if a.service != 'https://rooms.alexspi.nz':
   p.error('--source-software with --service requires the configured public service')
@@ -13,6 +16,13 @@ source=out/'jog-track.wav';samples=array.array('h')
 for i in range(24000*90):
  t=i/24000;v=int(16000*(.3*math.sin(2*math.pi*100*t)+.3*math.sin(2*math.pi*1000*t)+.3*math.sin(2*math.pi*6000*t)));samples.extend((v,int(v*.8)))
 with wave.open(str(source),'wb') as f:f.setnchannels(2);f.setsampwidth(2);f.setframerate(24000);f.writeframes(samples.tobytes())
+canonical=None
+if a.m4a_encoder:
+ m4a=source.with_suffix('.m4a')
+ subprocess.run([str(a.m4a_encoder.resolve(strict=True)),'-nostdin','-v','error','-i',str(source),
+                 '-c:a','aac','-b:a','128k',str(m4a)],check=True,timeout=30)
+ canonical=canonical_wave(exe,m4a,out/'expected-room.wav')
+ source=m4a
 prepared={'prepared':True,'bpm':120.,'firstBeatSec':0.,'key':'6A','title':'Jog acceptance','variable':False,'beats':[],'threeBand':base64.b64encode(bytes([30,60,90])*100).decode(),'rgb':'','hotCues':[{'hotCue':1,'timeSec':2.,'comment':'Prepared cue','color':{'r':255,'g':40,'b':20}}]}
 service=None if a.service else subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW);clients={};commands={};evidence={}
 def report(n):
@@ -35,8 +45,10 @@ def wait(test,seconds=None):
   except (OSError,json.JSONDecodeError,KeyError,TypeError):pass
   time.sleep(.025)
  raise AssertionError('Timed out waiting for shared grid')
-def command(n,c):
- commands[n].append({'id':len(commands[n])+1,'command':c});p=out/(n+'.commands.json');tmp=p.with_suffix('.tmp');tmp.write_text(json.dumps(commands[n]),encoding='utf-8');end=time.monotonic()+2
+def command(n,*actions):
+ for c in actions:
+  commands[n].append({'id':len(commands[n])+1,'command':c})
+ p=out/(n+'.commands.json');tmp=p.with_suffix('.tmp');tmp.write_text(json.dumps(commands[n]),encoding='utf-8');end=time.monotonic()+2
  while True:
   try:os.replace(tmp,p);return
   except PermissionError:
@@ -44,7 +56,9 @@ def command(n,c):
    time.sleep(.01)
 def launch(n,mode,code=None,duration=None):
  if duration is None:duration=60000
- config=out/(n+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':n*4,'name':n,'durationMs':duration,'sharedTracks':True,**source_options}),encoding='utf-8');commands[n]=[];clients[n]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(n+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(n+'-profile'))},creationflags=subprocess.CREATE_NO_WINDOW);wait(lambda:report(n)['audioReady'] and report(n)['recording'] and state(n)['phase']=='joined')
+ environment={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(n+'-profile'))}
+ if canonical:environment['SYZYGY_DISABLE_MEDIA_FOUNDATION']='1'
+ config=out/(n+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':n*4,'name':n,'durationMs':duration,'sharedTracks':True,**source_options}),encoding='utf-8');commands[n]=[];clients[n]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(n+'.json'))],env=environment,creationflags=subprocess.CREATE_NO_WINDOW);wait(lambda:report(n)['audioReady'] and report(n)['recording'] and state(n)['phase']=='joined')
 def line(d,at):
  tr=d['transportAtNow'];return tr['pos']+(max(0,at-tr['at'])/1000*tr['rate'] if tr['playing'] else 0.)
 def phase_error(report):
@@ -66,6 +80,17 @@ try:
  request=dict(service=url,mode='host',peer='aaaa',name='Alpha')
  command('a',dict(t='room-ui',action='host',config=request));wait(lambda:'Pause decks' in report('a')['message']);assert state('a')['networkProcessId']==0 and state('a')['phase']=='offline';capture('activeSoloProtected')
  command('a',dict(t='play',deck=2));wait(lambda:not report('a')['decks'][2]['playing']);command('a',dict(t='seek',deck=2,position=12.34));command('a',dict(t='hot',deck=2,slot=1));command('a',dict(t='cue-button',deck=2,held=True,shift=True));command('a',dict(t='cue-button',deck=2,held=False));command('a',dict(t='auto-loop',deck=2));wait(lambda:report('a')['decks'][2]['loop']['active'] and report('a')['decks'][2]['cueBank'][1] is not None);before=report('a');capture('soloPreparedState')
+ if canonical:
+  wait(lambda:not report('a')['decks'][2]['nativePlaying'] and
+       abs(report('a')['decks'][2]['position']-12.34)<.005)
+  before=report('a')
+  capture('soloPreparedState')
+  command('a',dict(t='room-ui',action='host',config=request),dict(t='room-ui',action='leave'))
+  wait(lambda:'Room preparation cancelled' in report('a')['message'] and state('a')['phase']=='offline')
+  cancelled=report('a')['decks'][2]
+  assert cancelled['identity']==before['decks'][2]['identity'] and state('a')['networkProcessId']==0
+  assert cancelled['cueBank']==before['decks'][2]['cueBank'] and cancelled['ready']
+  capture('cancelledM4aPreparation')
  command('a',dict(t='room-ui',action='host',config=request));wait(lambda:state('a')['phase']=='joined' and report('a')['decks'][2]['ready'] and master('a',2) and sync('a',2));capture('hostSeeded')
  launch('b','join',state('a')['room'],duration=60000 if a.service or a.rehost_revisions else 26000);wait(lambda:state('b')['clockSynced'] and report('b')['decks'][2]['ready'] and master('b',2) and sync('b',2));capture('guestRecoveredSeed');command('a',dict(t='room-ui',action='snapshot'));wait(lambda:report('a')['roomPanel']['connection']=='Hosting / '+{'direct':'Direct peer','mixed':'Direct + relay'}.get(state('a').get('transportPath'),'Application relay'));assert report('a')['roomPanel']['name']=='Alpha' and not report('a')['roomPanel']['hostEnabled'] and report('a')['roomPanel']['leaveEnabled'];assert state('b')['names'][state('a')['peer']]=='Alpha';prefs=json.loads((out/'a-profile/SyzygyNativePreview/room.json').read_text());assert prefs['name']=='Alpha' and prefs['peer']==state('a')['peer'] and 'code' not in prefs
  for n in clients:
@@ -73,6 +98,10 @@ try:
   if a.source_software:
    assert r['sourceSoftware'] is True and r['audioDeviceOpened'] is False and r['engineSimulation'] is False
   d=r['decks'][2];assert d['cueBank']==before['decks'][2]['cueBank'];assert d['mainCuePoint']==before['decks'][2]['mainCuePoint'];assert d['loop']==before['decks'][2]['loop'];assert not d['playing']
+  if canonical:
+   assert d['identity']==canonical['audioIdentity']
+   assert abs(d['position']-before['decks'][2]['position'])<.005
+   assert d['gridBpm']==before['decks'][2]['gridBpm'] and d['gridOrigin']==before['decks'][2]['gridOrigin']
  command('a',dict(t='room-ui',action='host',config=request));wait(lambda:'Leave the current room' in report('a')['message']);capture('duplicateEntryProtected')
  room=state('a')['room'];command('a',dict(t='room-ui',action='leave'));wait(lambda:state('a')['phase']=='offline' and state('b')['authority']=='bbbb');assert sync('a',2) and master('a',2) and report('a')['recording'];capture('hostLeavesToSolo')
  command('a',dict(t='room-ui',action='join',config={**request,'mode':'join','code':room}));wait(lambda:state('a')['phase']=='joined' and state('a')['clockSynced'] and report('a')['decks'][2]['ready']);capture('soloRejoinsSuccessor')
@@ -120,6 +149,7 @@ try:
  for proc in clients.values():assert proc.wait(timeout=70 if a.service or a.rehost_revisions else 40)==0
  assert not report('b')['errors'];assert len(report('a')['errors'])==1 and 'fetch failed' in report('a')['errors'][0],report('a')['errors'];assert all(report(n)['mainsPeak']==0 for n in clients)
  result=dict(status='PASS',checks=list(evidence),service=url,realPublicService=bool(a.service),sourceSoftware=a.source_software,separateNetworksTested=False,scope=('Two native apps on one Windows PC using real public HTTPS/WSS signaling; actual carrier is in session.transportPath; ' if a.service else 'Two actual native apps and local room service; actual carrier is in session.transportPath; ')+'paused Solo/Host/Leave/Join handlers, prepared cue/loop and SYNC/master seed, succession/rejoin, unreachable-service recovery; '+('source-engine software audio output' if a.source_software else 'muted native output')+'. Actual ordinary Room panel buttons, DJ-name propagation and isolated preference persistence; no physical/WAN acceptance.')
+ if canonical:result['canonicalWav']=canonical
  (out/'result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
 except Exception as e:
  (out/'result.json').write_text(json.dumps(dict(status='FAIL',error=str(e)),indent=2));raise

@@ -2,6 +2,11 @@
 // A manual room exit changes ownership of state, not the native audio graph.
 // Already submitted musical commands keep their original native deadlines.
 bool Booth::leaveShared(){
+    if(cancelRoomEntry()){
+        status.setText("Room preparation cancelled",dontSendNotification);
+        refreshRoom();
+        return true;
+    }
     if(!shared||!shared->active())return true;
     for(size_t i=0;i<4;++i)cancelLoadPreflight(i);
     for(size_t i=0;i<4;++i)if(decks[i].jog.active()||sharedJogBusy(i)||decks[i].cueHeld){status.setText("Release the platter and CUE before leaving the room",dontSendNotification);return false;}
@@ -31,18 +36,84 @@ bool Booth::leaveShared(){
     tickSoloSync();refreshSyncControls();fxGridSent=false;if(audioReady)startTimerHz(60);status.setText("Offline Solo - playback retained",dontSendNotification);return true;
 }
 
-bool Booth::enterRoom(const var& config){
+bool Booth::roomEntryAllowed(){
     if(shared&&shared->active()){status.setText("Leave the current room before opening another",dontSendNotification);return false;}
-    for(const auto& d:decks)if(isM4aSource(d.track?d.track->source:File{})||isM4aSource(d.loadSource)){
-        status.setText("Unload Solo M4A tracks before opening a room, then load them again in the room",dontSendNotification);return false;}
     for(const auto& d:decks)if(!d.analysisError.isEmpty()){status.setText("Track analysis failed - reload or unload that track before opening a room",dontSendNotification);return false;}
     for(const auto& d:decks)if(d.stagingSoloReplacement){status.setText("Wait for the replacement track before opening a room",dontSendNotification);return false;}
     for(const auto& d:decks)if(d.analysisInFlight||d.pendingAnalysis){status.setText("Wait for analysis and pause to apply timing before opening a room",dontSendNotification);return false;}
     const double now=engine.nowNs()*1e-6;
-    for(size_t i=0;i<4;++i)if(decks[i].playing||decks[i].queuedStart||decks[i].jog.active()||decks[i].cueHeld||soloTimeline.pending(static_cast<int>(i),now)||!soloLoopStages[i].empty()){
+    for(size_t i=0;i<4;++i)if(decks[i].playing||decks[i].queuedStart||pendingAudioPlays[i]||decks[i].jog.active()||decks[i].cueHeld||soloTimeline.pending(static_cast<int>(i),now)||!soloLoopStages[i].empty()){
         status.setText("Pause decks and cancel queued actions before opening a room",dontSendNotification);return false;
     }
-    auto request=config.clone();if(!request.isObject())return false;request.getDynamicObject()->setProperty("sharedTracks",true);
+    return true;
+}
+
+bool Booth::beginRoomSession(const var& request){
     for(size_t i=0;i<4;++i)cancelLoadPreflight(i);
     try{startShared(request);return true;}catch(const std::exception& e){leaveShared();status.setText("Session: "+String(e.what()),dontSendNotification);return false;}
+}
+
+bool Booth::enterRoom(const var& config){
+    if(roomEntryPreparation){status.setText("Room tracks are already being prepared",dontSendNotification);return false;}
+    if(!roomEntryAllowed())return false;
+    auto request=config.clone();
+    if(!request.isObject())return false;
+    request.getDynamicObject()->setProperty("sharedTracks",true);
+    std::array<std::shared_ptr<Track>,4> original;
+    std::array<uint64_t,4> generations{};
+    bool needsWave=false;
+    for(size_t i=0;i<decks.size();++i){
+        original[i]=decks[i].track;
+        generations[i]=decks[i].generation;
+        needsWave|=original[i]&&isM4aSource(original[i]->source);
+    }
+    if(!needsWave)return beginRoomSession(request);
+
+    const auto cancel=roomEntryPreparation=std::make_shared<std::atomic_bool>(false);
+    const auto temporary=tempRoot;
+    status.setText("Preparing M4A tracks for the room...",dontSendNotification);
+    refreshRoom();
+    preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),request,cancel,temporary,original,generations]{
+        std::array<std::shared_ptr<Track>,4> ready;
+        String error;
+        try{
+            for(size_t i=0;i<original.size();++i){
+                if(cancel->load())return;
+                const auto& track=original[i];
+                if(!track||!isM4aSource(track->source))continue;
+                auto wave=syzygy::writeRoomWave(track->pcm,temporary,track->frames,track->sampleRate,track->channels,*cancel);
+                auto converted=std::make_shared<Track>(*track);
+                converted->pcmOwner=track->pcmOwner?track->pcmOwner:track;
+                converted->sharedRecordFile=File{};
+                adoptRoomWave(*converted,std::move(wave));
+                ready[i]=std::move(converted);
+            }
+        }catch(const std::exception& e){error="Cannot prepare loaded M4A: "+String(e.what());}
+        if(cancel->load())return;
+        MessageManager::callAsync([safe,request,cancel,original,generations,ready,error]{
+            if(!safe||safe->roomEntryPreparation!=cancel)return;
+            safe->roomEntryPreparation.reset();
+            const auto finishFailure=[&](const String& reason){
+                safe->status.setText(reason,dontSendNotification);
+                if(safe->roomWindow)safe->roomWindow->panel->showMessage(reason);
+                safe->refreshRoom();
+            };
+            if(error.isNotEmpty()){finishFailure(error);return;}
+            for(size_t i=0;i<original.size();++i){
+                if(safe->decks[i].generation!=generations[i]||safe->decks[i].track!=original[i]){
+                    finishFailure("A deck changed during room preparation. Open the room again.");
+                    return;
+                }
+            }
+            if(!safe->roomEntryAllowed()){finishFailure(safe->status.getText());return;}
+            // Swap asset ownership only. The current deck controls and native
+            // positions are the source of truth when the room seeds its state.
+            for(size_t i=0;i<ready.size();++i)if(ready[i])safe->decks[i].track=ready[i];
+            if(!safe->beginRoomSession(request)){
+                for(size_t i=0;i<ready.size();++i)if(ready[i])safe->decks[i].track=original[i];
+                finishFailure(safe->status.getText());
+            }else safe->refreshRoom();
+        });
+    }),true);
+    return true;
 }
