@@ -334,6 +334,7 @@ public:
     MidiPanel(){for(auto* c:std::initializer_list<juce::Component*>{&invert,&sensitivity,&sensitivityLabel,&pick,&inpulse,&clubProfile,&midiChannel,&addClubProfile,&device,&target,&mode,&scan,&connect,&learn,&learnModifier,&clearModifier,&remove,&importButton,&exportButton,&cancel,&layered,&name,&status,&layerLabel,&table,&monitor,&capture,&copyTrace,&traceText,&rememberInputs})addAndMakeVisible(c);
         addAndMakeVisible(inputRoute);
         inputRoute.setTitle("Selected MIDI input status");
+        device.setTextWhenNothingSelected("No MIDI inputs detected");
         profileFile=profileDirectory().getChildFile("midi-v1.json");
         readRememberedInputs();
         if(profileFile.existsAsFile())try{router.load(readJson(profileFile));}catch(const std::exception& e){status.setText("Saved MIDI profile not loaded: "+juce::String(e.what()),juce::dontSendNotification);}
@@ -487,13 +488,14 @@ public:
         const auto selected=selectedPort();
         devices=choices;
         device.clear(juce::dontSendNotification);
-        int selection=1,id=1;
+        device.setTextWhenNothingSelected(devices.isEmpty()?"No MIDI inputs detected":"Select MIDI input");
+        int selection=0,id=1;
         for(const auto& d:devices){
             device.addItem(d.name+" ["+juce::String(id)+"]",id);
-            if(d.identifier==selected)selection=id;
+            if(d.identifier==selected||selection==0&&wantsReconnect(d.identifier))selection=id;
             ++id;
         }
-        if(!devices.isEmpty())device.setSelectedId(selection,juce::dontSendNotification);
+        if(selection>0)device.setSelectedId(selection,juce::dontSendNotification);
         if(selectedPort()!=selected)learning=0;
         refreshSelectedInput();
     }
