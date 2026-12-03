@@ -35,14 +35,14 @@ def percentile(values, fraction):
 
 
 class Booth:
-    def __init__(self, name, out, exe, url, room, direct, reduced_waveforms):
+    def __init__(self, name, out, exe, url, room, direct, reduced_waveforms, *, shared_tracks=True):
         self.name = name
         self.out = out
         self.commands = []
         config = out / f"{name}.config.json"
         config.write_text(json.dumps(dict(
             service=url, mode="join" if room else "host", code=room, peer=name * 4,
-            name=name, durationMs=35000, sharedTracks=True, sourceSoftware=True,
+            name=name, durationMs=35000, sharedTracks=shared_tracks, sourceSoftware=True,
             sourceDirect=direct)), encoding="utf-8")
         profile = out / f"{name}-profile"
         if reduced_waveforms:

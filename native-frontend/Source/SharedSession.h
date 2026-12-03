@@ -112,8 +112,8 @@ public:
     bool retransmitCue(const juce::var&);
     bool editCue(int deck,int slot,const juce::var& cue,std::optional<double> at={});
     bool registerTrack(const juce::File& source,const juce::File& analysis,const juce::String& identity,const juce::String& analysisHash,const juce::String& requestId);
-    bool requestTrack(const juce::String& peer,const juce::String& identity,const juce::String& analysisHash);
-    bool retryTrack(const juce::String& peer,const juce::String& identity,const juce::String& analysisHash);
+    bool requestTrack(const juce::String& peer,const juce::String& identity,const juce::String& analysisHash,bool discover=false);
+    bool retryTrack(const juce::String& peer,const juce::String& identity,const juce::String& analysisHash,bool discover=false);
     bool releaseTrack(const juce::String& identity,const juce::String& analysisHash);
     bool transport(int deck,double pos,double rate,bool playing,bool launch,
                    bool seamless=false,bool ramp=false,std::optional<double> at={});
