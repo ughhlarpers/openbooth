@@ -16,6 +16,9 @@ out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().par
 expected_path='relay' if a.relay else 'direct'
 clients={};commands={};evidence={};alignments={};programme_windows={};service=None
 transfer_bulk = {}
+reconnect_carrier = {}
+join_carrier = {}
+carrier_fallback = {}
 continuity_windows = {}
 continuity = {}
 recording_frames = {}
@@ -111,16 +114,86 @@ def transition_window(label, starts):
     continuity_windows[label] = {name: (start, ends[name]) for name, start in starts.items()}
 
 
+CONTINUITY_RMS_FLOOR = .05
+CONTINUITY_PEAK_FLOOR = .005
+
+
 def continuity_evidence(samples, begin, end, rate):
     block = rate // 100
     assert 0 <= begin < end <= len(samples) // 2 and end - begin >= 5 * block
-    peaks = [min(max(map(abs, samples[2*at+channel:2*(at+block):2]))
-                 for channel in range(2))
-             for at in range(begin, end - block + 1, block)]
-    minimum_peak = min(peaks)
-    assert minimum_peak > .005, f"Quiet 10 ms programme block (minimum stereo peak {minimum_peak})"
+    rows = []
+    for at in range(begin, end, block):
+        stop = min(at + block, end)
+        channels = []
+        for channel in range(2):
+            segment = samples[2*at+channel:2*stop:2]
+            channels.append((max(map(abs, segment)),
+                             math.sqrt(math.fsum(value * value for value in segment) / len(segment))))
+        rows.append(channels)
+    minimum_rms = [min(row[channel][1] for row in rows) for channel in range(2)]
+    minimum_peak = min(min(row[0][0], row[1][0]) for row in rows)
+    assert min(minimum_rms) > CONTINUITY_RMS_FLOOR, (
+        f"Low-energy 10 ms programme block (minimum channel RMS {min(minimum_rms)})")
+    assert minimum_peak > CONTINUITY_PEAK_FLOOR, (
+        f"Quiet 10 ms programme block (minimum stereo peak {minimum_peak})")
     return {"startFrame": begin, "endFrame": end, "frames": end - begin,
-            "blocks": len(peaks), "minimumStereoBlockPeak": minimum_peak}
+            "blocks": len(rows), "trailingPartialFrames": (end - begin) % block,
+            "minimumStereoBlockPeak": minimum_peak,
+            "minimumChannelRms": min(minimum_rms),
+            "minimumChannelRmsByChannel": minimum_rms}
+
+
+def continuity_negative_controls(rate=48000):
+    block = rate // 100
+
+    def voiced(frames, amplitude=.2):
+        samples = array.array("f", [0.0]) * (2 * frames)
+        for frame in range(frames):
+            value = amplitude * math.sin(math.tau * 220 * frame / rate)
+            samples[2*frame] = value
+            samples[2*frame+1] = value
+        return samples
+
+    def old_peak_check(samples, frames):
+        return min(min(max(map(abs, samples[2*at+channel:2*(at+block):2]))
+                       for channel in range(2))
+                   for at in range(0, frames - block + 1, block))
+
+    # One full-scale sample in an otherwise silent block used to satisfy the
+    # peak check. Its 10 ms RMS is sqrt(1/480) = .0456, below the energy floor.
+    spike_frames = 6 * block
+    spike = voiced(5 * block)
+    spike.extend(array.array("f", [0.0]) * (2 * block))
+    spike_at = 5 * block + 200
+    spike[2*spike_at] = 1.0
+    spike[2*spike_at+1] = 1.0
+    old_spike_peak = old_peak_check(spike, spike_frames)
+    assert old_spike_peak > CONTINUITY_PEAK_FLOOR, old_spike_peak
+    try:
+        continuity_evidence(spike, 0, spike_frames, rate)
+    except AssertionError as failure:
+        assert "RMS" in str(failure), failure
+    else:
+        raise AssertionError("Energy check accepted a mostly silent block with one loud sample")
+
+    # A trailing partial block must not be skipped, even though the old
+    # full-block peak loop stopped before it.
+    partial = block // 2
+    trailing_frames = 5 * block + partial
+    trailing = voiced(5 * block)
+    trailing.extend(array.array("f", [0.0]) * (2 * partial))
+    old_trailing_peak = old_peak_check(trailing, trailing_frames)
+    assert old_trailing_peak > CONTINUITY_PEAK_FLOOR, old_trailing_peak
+    try:
+        continuity_evidence(trailing, 0, trailing_frames, rate)
+    except AssertionError as failure:
+        assert "RMS" in str(failure), failure
+    else:
+        raise AssertionError("Energy check skipped the trailing partial block")
+
+    return {"oneSampleBlock": {"oldMinimumPeak": old_spike_peak,
+                               "newMinimumRms": math.sqrt(1 / block), "rejected": True},
+            "trailingPartial": {"partialFrames": partial, "oldPeakIgnored": True, "rejected": True}}
 
 
 def verify_private_cue(names):
@@ -150,7 +223,29 @@ def tone_amplitude(stereo,channel,frequency):
  return 2*math.hypot(real,imaginary)/len(signal)
 
 
+def transport_bulk(names,label):
+ for name in names:command(name,dict(t='transport-evidence'))
+ rows={}
+ for name in names:
+  transport=wait(lambda name=name:report(name)['transportEvidence'],label+' '+name)
+  rows[name]=transport['bulk']
+ return rows
+
+
+def carrier_delta(before,after,label):
+ required=expected_path+'Bytes'
+ other='directBytes' if a.relay else 'relayBytes'
+ rows={}
+ for name,bulk in after.items():
+  previous=before.get(name,{'directBytes':0,'relayBytes':0})
+  required_delta=bulk[required]-previous.get(required,0)
+  other_delta=bulk[other]-previous.get(other,0)
+  rows[name]=dict(bulk=bulk,requiredDelta=required_delta,otherDelta=other_delta,fallback=other_delta>0)
+ return rows
+
+
 try:
+ negative_control=continuity_negative_controls()
  service=subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs'),'--four-dj'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW)
  url=json.loads(service.stdout.readline())['url'];launch('a','host');code=state('a')['room']
  for n in 'bcd':launch(n,'join',code)
@@ -201,11 +296,21 @@ try:
  command('d',dict(t='reconnect'));wait(lambda:state('d')['phase']=='reconnecting','reconnect starts');wait(lambda:all(state(n)['compatiblePeers']==3 and state(n)['clockSettled'] and state(n)['transportPath']==expected_path for n in names),'four-peer recovery');time.sleep(.8);alignment('reconnectedFourClients',names)
  transition_window('reconnect',before_reconnect)
  capture('reconnectRetainsState',names)
+ if a.source_software:
+  after_reconnect=transport_bulk(names,'post-reconnect bulk counters')
+  reconnect_carrier=carrier_delta(transfer_bulk,after_reconnect,'reconnect')
  survivors=list('bcd')
  before_departure = programme_heads(survivors) if a.source_software else {}
  command('a',dict(t='disconnect'));wait(lambda:all(state(n)['authority']=='bbbb' and state(n)['compatiblePeers']==2 for n in survivors),'host succession')
  launch('e','join',code);names=list('bcde');wait(lambda:all(all(d['ready'] and d['nativePlaying'] for d in report(n)['decks']) and state(n)['compatiblePeers']==3 and state(n)['clockSettled'] and state(n)['transportPath']==expected_path for n in names),'replacement fourth DJ cached source recovery',30)
  assert all(deck('e',i)['sharedAnalysis'] and deck('e',i)['identity']==digests[i] for i in range(4));assert deck('e')['cueBank'][0]['comment']=='Edited d' and report('e')['privateCue']==[False]*4
+ if a.source_software:
+  after_join=transport_bulk(names,'post-join bulk counters')
+  join_carrier=carrier_delta({**transfer_bulk,**after_reconnect},after_join,'replacement join')
+  for label,rows in (('reconnect',reconnect_carrier),('replacementJoin',join_carrier)):
+   fallback={name:row for name,row in rows.items() if row['fallback']}
+   if fallback:print('WARN carrier fallback',label,fallback,flush=True)
+   carrier_fallback[label]=fallback
  command('e',dict(t='ui-control',path='ch3.eqLo',value=.44));wait(lambda:same_control('ch3.eqLo',.44,names),'new fourth DJ edits mixer');time.sleep(.8);alignment('successorFourClients',names);programme('successorProgrammeCaptures',names)
  transition_window('hostSuccession',before_departure)
  capture('hostGoneReplacementFourthDj',names)
@@ -255,7 +360,7 @@ try:
    assert min(opened['deckA'])>.01 and min(muted['deckB'])>.01,(n,tones)
    assert all(after<before*.01 for before,after in zip(opened['deckA'],muted['deckA'])),(n,tones)
  assert [hashlib.sha256(s.read_bytes()).hexdigest() for s in sources]==digests
- (out/'result.json').write_text(json.dumps(dict(status='PASS',checks=list(evidence),alignmentMaxMs={k:max(max(r['differenceMs']) for r in rows) for k,rows in alignments.items()},recordings=len(clients), recordingFrames=recording_frames, transferBulkBytes=transfer_bulk, programmeContinuity=continuity, programmeWindowRms=window_rms,privateCueBus=cue_bus,privateCueProgrammeTones=cue_tones,transport=expected_path,sourceSoftware=a.source_software,scope='Four simultaneous native Windows booths on one PC; four-deck transfer/playback, common-time native feedback, independent recordings, host succession and replacement. Software audio without physical devices.' if a.source_software else 'Four simultaneous native Windows booths on one PC; native test output with muted mains. No listening or hardware acceptance.'),indent=2));print('ALL PASS',flush=True)
+ (out/'result.json').write_text(json.dumps(dict(status='PASS',checks=list(evidence),alignmentMaxMs={k:max(max(r['differenceMs']) for r in rows) for k,rows in alignments.items()},recordings=len(clients), recordingFrames=recording_frames, transferBulkBytes=transfer_bulk, transferAfterReconnect=reconnect_carrier, transferAfterJoin=join_carrier, carrierFallback=carrier_fallback, continuityNegativeControl=negative_control, programmeContinuity=continuity, programmeWindowRms=window_rms,privateCueBus=cue_bus,privateCueProgrammeTones=cue_tones,transport=expected_path,sourceSoftware=a.source_software,scope='Four simultaneous native Windows booths on one PC; four-deck transfer/playback, common-time native feedback, independent recordings, host succession and replacement. Software audio without physical devices.' if a.source_software else 'Four simultaneous native Windows booths on one PC; native test output with muted mains. No listening or hardware acceptance.'),indent=2));print('ALL PASS',flush=True)
 except Exception as error:
  (out/'result.json').write_text(json.dumps(dict(status='FAIL',error=str(error),checks=list(evidence)),indent=2));raise
 finally:
