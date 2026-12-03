@@ -25,6 +25,11 @@ inline std::vector<MidiTarget> midiTargets(){std::vector<MidiTarget> out;
     for(auto* key:{"left","right","pair"})out.push_back({"midi:deck-"+juce::String(key),"Deck bank / "+juce::String(key),true});
     out.push_back({"control:master.gain","Master level"});
     for(auto* key:{"hpa.mix","hpa.level","fx.depth","fx.time","fx.select"})out.push_back({"mx@djm-a9:"+juce::String(key),key});
+#if defined(SYZYGY_SOURCE_ONLY)
+    out.push_back({"mx@djm-a9:xf.pos","Crossfader"});
+    out.push_back({"mx@djm-a9:xf.curve","Crossfader curve"});
+    for(int d=0;d<4;++d)out.push_back({"mx@djm-a9:ch"+juce::String(d)+".xfassign","Channel "+juce::String(d+1)+" crossfader route"});
+#endif
     for(auto* key:{"fx.onoff","fx.beatl","fx.beatr","fx.tap","fx.autotap","fx.freqHi","fx.freqMid","fx.freqLow","fx.ch0","fx.ch1","fx.ch2","fx.ch3","fx.mst"})out.push_back({"mx@djm-a9:"+juce::String(key),key,true});
     out.push_back({"mx@djm-a9:scfx.param","Color FX / Parameter"});for(const auto* name:{"space","dubecho","crush","sweep","noise","filter"})out.push_back({"mx@djm-a9:scfx."+juce::String(name),"Color FX / "+juce::String(name),true});
     for(int i=0;i<17;++i)out.push_back({"mx@djm-a9:fx.effect."+juce::String(i),"Beat FX / Select effect "+juce::String(i+1),true});

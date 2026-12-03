@@ -1,5 +1,6 @@
 #pragma once
 #include "EngineFileHost.h"
+#include "../Engine/Crossfader.h"
 #include <juce_gui_extra/juce_gui_extra.h>
 namespace syzygy {
 class LevelMeter final : public juce::Component {
@@ -48,6 +49,66 @@ public:
         auto eq=r.removeFromTop(knobRow);const auto third=eq.getWidth()/3;pair(eq.removeFromLeft(third),hiLabel,hi);pair(eq.removeFromLeft(third),midLabel,mid);pair(eq,lowLabel,low);
         auto tone=r.removeFromTop(knobRow);pair(tone.removeFromLeft(tone.getWidth()/2),trimLabel,trim);pair(tone,filterLabel,filter);
         cue.setBounds(r.removeFromTop(cueHeight));r.reduce(10,3);meter.setBounds(r.removeFromRight(9));r.removeFromRight(10);fader.setBounds(r);}
+};
+class CrossfaderControls final : public juce::Component {
+    juce::Label label;
+public:
+    juce::Slider position;
+    juce::ComboBox curve;
+    std::array<juce::ComboBox,4> routes;
+    std::function<void(const juce::String&,double)> changed;
+
+    CrossfaderControls() {
+        addAndMakeVisible(position);
+        position.setRange(0,1,.001);
+        position.setValue(.5,juce::dontSendNotification);
+        position.setDoubleClickReturnValue(true,.5);
+        position.setSliderStyle(juce::Slider::LinearHorizontal);
+        position.setTextBoxStyle(juce::Slider::NoTextBox,false,0,0);
+        position.setTitle("Crossfader");
+        position.setTooltip("Crossfader · double-click to centre");
+        position.onValueChange=[this]{if(changed)changed("xf.pos",position.getValue());};
+        addAndMakeVisible(label);
+        label.setText("X-FADER",juce::dontSendNotification);
+        label.setJustificationType(juce::Justification::centred);
+        label.setFont(juce::FontOptions(10));
+        addAndMakeVisible(curve);
+        curve.addItemList({"Sharp","Medium","Smooth"},1);
+        curve.setSelectedId(2,juce::dontSendNotification);
+        curve.setTitle("Crossfader curve");
+        curve.setTooltip("Crossfader curve");
+        curve.onChange=[this]{if(changed)changed("xf.curve",curve.getSelectedId()-1);};
+        for(std::size_t i=0;i<routes.size();++i){
+            auto& route=routes[i];
+            const auto deck=juce::String::charToString(static_cast<juce::juce_wchar>('A'+i));
+            addAndMakeVisible(route);
+            route.addItemList({deck+" Left",deck+" Thru",deck+" Right"},1);
+            route.setSelectedId(2,juce::dontSendNotification);
+            route.setTitle("Deck "+deck+" crossfader route");
+            route.setTooltip("Deck "+deck+" · Left, Through or Right");
+            route.onChange=[this,i]{if(changed)changed(routePath(i),routes[i].getSelectedId()-1);};
+        }
+    }
+    static juce::String routePath(std::size_t i) {return "ch"+juce::String(static_cast<int>(i))+".xfassign";}
+    void apply(const juce::String& path,double value) {
+        if(path=="xf.pos")position.setValue(value,juce::dontSendNotification);
+        else if(path=="xf.curve")curve.setSelectedId(1+static_cast<int>(value),juce::dontSendNotification);
+        else routes[static_cast<std::size_t>(path[2]-'0')].setSelectedId(1+static_cast<int>(value),juce::dontSendNotification);
+    }
+    CrossfaderGains gains() const {
+        CrossfaderGains out;
+        for(std::size_t i=0;i<routes.size();++i)
+            out[i]=crossfaderGain(position.getValue(),static_cast<CrossfaderRoute>(routes[i].getSelectedId()-1),
+                                  static_cast<CrossfaderCurve>(curve.getSelectedId()-1));
+        return out;
+    }
+    void resized() override {
+        auto row=getLocalBounds().reduced(2,1);
+        for(auto& route:routes)route.setBounds(row.removeFromLeft(67).reduced(1,0));
+        label.setBounds(row.removeFromLeft(53));
+        curve.setBounds(row.removeFromRight(70).reduced(1,0));
+        position.setBounds(row.reduced(5,0));
+    }
 };
 inline juce::var mixerParam(juce::String node,juce::String name,double value){return object({{"t","param"},{"node",node},{"name",name},{"op","value"},{"value",value}});}
 }

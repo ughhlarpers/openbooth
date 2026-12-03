@@ -11,17 +11,22 @@ inline bool newer(const std::optional<EventStamp>& previous,const EventStamp& ne
 inline bool validPeer(const juce::String& peer){return peer.length()>=4&&peer.length()<=16&&peer.containsOnly("abcdefghijklmnopqrstuvwxyz0123456789");}
 inline bool mixerControlPath(const juce::String& path){if(path.length()<5||!path.startsWith("ch")||path[2]<'0'||path[2]>'3'||path[3]!='.')return false;const auto field=path.substring(4);return field=="trim"||field=="eqHi"||field=="eqMidHi"||field=="eqLo"||field=="color"||field=="fader";}
 inline constexpr int sharedControlAuthorLimit=128;
-inline constexpr int sharedControlFactLimit=(4*6+4+5+4+4+static_cast<int>(fxControlPaths.size()+colorControlPaths.size()))*sharedControlAuthorLimit;
+inline constexpr int sharedControlFactLimit=(4*6+4+5+4+4+6+static_cast<int>(fxControlPaths.size()+colorControlPaths.size()))*sharedControlAuthorLimit;
+inline bool crossfaderControlPath(const juce::String& path) {
+    return path=="xf.pos"||path=="xf.curve"||
+        (path.length()==12&&path.startsWith("ch")&&path[2]>='0'&&path[2]<='3'&&path.substring(3)==".xfassign");
+}
 // Persistent deck switches are shared independently of the loaded track.
 inline bool jogModePath(const juce::String& path){return path.length()==13&&path.startsWith("deck")&&path[4]>='0'&&path[4]<='3'&&path.substring(5)==".jogMode";}
 inline bool masterTempoPath(const juce::String& path){return path.length()==17&&path.startsWith("deck")&&path[4]>='0'&&path[4]<='3'&&path.substring(5)==".masterTempo";}
 inline bool syncControlPath(const juce::String& path){return path=="session.masterDeck"||(path.length()==12&&path.startsWith("deck")&&path[4]>='0'&&path[4]<='3'&&path.substring(5)==".syncOn");}
 inline bool quantizationControlPath(const juce::String& path){return path.length()==14&&path.startsWith("deck")&&path[4]>='0'&&path[4]<='3'&&path.substring(5)==".quantize";}
-inline bool instantControlPath(const juce::String& path){return jogModePath(path)||masterTempoPath(path)||syncControlPath(path)||quantizationControlPath(path)||fxControlPath(path)||colorControlPath(path);}
+inline bool instantControlPath(const juce::String& path){return jogModePath(path)||masterTempoPath(path)||syncControlPath(path)||quantizationControlPath(path)||fxControlPath(path)||colorControlPath(path)||crossfaderControlPath(path);}
 inline bool sharedControlPath(const juce::String& path){return mixerControlPath(path)||instantControlPath(path);}
 inline bool eventNumber(const juce::var& value){return value.isInt()||value.isInt64()||value.isDouble();}
 inline bool validSharedControlValue(const juce::String& path,double value){
     if(!std::isfinite(value))return false;
+    if(crossfaderControlPath(path))return path=="xf.pos"?(value>=0&&value<=1):(value>=0&&value<=2&&std::floor(value)==value);
     if(quantizationControlPath(path))return QuantizationSetting::valid(value);
     if(path=="session.masterDeck")return value>=0&&value<=3&&std::floor(value)==value;
     if(jogModePath(path)||masterTempoPath(path)||syncControlPath(path))return value==0||value==1;
@@ -47,9 +52,10 @@ public:
     Result ingest(const juce::var& event,bool repairSameStamp=false);
     juce::var winner(const juce::String& path)const{const auto it=winners.find(path);return it==winners.end()?juce::var{}:it->second;}
     enum class SnapshotScope { all, legacy, jogModes };
-    juce::Array<juce::var> snapshot(SnapshotScope scope=SnapshotScope::all)const{
+    juce::Array<juce::var> snapshot(SnapshotScope scope=SnapshotScope::all,bool includeCrossfader=true)const{
         juce::Array<juce::var> rows;
         for(const auto& [path,authors]:facts){
+            if(!includeCrossfader&&crossfaderControlPath(path))continue;
             if(scope!=SnapshotScope::all && (scope==SnapshotScope::jogModes)!=jogModePath(path))continue;
             for(const auto& [peer,event]:authors)rows.add(event.clone());
         }

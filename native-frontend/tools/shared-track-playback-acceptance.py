@@ -14,10 +14,16 @@ p.add_argument('--direct',action='store_true',help='Require direct peers in the 
 p.add_argument('--retry-transfer',action='store_true',help='Interrupt and retry the first transfer in the source software test')
 p.add_argument('--mp3-encoder',type=pathlib.Path,help='Use this FFmpeg executable to encode the synthetic first track for a compressed-audio run')
 p.add_argument('--stream-decoder',type=pathlib.Path,help='Use this FFmpeg executable to verify independent local feeds during shared playback')
+p.add_argument('--crossfader',action='store_true',help='Check shared post-fader programme routing in both recordings')
+p.add_argument('--legacy-crossfader-peer',type=pathlib.Path,help='Check bypass with an earlier source-only desktop as guest')
 a=p.parse_args()
 if a.direct and not a.source_software:p.error('--direct requires --source-software')
 if a.retry_transfer and not a.source_software:p.error('--retry-transfer requires --source-software')
 if a.stream_decoder and not a.source_software:p.error('--stream-decoder requires --source-software')
+if a.crossfader and not a.source_software:p.error('--crossfader requires --source-software')
+if a.legacy_crossfader_peer and not a.crossfader:p.error('--legacy-crossfader-peer requires --crossfader')
+crossfader_check=a.crossfader
+legacy_guest=a.legacy_crossfader_peer.resolve(strict=True) if a.legacy_crossfader_peer else None
 retry_transfer=a.retry_transfer
 stream_decoder=a.stream_decoder.resolve(strict=True) if a.stream_decoder else None
 exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
@@ -67,7 +73,8 @@ def command(name,c):
    time.sleep(.025)
 def launch(name,mode,code=None):
  config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':name*4,'name':name,'durationMs':40000,'sharedTracks':True,**({'sourceSoftware':True,'sourceDirect':direct} if source_software else {})}));commands[name]=[]
- clients[name]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(name+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))},creationflags=process_flags)
+ runtime=legacy_guest if name=='b' and legacy_guest else exe
+ clients[name]=subprocess.Popen([str(runtime),'--shared-mixer-probe',str(config),str(out/(name+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))},creationflags=process_flags)
  wait(lambda:report(name).get('audioReady') and report(name).get('recording') and state(name)['phase']=='joined')
 def capture_marks(playing=True):
  marks={}
@@ -79,6 +86,36 @@ def capture_marks(playing=True):
 def set_fx(author,path,value):
  command(author,{'t':'fx-control','path':path,'value':value})
  wait(lambda:all(report(n)['fxControls'][path]==value for n in clients))
+def verify_shared_crossfader():
+ def set_control(author,path,value):
+  command(author,{'t':'control','path':path,'value':value})
+  wait(lambda:all(any(fact['path']==path and fact['value']==value
+                      for fact in state(n)['controls']) for n in clients))
+ def record_window():
+  time.sleep(.12)
+  start=capture_marks()
+  time.sleep(.25)
+  return start,capture_marks()
+ assert report('b')['privateCue'][0] and not report('a')['privateCue'][0]
+ if legacy_guest:
+  for path,value in [('ch0.xfassign',0),('xf.pos',1)]:
+   command('a',{'t':'control','path':path,'value':value})
+   wait(lambda:any(fact['path']==path and fact['value']==value for fact in state('a')['controls']))
+  return {'legacy bypass':record_window()}
+ set_control('a','ch0.xfassign',0)
+ set_control('b','xf.pos',1)
+ muted=record_window()
+ set_control('a','ch0.xfassign',1)
+ through=record_window()
+ set_control('b','ch0.xfassign',2)
+ set_control('a','xf.pos',0)
+ muted_other_side=record_window()
+ set_control('b','xf.pos',1)
+ restored=record_window()
+ set_control('a','ch0.xfassign',1)
+ set_control('a','xf.pos',.5)
+ assert report('b')['privateCue'][0] and not report('a')['privateCue'][0]
+ return {'A muted':muted, 'through':through, 'B muted':muted_other_side, 'B open':restored}
 def verify_independent_streams():
  def feed(name):
   return report(name)['programmeOutput']
@@ -207,9 +244,12 @@ try:
   evidence['firstTransferTraffic']={k:after[k]-transfer_before[k] for k in after}
   evidence['firstTransferTraffic']['audioFileBytes']=source.stat().st_size
   assert evidence['firstTransferTraffic']['binaryRelayPayloadBytes']==0,evidence['firstTransferTraffic']
+ if direct or crossfader_check:
   command('b',{'t':'monitor','field':'cue','deck':0,'on':True})
   wait(lambda:report('b')['privateCue'][0] and not report('a')['privateCue'][0])
  command('a',{'t':'play','deck':0});wait(lambda:all(deck(n)['nativePlaying'] for n in clients));time.sleep(.5);difference=sample_alignment('steady',1.2)
+ if crossfader_check:
+  evidence['crossfaderWindows']=verify_shared_crossfader()
  if stream_decoder:
   stream_paths=verify_independent_streams()
  if source_software:
@@ -267,6 +307,16 @@ try:
   samples=array.array('f');samples.frombytes(chunks[b'data']);assert all(math.isfinite(v) for v in samples);rms=math.sqrt(sum(v*v for v in samples)/len(samples));assert rms>1e-4
   assert r['recordingReport']['droppedFrames']==0 and r['recordingReport']['acceptedFrames']==r['recordingReport']['writtenFrames']==len(samples)//2
   audio[name]={'rms':rms,'frames':len(samples)//2,'messageLoop':r['messageLoop']}
+  if crossfader_check:
+   measured={}
+   for mode,(starts,ends) in evidence['crossfaderWindows'].items():
+    start,end=starts[name]['frame'],ends[name]['frame']
+    segment=samples[2*start:2*end]
+    assert end-start>=7200 and len(segment)==2*(end-start),(name,mode,start,end)
+    peak=max(map(abs,segment))
+    assert peak<1e-6 if mode.endswith('muted') else peak>.01,(name,mode,peak)
+    measured[mode]={'frames':len(segment)//2,'peak':peak}
+   audio[name]['crossfader']=measured
   if stream_decoder:
    clips=[]
    for path in stream_paths[name]:
@@ -320,6 +370,9 @@ try:
   result['checks'].append('both authors control Vinyl Brake, stereo programme stops and resumes while transport advances')
   result['checks'].append('both authors control Pitch, and both recordings contain shifted stereo tones')
   result['checks'].append('Mobius generates a mono sweep in both programme recordings with paused decks and releases to silence')
+ if crossfader_check:
+  result['checks'].append('the crossfader bypasses both programmes in a room with an older guest' if legacy_guest
+                          else 'both DJs control crossfader position and routing, both programmes mute assigned decks at the opposite ends, through remains audible and private CUE stays local')
  if direct:
   result['scope']='Two source-only desktops, native direct data channels and isolated loopback signaling, real DSP with software output'
   result['directPath']=evidence['directPath']

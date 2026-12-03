@@ -580,6 +580,8 @@ public:
     bool lastFxAutomatic=true,fxGridSent=false;
     std::array<Deck,4> decks;
     std::array<syzygy::MixerChannel,4> channels;
+    syzygy::CrossfaderControls crossfader;
+    std::optional<syzygy::CrossfaderGains> sentCrossfader;
     std::array<syzygy::TempoSlider,4> rate;
     std::array<TextButton,4> tempoRange,tempoReset;
     std::array<ToggleButton,4> mt;
@@ -704,6 +706,14 @@ public:
     std::function<void()> afterLoad;
     std::function<void(bool,File)> afterRender;
     Booth() {
+        if constexpr(syzygy::EngineFileHost::sourceOnly){
+            addAndMakeVisible(crossfader);
+            crossfader.changed=[this](const String& path,double value){
+                if(shared&&shared->active()){
+                    if(shared->crossfaderReady())shared->control(path,value);
+                }else refreshCrossfader();
+            };
+        }
         quantizationSaveTimer.action=[this]{quantizationSaveTimer.stopTimer();try{std::array<int,4> values;for(size_t j=0;j<4;++j)values[j]=decks[j].quantization().encode();syzygy::writeQuantizationPreferences(values);}catch(const std::exception& e){status.setText("Preferences: "+String(e.what()),dontSendNotification);}};
         const auto savedQuantization=syzygy::readQuantizationPreferences();
         tempRoot.createDirectory(); setLookAndFeel(&skin);gridSaveTimer.action=[this]{flushGridSaves();};
@@ -1041,14 +1051,39 @@ public:
     void applyChannel(size_t i){if(!engine.running())return;auto& c=channels[i];const auto node="strip"+String(static_cast<int>(i));
         for(const auto& value:std::initializer_list<std::pair<String,double>>{{"model",2},{"trim",c.trim.getValue()},{"eqHi",c.hi.getValue()},{"eqMidHi",c.mid.getValue()},{"eqLo",c.low.getValue()},{"colorType",fx.color.selectedType},{"colorOn",1},{"color",c.filter.getValue()},{"fader",c.fader.getValue()}})engine.send(syzygy::mixerParam(node,value.first,value.second));applySoundColorFx();}
     Slider* sharedSlider(const String& path){if(!syzygy::mixerControlPath(path))return nullptr;auto& c=channels[static_cast<size_t>(path[2]-'0')];const auto name=path.substring(4);return name=="trim"?&c.trim:name=="eqHi"?&c.hi:name=="eqMidHi"?&c.mid:name=="eqLo"?&c.low:name=="color"?&c.filter:&c.fader;}
+    void refreshCrossfader(bool force=false){
+        if constexpr(!syzygy::EngineFileHost::sourceOnly)return;
+        const bool enabled=!shared||!shared->active()||shared->crossfaderReady();
+        crossfader.setEnabled(enabled);
+        if(!audioReady||!engine.running())return;
+        const auto gains=enabled?crossfader.gains():syzygy::bypassCrossfader;
+        if(!force&&sentCrossfader==gains)return;
+        sentCrossfader=gains;
+        Array<var> values;
+        for(double gain:gains)values.add(gain);
+        engine.send(syzygy::object({{"t","crossfader"},{"gains",values}}));
+    }
+    void seedCrossfader(){
+        if constexpr(!syzygy::EngineFileHost::sourceOnly)return;
+        shared->control("xf.pos",crossfader.position.getValue());
+        shared->control("xf.curve",crossfader.curve.getSelectedId()-1);
+        for(size_t i=0;i<crossfader.routes.size();++i)
+            shared->control(crossfader.routePath(i),crossfader.routes[i].getSelectedId()-1);
+    }
     void startShared(const var& config){
         ++sharedEpoch;for(auto& [key,asset]:sharedAssets)if(asset.cancel)asset.cancel->store(true);if(shared)shared->stop();sharedAssets.clear();publications.clear();requestedAssets.clear();desiredLoad={};installedAsset={};appliedTransport={};submittedTransports={};submittedLoops={};loopProjection={};cueProjection={};gridProjection={};pendingSharedGrids={};lastSharedGridSend={};sharedGridSent={};localPreparing={};sharedServo={};sharedJog={};localJog={};jogStats={};servoWasShared=false;
         sharedTracks=static_cast<bool>(config["sharedTracks"]);shared=std::make_unique<syzygy::SharedSession>();
+        if(config["mode"].toString()=="join"){
+            crossfader.apply("xf.pos",.5);
+            crossfader.apply("xf.curve",1);
+            for(size_t i=0;i<crossfader.routes.size();++i)crossfader.apply(crossfader.routePath(i),1);
+        }
         shared->syncMetadata=[this](int deck)->std::optional<std::pair<double,double>>{if(deck<0||deck>=4)return {};const auto i=static_cast<size_t>(deck);if(!decks[i].track||installedAsset[i]!=assetKey(shared->timelines.load(deck)))return {};return std::pair{decks[i].grid.value.bpm,decks[i].grid.value.origin};};
         shared->syncPositionOverride=[this](int deck)->std::optional<double>{const auto i=static_cast<size_t>(deck);if(sharedJogBusy(i)||decks[i].jog.active())return position(i);return {};};
         shared->clockStepped=[this]{fxGridSent=false;if(audioReady)sendFxGrid();};
-        shared->seed=[this]{for(int i=0;i<4;++i)for(const auto* name:{"trim","eqHi","eqMidHi","eqLo","color","fader"}){const auto path="ch"+String(i)+"."+name;shared->control(path,sharedSlider(path)->getValue());}if(sharedTracks)for(const auto& [path,value]:fx.controlValues())shared->control(path,value);if(sharedTracks)for(const auto& [path,value]:fx.color.controlValues())shared->control(path,value);if(sharedTracks)for(size_t i=0;i<4;++i)shared->control("deck"+String(static_cast<int>(i))+".masterTempo",mt[i].getToggleState()?1.:0.);if(sharedTracks){for(size_t i=0;i<4;++i)shared->control("deck"+String(static_cast<int>(i))+".jogMode",decks[i].vinyl.getToggleState()?1.:0.);for(int i=0;i<4;++i)shared->control("deck"+String(i)+".quantize",decks[static_cast<size_t>(i)].quantization().encode());shared->control("session.masterDeck",soloMaster);for(int i=0;i<4;++i)shared->control("deck"+String(i)+".syncOn",soloSyncOn[static_cast<size_t>(i)]?1.:0.);}if(sharedTracks)for(size_t i=0;i<4;++i)if(decks[i].track&&!decks[i].playing){localLoadAt[i]=shared->now();localPreparing[i]=true;publishSharedTrack(i);}};
+        shared->seed=[this]{seedCrossfader();for(int i=0;i<4;++i)for(const auto* name:{"trim","eqHi","eqMidHi","eqLo","color","fader"}){const auto path="ch"+String(i)+"."+name;shared->control(path,sharedSlider(path)->getValue());}if(sharedTracks)for(const auto& [path,value]:fx.controlValues())shared->control(path,value);if(sharedTracks)for(const auto& [path,value]:fx.color.controlValues())shared->control(path,value);if(sharedTracks)for(size_t i=0;i<4;++i)shared->control("deck"+String(static_cast<int>(i))+".masterTempo",mt[i].getToggleState()?1.:0.);if(sharedTracks){for(size_t i=0;i<4;++i)shared->control("deck"+String(static_cast<int>(i))+".jogMode",decks[i].vinyl.getToggleState()?1.:0.);for(int i=0;i<4;++i)shared->control("deck"+String(i)+".quantize",decks[static_cast<size_t>(i)].quantization().encode());shared->control("session.masterDeck",soloMaster);for(int i=0;i<4;++i)shared->control("deck"+String(i)+".syncOn",soloSyncOn[static_cast<size_t>(i)]?1.:0.);}if(sharedTracks)for(size_t i=0;i<4;++i)if(decks[i].track&&!decks[i].playing){localLoadAt[i]=shared->now();localPreparing[i]=true;publishSharedTrack(i);}};
         shared->controlApplied=[this](const var& event,bool){const auto path=event["path"].toString();
+            if(syzygy::crossfaderControlPath(path)){crossfader.apply(path,event["value"]);return;}
             if(syzygy::colorControlPath(path)){fx.color.applyControl(path,event["value"]);applySoundColorFx();return;}
             if(syzygy::fxControlPath(path)){fx.applyControl(path,event["value"]);if(path=="fx.bpm"||path=="fx.automatic")fxGridSent=false;applyFx();return;}
             // Discrete native switches use the preserved immediate bridge; fact time orders authors.
@@ -1070,7 +1105,7 @@ public:
         shared->gridApplied=[this](int deck){if(sharedTrackMode())applySharedGrid(static_cast<size_t>(deck));};
         shared->cuesApplied=[this](int deck){if(sharedTrackMode())applySharedCues(static_cast<size_t>(deck));};
         shared->trackEvent=[this](const var& event){if(sharedTrackMode())sharedTrackEvent(event);};
-        shared->changed=[this]{if(sharedTrackMode())for(size_t i=0;i<4;++i)reconcileSharedDeck(i);refreshSyncControls();refreshRoom();if(sharedChanged)sharedChanged();};shared->failed=[this](String message){status.setText("Session: "+message,dontSendNotification);if(roomWindow)roomWindow->panel->showMessage(message);refreshRoom();if(sharedError)sharedError(message);};auto start=config.clone();if(sharedTracks)start.getDynamicObject()->setProperty("transferRoot",tempRoot.getChildFile("shared-transfers").getFullPathName());shared->start(nodeFile(),resources().getChildFile("Network/room-client.mjs"),start);remoteCursors.activate();
+        shared->changed=[this]{refreshCrossfader();if(sharedTrackMode())for(size_t i=0;i<4;++i)reconcileSharedDeck(i);refreshSyncControls();refreshRoom();if(sharedChanged)sharedChanged();};shared->failed=[this](String message){status.setText("Session: "+message,dontSendNotification);if(roomWindow)roomWindow->panel->showMessage(message);refreshRoom();if(sharedError)sharedError(message);};auto start=config.clone();if(sharedTracks)start.getDynamicObject()->setProperty("transferRoot",tempRoot.getChildFile("shared-transfers").getFullPathName());shared->start(nodeFile(),resources().getChildFile("Network/room-client.mjs"),start);refreshCrossfader();remoteCursors.activate();
     }
     void publishSoundColorFx(){if(!sharedTrackMode()||applyingShared)return;const auto desired=fx.color.controlValues();for(const auto& [path,value]:desired)if(!shared->journal.winner(path).isObject()){status.setText("Wait for shared Color FX state before editing",dontSendNotification);return;}for(const auto& [path,value]:desired)if(static_cast<double>(shared->journal.winner(path)["value"])!=value)shared->control(path,value);}
     void applySoundColorFx(){if(!audioReady||!engine.running())return;for(int i=0;i<4;++i)for(const auto& [name,value]:fx.color.controlValues()){const auto node="strip"+String(i),field=name=="scfx.type"?String("colorType"):String("colorParam"),key=node+":"+field;const auto old=fxParameters.find(key);if(old!=fxParameters.end()&&old->second==value)continue;fxParameters[key]=value;auto command=syzygy::mixerParam(node,field,value);if(field=="colorParam"){command.getDynamicObject()->setProperty("op","target");command.getDynamicObject()->setProperty("tau",.01);}engine.command(command);}}
@@ -1118,6 +1153,11 @@ public:
         for(size_t i=0;i<5;++i)add(fx.assign[i],i==4?"mx@djm-a9:fx.mst":"mx@djm-a9:fx.ch"+String(static_cast<int>(i)));
         add(fx.color.parameter,"mx@djm-a9:scfx.param");for(size_t i=0;i<fx.color.select.size();++i)add(fx.color.select[i],"mx@djm-a9:scfx."+String(syzygy::colorControlNames[i]));
         add(fx.frequency[0],"mx@djm-a9:fx.freqHi");add(fx.frequency[1],"mx@djm-a9:fx.freqMid");add(fx.frequency[2],"mx@djm-a9:fx.freqLow");
+        if constexpr(syzygy::EngineFileHost::sourceOnly){
+            add(crossfader.position,"mx@djm-a9:xf.pos");
+            add(crossfader.curve,"mx@djm-a9:xf.curve");
+            for(size_t i=0;i<crossfader.routes.size();++i)add(crossfader.routes[i],"mx@djm-a9:"+crossfader.routePath(i));
+        }
         if(!show)return;if(midiWindow)midiWindow->closeButtonPressed();midiPicker.setBounds(getLocalBounds());midiPicker.hovered=-1;midiPicker.setVisible(true);midiPicker.toFront(true);midiPicker.grabKeyboardFocus();midiPicker.repaint();
     }
     void midiAction(const syzygy::MidiRouter::Event& e){const bool down=e.kind=="down",up=e.kind=="up",state=e.kind=="state";const auto axis=[&](Slider& s){if(e.kind=="abs")s.setValue(s.getMinimum()+e.value*(s.getMaximum()-s.getMinimum()),sendNotificationSync);else if(e.kind=="rel")s.setValue(s.getValue()+e.value*(s.getMaximum()-s.getMinimum())*.01,sendNotificationSync);};
@@ -1159,6 +1199,17 @@ public:
             if(key=="quantize-division"){const int id=e.kind=="rel"?d.quantizeDivision.getSelectedId()+static_cast<int>(e.value):1+static_cast<int>(std::round(e.value*5));d.quantizeDivision.setSelectedId(jlimit(1,6,id),sendNotificationSync);return;}
             if(key=="cue-set"&&down)d.setCueAtPlayhead();else if(key=="auto-loop"&&down)d.toggleLoop();else if(key=="loop-half"&&down)d.resizeLoop(.5);else if(key=="loop-double"&&down)d.resizeLoop(2);else if(key=="loop-size"&&e.kind=="rel"){loopEncoderRemainder[i]+=e.value;const auto whole=std::trunc(loopEncoderRemainder[i]);loopEncoderRemainder[i]-=whole;const auto steps=jlimit(-16.,16.,whole);if(steps!=0)d.resizeBeatLoop(jlimit(.125,64.,d.loopBeats*std::pow(2,steps)));}return;}
         if(!e.target.startsWith("mx@djm-a9:"))return;const auto key=e.target.substring(10);
+        if(syzygy::crossfaderControlPath(key)){
+            if constexpr(syzygy::EngineFileHost::sourceOnly){
+                if(!crossfader.isEnabled())return;
+                if(key=="xf.pos")axis(crossfader.position);
+                else if(e.kind=="abs"&&std::isfinite(e.value)){
+                    auto& menu=key=="xf.curve"?crossfader.curve:crossfader.routes[static_cast<size_t>(key[2]-'0')];
+                    menu.setSelectedId(1+roundToInt(jlimit(0.,1.,e.value)*2),sendNotificationSync);
+                }
+            }
+            return;
+        }
         if(key.startsWith("ch")){const auto i=static_cast<size_t>(key.substring(2,3).getIntValue());if(i>=4)return;auto& c=channels[i];const auto control=key.fromFirstOccurrenceOf(".",false,false);
             if(control=="trim")axis(c.trim);else if(control=="eqHi")axis(c.hi);else if(control=="eqMid")axis(c.mid);else if(control=="eqLo")axis(c.low);else if(control=="color")axis(c.filter);else if(control=="fader")axis(c.fader);else if(control=="cue"&&c.cue.isEnabled())applySwitch(c.cue);return;}
         if(key=="scfx.param"){axis(fx.color.parameter);return;}if(key.startsWith("scfx.")&&(down||state)){
@@ -1215,7 +1266,7 @@ public:
             // Live channel strips default to closed faders. Deck gain alone
             // cannot pass audio through them (finite --offline bypasses strips).
             engine.send(syzygy::object({{"t","route"},{"deckChannel",Array<var>{0,1,2,3}},{"outChannels",routing.getSelectedId()==2?4:2},{"pedals",false},{"a9",false},{"m1",false}}));
-            for(size_t i=0;i<4;++i)applyChannel(i);applyMonitoring();applyFx();
+            for(size_t i=0;i<4;++i)applyChannel(i);applyMonitoring();applyFx();refreshCrossfader(true);
             // Silent checks keep hold AND mainOut at zero, while allowing the
             // pre-output programme tap to prove the live graph carries audio.
             engine.send(syzygy::object({{"t","mute"},{"on",false}}));for(size_t i=0;i<4;++i)upload(i);}
@@ -1287,8 +1338,10 @@ public:
         auto monitor=area.removeFromTop(42);performanceButton.setBounds(monitor.removeFromRight(66).reduced(2,7));roomButton.setBounds(monitor.removeFromRight(75).reduced(2,7));roomState.setBounds(monitor.removeFromRight(190).reduced(3,8));masterLabel.setBounds(monitor.removeFromLeft(60));master.setBounds(monitor.removeFromLeft(42));phonesLabel.setBounds(monitor.removeFromLeft(78));phonesLevel.setBounds(monitor.removeFromLeft(42));mixLabel.setBounds(monitor.removeFromLeft(78));phonesMix.setBounds(monitor.removeFromLeft(42));masterMeter.setBounds(monitor.reduced(10,13));
         if(fxOpen){fx.setBounds(area.removeFromTop(72));area.removeFromTop(4);}
         auto footer=area.removeFromBottom(26);
-        if constexpr(syzygy::EngineFileHost::sourceOnly)
+        if constexpr(syzygy::EngineFileHost::sourceOnly){
             render.setBounds(footer.removeFromRight(100).reduced(2));
+            crossfader.setBounds(footer.removeFromRight(480));
+        }
         status.setBounds(footer);
         const bool gridEditing=std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
         const bool compactBooth=!singleDeck&&getHeight()<740;

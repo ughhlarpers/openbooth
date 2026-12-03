@@ -40,7 +40,8 @@ struct MidiInputTests {
         preset(2,2,2);
         check("Second CDJ adds mappings to deck B on channel 2",panel.router.bindings.size()==128);
         preset(3,5,1);
-        check("A9 strip, cue, FX and master mappings",panel.router.bindings.size()==193);
+        constexpr auto expectedMappings=EngineFileHost::sourceOnly?199u:193u;
+        check("A9 strip, cue, FX and master mappings",panel.router.bindings.size()==expectedMappings);
         const auto saved=juce::JSON::toString(panel.router.save());
         preset(3,5,1);
         check("Repeat preset installation is idempotent",juce::JSON::toString(panel.router.save())==saved);
@@ -220,6 +221,25 @@ struct MidiInputTests {
         check("A9 channel two fader stays on channel two",std::abs(channel.fader.getValue()-70./127)<.001&&booth.channels[3].fader.getValue()==otherFader);
         send("mixer",{1,0,0x08,65});
         check("A9 EQ detent is centred",std::abs(channel.mid.getValue()-(channel.mid.getMinimum()+channel.mid.getMaximum())*.5)<.001);
+#if defined(SYZYGY_SOURCE_ONLY)
+        send("mixer",{1,0,0x0b,65});
+        check("A9 crossfader detent is centred",booth.crossfader.position.getValue()==.5);
+        send("mixer",{1,0,0x0b,127});
+        send("mixer",{1,0,0x5f,127});
+        send("mixer",{1,0,0x42,0});
+        send("mixer",{1,0,0x44,127});
+        check("A9 crossfader routes are independent and the curve follows the selector",
+              booth.crossfader.position.getValue()==1&&booth.crossfader.curve.getSelectedId()==3&&
+              booth.crossfader.routes[0].getSelectedId()==2&&booth.crossfader.routes[1].getSelectedId()==1&&
+              booth.crossfader.routes[2].getSelectedId()==2&&booth.crossfader.routes[3].getSelectedId()==3);
+        booth.beginMidiPick(false);
+        check("Crossfader and assignment appear in the on-screen MIDI picker",
+              std::any_of(booth.midiPicker.entries.begin(),booth.midiPicker.entries.end(),[](const auto& e){
+                  return e.target=="mx@djm-a9:xf.pos";
+              })&&std::any_of(booth.midiPicker.entries.begin(),booth.midiPicker.entries.end(),[](const auto& e){
+                  return e.target=="mx@djm-a9:ch1.xfassign";
+              }));
+#endif
         send("mixer",{0,0,0x0b,127});send("mixer",{0,0,0x0b,127});
         check("Repeated CUE ON keeps the private channel selected",channel.cue.getToggleState()&&!booth.channels[3].cue.getToggleState());
         send("mixer",{0,0,0x0b,0});
