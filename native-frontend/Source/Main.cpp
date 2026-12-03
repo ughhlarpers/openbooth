@@ -1868,6 +1868,9 @@ public:
             }};
             midiWindow=std::make_unique<MidiWindow>();midiPanel=new syzygy::MidiPanel();midiPanel->setLookAndFeel(&skin);midiPanel->pickControl=[this]{beginMidiPick();};midiPanel->router.emit=[this](const syzygy::MidiRouter::Event& event){midiAction(event);};
             midiPanel->router.pickupPosition=[this](const String& target){
+                if(target=="control:master.gain")
+                    return (master.getValue()-master.getMinimum())/(master.getMaximum()-master.getMinimum());
+                if(target=="mx@djm-a9:xf.pos")return crossfader.position.getValue();
                 if(auto* knob=midiChannelKnob(target.substring(10)))return knob->getValue();
                 auto& fader=rate[static_cast<size_t>(target[1]-'0')];
                 return fader.valueToProportionOfLength(fader.getValue());
@@ -1908,7 +1911,7 @@ public:
             const bool desired=e.value!=0;
             if(b.getToggleState()!=desired){b.setToggleState(desired,dontSendNotification);if(b.onClick)b.onClick();}
         };
-        if(e.target=="control:master.gain"){axis(master);return;}
+        if(e.target=="control:master.gain"){axis(master);showPickup("Master","level");return;}
         if(e.target=="midi:library.step"){
             if(e.kind=="rel"&&library.isVisible())library.stepSelection(e.value);
             return;
@@ -1963,7 +1966,10 @@ public:
         if(syzygy::crossfaderControlPath(key)){
             if constexpr(syzygy::EngineFileHost::sourceOnly){
                 if(!crossfader.isEnabled())return;
-                if(key=="xf.pos")axis(crossfader.position);
+                if(key=="xf.pos"){
+                    axis(crossfader.position);
+                    showPickup("Mixer","crossfader");
+                }
                 else if(e.kind=="abs"&&std::isfinite(e.value)){
                     auto& menu=key=="xf.curve"?crossfader.curve:crossfader.routes[static_cast<size_t>(key[2]-'0')];
                     menu.setSelectedId(1+roundToInt(jlimit(0.,1.,e.value)*2),sendNotificationSync);

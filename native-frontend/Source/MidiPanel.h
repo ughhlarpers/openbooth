@@ -206,8 +206,12 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
             const auto current=deviceInfo(requested.identifier);
             if(current==available.end())choices.add(requested.withName(requested.name+" (waiting for reconnect)"));
             if(findPort(requested.identifier))continue;
-            if(current!=available.end()&&open(*current))++restored;
-            else ++waiting;
+            if(current!=available.end()&&open(*current)){
+                // The callback queues packets. Arm pickup here before their
+                // first message-thread drain so returning axes cannot jump.
+                router.armInputPickup(requested.identifier,requested.identifier==legacyPort);
+                ++restored;
+            }else ++waiting;
         }
         const bool choicesChanged=devices!=choices;
         setDeviceChoices(choices);

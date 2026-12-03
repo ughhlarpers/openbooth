@@ -81,11 +81,16 @@ class MidiRouter {
         return juce::isPositiveAndBelow(deck,4)?deck:-1;
     }
 
+    static bool belongsToInput(const MidiBinding& binding,const juce::String& inputId,bool legacyInput){
+        return binding.inputId.isEmpty()?legacyInput:binding.inputId==inputId;
+    }
+
     void armPickup(size_t index){
         const auto& b=bindings[index];
         const bool pitch=b.target.endsWith("@cdj-3000x:tempo");
         const bool channelKnob=b.target.startsWith("mx@djm-a9:ch")&&!b.target.endsWith(".xfassign");
-        if((pitch||channelKnob)&&
+        const bool programmeLevel=b.target=="control:master.gain"||b.target=="mx@djm-a9:xf.pos";
+        if((pitch||channelKnob||programmeLevel)&&
            (b.mode=="absolute"||b.mode=="cc14"||b.mode=="center-7bit"))
             positions[index]=-1;
     }
@@ -166,11 +171,12 @@ public:
     juce::String bindingTarget(const MidiBinding& binding)const{return binding.fixedDeck?binding.target:route(binding.target);}
     void output(const juce::String& targetId,const juce::String& kind,double value=0){if(emit)emit({targetId,kind,value});}
     void releaseAll(){auto jogs=std::move(activeJogTargets);activeJogTargets.clear();for(const auto& jog:jogs)output(jog.second,"up");auto old=std::move(held);held.clear();for(const auto& [id,h]:old)output(h.target,"up");values.clear();physicalPresses.clear();pairs.clear();pressed.clear();positions.clear();}
+    void armInputPickup(const juce::String& inputId,bool legacyInput){
+        for(size_t i=0;i<bindings.size();++i)
+            if(belongsToInput(bindings[i],inputId,legacyInput))armPickup(i);
+    }
     void releaseInput(const juce::String& inputId,bool legacyInput){
-        const auto belongs=[&](size_t index){
-            const auto& owner=bindings[index].inputId;
-            return owner.isEmpty()?legacyInput:owner==inputId;
-        };
+        const auto belongs=[&](size_t index){return belongsToInput(bindings[index],inputId,legacyInput);};
         std::erase_if(values,[&](const auto& entry){return entry.first.first==inputId;});
         std::erase_if(physicalPresses,[&](const auto& entry){return entry.first.first==inputId;});
         releaseBindings(belongs,true);
@@ -192,9 +198,7 @@ public:
     }
     static double relative(const juce::String& mode,int v){if(mode=="relative-offset")return v-64;if(mode=="relative-signed")return v<64?v:-(v-64);return v<64?v:v-128;}
     void accept(const MidiPacket& m,const juce::String& inputId={},bool legacyInput=true){
-        const auto belongs=[&](const MidiBinding& binding){
-            return binding.inputId.isEmpty()?legacyInput:binding.inputId==inputId;
-        };
+        const auto belongs=[&](const MidiBinding& binding){return belongsToInput(binding,inputId,legacyInput);};
         const InputKey key{inputId,m.key()};
         values[key]=m.value;
         for(auto it=held.begin();it!=held.end();)if(belongs(bindings[it->first])&&it->second.modifier&&*it->second.modifier==m&&m.value<it->second.modifier->value){output(it->second.target,"up");pressed[it->first]=false;it=held.erase(it);}else ++it;
