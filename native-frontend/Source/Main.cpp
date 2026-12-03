@@ -701,7 +701,9 @@ public:
     std::unique_ptr<syzygy::ProgrammeOutputWindow> programmeWindow;
     syzygy::WavePaintStats wavePaints;
     std::unique_ptr<syzygy::PerformanceWindow> performanceWindow;
+    bool reduceMovingWaveformDetail=false;
     void showPerformance();juce::var performanceReport();
+    void restoreWaveformPreferences();void setReducedMotionWaveforms(bool);
     Label roomState;
     std::unique_ptr<syzygy::RoomWindow> roomWindow;
     String roomPeer;
@@ -883,6 +885,7 @@ public:
     std::function<void()> afterLoad;
     std::function<void(bool,File)> afterRender;
     Booth() {
+        restoreWaveformPreferences();
         if constexpr(syzygy::EngineFileHost::sourceOnly){
             addAndMakeVisible(crossfader);
             crossfader.changed=[this](const String& path,double value){
@@ -1474,7 +1477,7 @@ public:
     }
     void stopAudio(){
         if(cancelRoomEntry())refreshRoom();
-        for(size_t i=0;i<4;++i){cancelLoadPreflight(i);cancelAudioPlay(i);}for(size_t i=0;i<4;++i)flushSharedGrid(i);finishSharedJogForStop();ScopedValueSetter<bool> suppress(applyingShared,true);sharedJog={};localJog={};appliedTransport={};submittedTransports={};submittedLoops={};for(size_t i=0;i<4;++i)resetSharedServo(i);if(shared)shared->clock.audioLive=false;for(auto& d:decks){d.wave.endGesture();d.jog.end(Time::getMillisecondCounterHiRes(),true);}finishRecording();recordButton.setEnabled(false);stopTimer();++audioEpoch;engine.stop();audioReady=false;outputDevice.setEnabled(true);routing.setEnabled(true);refreshDevice.setEnabled(true);for(auto& c:channels)c.meter.update(0);masterMeter.update(0);for(auto& a:displayAnchors)a.valid=false;refreshAudioSummary();for(auto& d:decks){d.playing=false;d.engineReady=false;d.play.setButtonText("PLAY");d.load.setEnabled(true);d.usb.setEnabled(true);d.unload.setEnabled(true);}for(size_t i=0;i<4;++i){soloImported[i]=false;soloLoopStages[i].clear();decks[i].playbackRate=decks[i].nominalRate=rate[i].getValue();soloTimeline.reset(static_cast<int>(i),decks[i].generation,decks[i].wave.position,rate[i].getValue());soloProjectedAt[i]=0;}for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();status.setText("Native audio stopped",dontSendNotification);}
+        for(size_t i=0;i<4;++i){cancelLoadPreflight(i);cancelAudioPlay(i);}for(size_t i=0;i<4;++i)flushSharedGrid(i);finishSharedJogForStop();ScopedValueSetter<bool> suppress(applyingShared,true);sharedJog={};localJog={};appliedTransport={};submittedTransports={};submittedLoops={};for(size_t i=0;i<4;++i)resetSharedServo(i);if(shared)shared->clock.audioLive=false;for(auto& d:decks){d.wave.endGesture();d.jog.end(Time::getMillisecondCounterHiRes(),true);}finishRecording();recordButton.setEnabled(false);stopTimer();++audioEpoch;engine.stop();audioReady=false;outputDevice.setEnabled(true);routing.setEnabled(true);refreshDevice.setEnabled(true);for(auto& c:channels)c.meter.update(0);masterMeter.update(0);for(auto& a:displayAnchors)a.valid=false;refreshAudioSummary();for(auto& d:decks){d.playing=false;d.wave.setMoving(false);d.engineReady=false;d.play.setButtonText("PLAY");d.load.setEnabled(true);d.usb.setEnabled(true);d.unload.setEnabled(true);}for(size_t i=0;i<4;++i){soloImported[i]=false;soloLoopStages[i].clear();decks[i].playbackRate=decks[i].nominalRate=rate[i].getValue();soloTimeline.reset(static_cast<int>(i),decks[i].generation,decks[i].wave.position,rate[i].getValue());soloProjectedAt[i]=0;}for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();status.setText("Native audio stopped",dontSendNotification);}
     void applyChannel(size_t i){if(!engine.running())return;auto& c=channels[i];const auto node="strip"+String(static_cast<int>(i));
         for(const auto& value:std::initializer_list<std::pair<String,double>>{{"model",2},{"trim",c.trim.getValue()},{"eqHi",c.hi.getValue()},{"eqMidHi",c.mid.getValue()},{"eqLo",c.low.getValue()},{"colorType",fx.color.selectedType},{"colorOn",1},{"color",c.filter.getValue()},{"fader",c.fader.getValue()}})engine.send(syzygy::mixerParam(node,value.first,value.second));applySoundColorFx();}
     Slider* sharedSlider(const String& path){if(!syzygy::mixerControlPath(path))return nullptr;auto& c=channels[static_cast<size_t>(path[2]-'0')];const auto name=path.substring(4);return name=="trim"?&c.trim:name=="eqHi"?&c.hi:name=="eqMidHi"?&c.mid:name=="eqLo"?&c.low:name=="color"?&c.filter:&c.fader;}
@@ -1748,7 +1751,7 @@ public:
         if(audioReady){
             // A scheduled peer launch may become active in this tick, after
             // positions were updated. Use the new state before choosing idle.
-            for(size_t i=0;!moving&&i<decks.size();++i)moving=deckMoving(i);
+            for(size_t i=0;i<decks.size();++i){const bool active=deckMoving(i);decks[i].wave.setMoving(active);moving|=active;}
             const int interval=moving?16:250;
             if(getTimerInterval()!=interval)startTimer(interval);
         }

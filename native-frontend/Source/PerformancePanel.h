@@ -18,16 +18,18 @@ class PerformancePanel final : public juce::Component, private juce::Timer {
     }
     static juce::String number(const juce::var& v,int decimals=1){return v.isVoid()?juce::String("unavailable"):juce::String(static_cast<double>(v),decimals);}
 public:
+    juce::ToggleButton reducedWaveforms{"Reduce moving waveform detail"};
     ProcessSampler processes;
     std::function<juce::var()> state;
     std::function<void(double)> observe;
     std::function<void(bool)> activeChanged;
     PerformancePanel(){
-        for(auto* c:std::initializer_list<juce::Component*>{&title,&summary,&note,&copy,&detail})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<juce::Component*>{&title,&summary,&note,&copy,&detail,&reducedWaveforms})addAndMakeVisible(c);
         title.setText("Performance",juce::dontSendNotification);title.setFont(juce::Font(juce::FontOptions(20.f)));
         summary.setJustificationType(juce::Justification::topLeft);summary.setFont(juce::Font(juce::FontOptions(15.f)));
         detail.setMultiLine(true);detail.setReadOnly(true);detail.setScrollbarsShown(true);detail.setFont(juce::Font(juce::FontOptions(12.f)));
         note.setText("Resources sampled while open. Engine reports count since audio start. Paints are not presented FPS.",juce::dontSendNotification);
+        reducedWaveforms.setTooltip("Use fewer display pixels while a deck waveform scrolls. Paused waveforms, overviews and beat markers keep their full detail.");
         copy.onClick=[this]{const auto text=juce::JSON::toString(report(),false);detail.setText(text,false);juce::SystemClipboard::copyTextToClipboard(text);
             note.setText(juce::SystemClipboard::getTextFromClipboard()==text?"Copied. Send this report to a developer.":"Clipboard busy. Select and copy the report below.",juce::dontSendNotification);};
         setSize(700,620);
@@ -56,7 +58,7 @@ public:
         summary.setText(text,juce::dontSendNotification);if(!detail.hasKeyboardFocus(true))detail.setText(juce::JSON::toString(r,false),false);
     }
     void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff17191b));}
-    void resized()override{auto a=getLocalBounds().reduced(18);title.setBounds(a.removeFromTop(30));a.removeFromTop(8);summary.setBounds(a.removeFromTop(195));copy.setBounds(a.removeFromTop(32).removeFromLeft(220));a.removeFromTop(6);note.setBounds(a.removeFromTop(34));a.removeFromTop(6);detail.setBounds(a);}
+    void resized()override{auto a=getLocalBounds().reduced(18);title.setBounds(a.removeFromTop(30));a.removeFromTop(8);summary.setBounds(a.removeFromTop(195));reducedWaveforms.setBounds(a.removeFromTop(28));copy.setBounds(a.removeFromTop(32).removeFromLeft(220));a.removeFromTop(6);note.setBounds(a.removeFromTop(34));a.removeFromTop(6);detail.setBounds(a);}
 };
 class PerformanceWindow final : public juce::DocumentWindow {
 public:
