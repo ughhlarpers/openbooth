@@ -1,6 +1,6 @@
 import argparse,array,base64,hashlib,json,math,os,pathlib,subprocess,sys,time,wave
 root=pathlib.Path(__file__).resolve().parents[2];sys.path.insert(0,str(root/'native-frontend/tools'));from collection_fixture import image,write_fixture
-p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False)
+p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);p.add_argument('--source-software',action='store_true');a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False)
 audio=out/'tone.wav';samples=array.array('h')
 for i in range(24000*40):samples.extend((int(10000*math.sin(2*math.pi*220*i/24000)),int(8000*math.sin(2*math.pi*330*i/24000))))
 with wave.open(str(audio),'wb') as f:f.setnchannels(2);f.setsampwidth(2);f.setframerate(24000);f.writeframes(samples.tobytes())
@@ -22,7 +22,7 @@ def command(n,data):
  commands[n].append(dict(id=len(commands[n])+1,command=data));target=out/(n+'.commands.json');temporary=target.with_suffix('.tmp');temporary.write_text(json.dumps(commands[n]));os.replace(temporary,target)
  wait(lambda:report(n).get('commandId',0)>=len(commands[n]))
 def launch(n,config):
- cfg=out/(n+'.config.json');cfg.write_text(json.dumps(dict(durationMs=60000,sharedTracks=True,**config)));commands[n]=[];clients[n]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(cfg),str(out/(n+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(n+'-profile'))},creationflags=subprocess.CREATE_NO_WINDOW);wait(lambda:report(n).get('audioReady') and report(n).get('recording'))
+ cfg=out/(n+'.config.json');cfg.write_text(json.dumps(dict(durationMs=60000,sharedTracks=True,sourceSoftware=a.source_software,**config)));commands[n]=[];clients[n]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(cfg),str(out/(n+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(n+'-profile'))},creationflags=subprocess.CREATE_NO_WINDOW);wait(lambda:report(n).get('audioReady') and report(n).get('recording'))
 def stamp(label):events[label]={n:report(n) for n in clients}
 def library(n):return report(n)['libraryState']
 def deck(n,i=0):return report(n)['decks'][i]
@@ -40,13 +40,18 @@ try:
  command('a',dict(t='play',deck=0));wait(lambda:deck('a')['nativePlaying']);command('a',dict(t='begin-capture'));time.sleep(.25);command('a',dict(t='finish-capture'));assert report('a')['capturedAudio']['rms']>.01
  command('a',dict(t='library-ui',action='show-window'));command('a',dict(t='library-ui',action='show'));wait(lambda:library('a')['rows'][0]['contentId']=='beta' and library('a')['drag'].get('contentId')=='alpha');stamp('VisibleRefreshPreservesSelection')
  baseline=deck('a')['gridBpm'];generation=library('a')['generation'];bpm_file(db,125);write(db,image(audio,title='Live alpha',reverse=True,cue=True));wait(lambda:library('a')['generation']>generation and library('a')['rows'][1]['title']=='Live alpha');assert deck('a')['playing'] and deck('a')['gridBpm']==baseline==120 and all(c is None for c in deck('a')['cueBank']);stamp('LiveCatalogDoesNotChangePlayingGridOrCues')
- command('a',dict(t='play',deck=0));wait(lambda:not deck('a')['playing']);command('a',dict(t='library-ui',action='load',deck=1));wait(lambda:deck('a',1)['ready']);assert deck('a',1)['gridBpm']==125 and not deck('a',1)['analysisWorker'] and deck('a',1)['cueBank'][0]['timeSec']==1;stamp('ExplicitLoadUsesNewPreparedMetadata')
+ command('a',dict(t='play',deck=0));wait(lambda:not deck('a')['playing']);command('a',dict(t='library-ui',action='return',deck=1));wait(lambda:deck('a',1)['ready']);assert deck('a',1)['gridBpm']==125 and not deck('a',1)['analysisWorker'] and deck('a',1)['cueBank'][0]['timeSec']==1;stamp('KeyboardLoadUsesNewPreparedMetadata')
  generation=library('a')['generation'];write(db,image(audio,title='Alpha before delete'));wait(lambda:library('a')['generation']>generation and library('a')['rows'][0]['contentId']=='alpha' and library('a')['drag'].get('contentId')=='alpha');generation=library('a')['generation'];write(db,image(audio,deleted=True));wait(lambda:library('a')['generation']>generation and library('a')['tracks']==1);assert not library('a')['drag'], 'Deleted selection moved to another track';assert deck('a',1)['ready'] and deck('a',1)['gridBpm']==125;stamp('DeletedSelectionDoesNotSelectAnotherTrack')
  command('a',dict(t='library-ui',action='hide'));generation=library('a')['generation'];assert not library('a')['watching'];write(db,image(audio,title='Hidden update',reverse=True));time.sleep(3.3);assert library('a')['generation']==generation;stamp('HiddenLibraryStopsPolling')
  # Shared receivers need the authoritative analysis, not the sender's database.
  service=subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW);url=json.loads(service.stdout.readline())['url'];command('a',dict(t='enter-room',config=dict(service=url,mode='host',peer='aaaa',name='Collection DJ')));wait(lambda:report('a')['session']['phase']=='joined');launch('b',dict(service=url,mode='join',peer='bbbb',code=report('a')['session']['room']));wait(lambda:deck('b')['ready'] and deck('b',1)['ready'] and report('b')['session']['clockSettled']);assert deck('b')['gridBpm']==120 and deck('b',1)['gridBpm']==125 and all(c is None for c in deck('b')['cueBank']);assert deck('b',1)['cueBank'][0]['timeSec']==1 and deck('b',1)['sharedAnalysis'] and not deck('b',1)['analysisWorker'];stamp('RemoteAnalysisAndCueBanksAreAuthoritative')
  bpm_file(db_b,130);data=bytearray(image(audio));at=6*4096;page=bytes(data[at:at+4096]).replace(b'DB cue',b'B cue!').replace((1000).to_bytes(4,'big'),(1500).to_bytes(4,'big'),1);data[at:at+4096]=page;write(db_b,data)
- command('b',dict(t='library-ui',action='source',root=str(db_b)));wait(lambda:library('b')['tracks']==2);command('b',dict(t='library-ui',action='select',row=0));command('b',dict(t='library-ui',action='load',deck=1));wait(lambda:deck('b',1)['ready'] and deck('b',1)['sharedAnalysis']);assert deck('b',1)['gridBpm']==125 and deck('a',1)['gridBpm']==125 and deck('b',1)['cueBank'][0]['timeSec']==1 and deck('b',1)['cueBank'][0]['comment']=='DB cue';stamp('PersonalCollectionCannotReplaceActiveSharedBank')
+ command('b',dict(t='library-ui',action='source',root=str(db_b)));wait(lambda:library('b')['tracks']==2)
+ command('b',dict(t='midi-button',target='midi:d1.browse'))
+ command('b',dict(t='midi-axis',target='midi:library.step',mode='relative-2c',value=1))
+ assert library('b')['drag']['contentId']=='alpha', 'Encoder did not select the first result'
+ command('b',dict(t='midi-button',target='midi:library.load'))
+ wait(lambda:deck('b',1)['ready'] and deck('b',1)['sharedAnalysis']);assert deck('b',1)['gridBpm']==125 and deck('a',1)['gridBpm']==125 and deck('b',1)['cueBank'][0]['timeSec']==1 and deck('b',1)['cueBank'][0]['comment']=='DB cue';stamp('MidiLoadPreservesActiveSharedBank')
  command('b',dict(t='hot',deck=1,slot=0));wait(lambda:deck('a',1)['nativePlaying'] and deck('b',1)['nativePlaying']);stamp('SharedCueTriggerStillPlays')
  for n in clients:command(n,dict(t='begin-capture'))
  time.sleep(.3)
