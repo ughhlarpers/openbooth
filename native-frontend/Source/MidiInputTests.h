@@ -392,6 +392,55 @@ struct MidiInputTests {
             exercisePresets(booth,check,select,send);
             return object({{"status",passed?"PASS":"FAIL"},{"checks",checks},{"audioDeviceOpened",false},{"midiDeviceOpened",false}});
         }
+        {
+            std::vector<MidiRouter::Event> events;
+            MidiPanel race;
+            race.profileFile=MidiPanel::profileDirectory().getChildFile("learn-selection-race.json");
+            race.router.bindings.clear();
+            juce::Array<juce::MidiDeviceInfo> raceDevices;
+            raceDevices.add({"Player A","race-left"});
+            raceDevices.add({"Player B","race-right"});
+            race.setDeviceChoices(raceDevices);
+            for(const auto& id:{"race-left","race-right"})
+                race.ports.push_back(std::make_unique<MidiPanel::InputPort>(race,id));
+            MidiBinding assigned;
+            assigned.inputId="race-right";
+            assigned.target="d1@cdj-3000x:play";
+            assigned.source={0,0,47,0};
+            race.router.bind(assigned);
+            const auto savedRace=race.router.save();
+            race.saveProfile(savedRace);
+            const auto savedBytes=race.profileFile.loadFileAsString();
+            race.router.emit=[&](const auto& event){events.push_back(event);};
+            const auto deliver=[&](const char* port,int note){
+                race.findPort(port)->enqueue({0,0,note,127});
+                race.drain();
+            };
+            race.device.setSelectedId(1,juce::dontSendNotification);
+            race.chooseTarget("d0@cdj-3000x:cue");
+            race.device.setSelectedId(2,juce::dontSendNotification);
+            deliver("race-right",47);
+            check("Input change before the selection callback cancels Learn and routes the packet normally",
+                  race.learning==0&&race.router.bindings.size()==1&&race.profileFile.loadFileAsString()==savedBytes
+                  &&events.size()==1&&events[0].target=="d1@cdj-3000x:play"
+                  &&race.status.getText().contains("Learn cancelled"));
+            race.router.load(savedRace);
+            race.saveProfile(savedRace);
+            race.device.setSelectedId(1,juce::dontSendNotification);
+            race.chooseTarget("d0@cdj-3000x:cue");
+            const auto oldTarget=race.target.getSelectedId();
+            race.target.setSelectedId(oldTarget==1?2:1,juce::dontSendNotification);
+            deliver("race-left",48);
+            check("Target change before the selection callback cannot save a different mapping",
+                  race.learning==0&&race.router.bindings.size()==1&&race.profileFile.loadFileAsString()==savedBytes
+                  &&race.status.getText().contains("Learn cancelled"));
+            race.device.setSelectedId(1,juce::dontSendNotification);
+            race.learnModifier.onClick();
+            race.device.setSelectedId(2,juce::dontSendNotification);
+            deliver("race-right",49);
+            check("Changing input cancels modifier Learn without entering a modifier",
+                  race.learning==0&&!race.modifier&&race.status.getText().contains("Learn cancelled"));
+        }
         const auto learn=[&](int selection,const char* port,const char* target,int type,int number){
             select(selection);
             if(!panel.chooseTarget(target))return false;

@@ -56,6 +56,8 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
     juce::Array<juce::MidiDeviceInfo> reconnectInputs;
     juce::String legacyPort,modifierPort;
     int learning=0;
+    juce::String learnInput;
+    int learnTarget=0;
     std::optional<MidiPacket> modifier;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::File profileFile;
@@ -67,6 +69,12 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
     juce::String selectedPort()const{
         const auto index=device.getSelectedItemIndex();
         return juce::isPositiveAndBelow(index,devices.size())?devices[index].identifier:juce::String{};
+    }
+    void cancelLearnIfSelectionChanged(){
+        if(!learning)return;
+        if(selectedPort()==learnInput&&(learning!=1||target.getSelectedId()==learnTarget))return;
+        learning=0;
+        status.setText("Learn cancelled after the input or target changed. Arm Learn again to map.",juce::dontSendNotification);
     }
     void refreshSelectedInput(){
         const auto id=selectedPort();
@@ -125,7 +133,7 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
         if(found==ports.end())return;
         router.releaseInput(id,id==legacyPort);
         if(modifierPort==id){modifier.reset();modifierPort.clear();learnModifier.setButtonText("LEARN SHIFT");}
-        if(selectedPort()==id)learning=0;
+        if(learning&&learnInput==id)learning=0;
         ports.erase(found);
         if(ports.empty()&&captureTicket.load(std::memory_order_relaxed)!=0)finishCapture();
         refreshSelectedInput();
@@ -356,7 +364,7 @@ public:
         name.onFocusLost=name.onReturnKey;sensitivity.setRange(.05,8,.05);sensitivity.setValue(1,juce::dontSendNotification);sensitivity.setTextBoxStyle(juce::Slider::TextBoxRight,false,50,24);sensitivityLabel.setText("ENCODER SCALE",juce::dontSendNotification);
         int id=1;for(const auto& t:targets)target.addItem(t.label,id++);target.setSelectedId(1,juce::dontSendNotification);
         mode.addItemList({"button","trigger","absolute","cc14","relative-2c","relative-offset","relative-signed","jog-speed","jog-2c","jog-offset","jog-signed","jog-position14","center-7bit","state"},1);mode.setSelectedId(1,juce::dontSendNotification);
-        target.onChange=[this]{const auto i=target.getSelectedItemIndex();if(i>=0)mode.setSelectedId(targets[static_cast<size_t>(i)].button?1:targets[static_cast<size_t>(i)].jog?9:targets[static_cast<size_t>(i)].encoder?5:3,juce::dontSendNotification);};
+        target.onChange=[this]{cancelLearnIfSelectionChanged();const auto i=target.getSelectedItemIndex();if(i>=0)mode.setSelectedId(targets[static_cast<size_t>(i)].button?1:targets[static_cast<size_t>(i)].jog?9:targets[static_cast<size_t>(i)].encoder?5:3,juce::dontSendNotification);};
         router.persistDeckAssignment=[this](const juce::var& profile){
             try{
                 saveProfile(profile);
@@ -407,7 +415,7 @@ public:
                 status.setText(e.what(),juce::dontSendNotification);
             }
         };
-        device.onChange=[this]{learning=0;refreshSelectedInput();};
+        device.onChange=[this]{cancelLearnIfSelectionChanged();refreshSelectedInput();};
         connect.onClick=[this]{
             const auto id=selectedPort();
             if(id.isEmpty()){status.setText("Select a MIDI input first",juce::dontSendNotification);return;}
@@ -429,6 +437,8 @@ public:
         const auto arm=[this](int kind){
             const auto input=selectedPort();
             router.releaseInput(input,input==legacyPort);
+            learnInput=input;
+            learnTarget=target.getSelectedId();
             learning=kind;
             const auto selected=target.getSelectedItemIndex();
             const bool button=selected>=0&&targets[static_cast<size_t>(selected)].button;
@@ -494,7 +504,7 @@ public:
             ++id;
         }
         if(!devices.isEmpty())device.setSelectedId(selection,juce::dontSendNotification);
-        if(selectedPort()!=selected)learning=0;
+        cancelLearnIfSelectionChanged();
         refreshSelectedInput();
     }
     void disconnect(){
@@ -540,7 +550,9 @@ public:
         if(port.fifo.getNumReady()>read.blockSize1+read.blockSize2)triggerAsyncUpdate();
     }
     void consumePacket(const MidiPacket& p,const juce::String& inputId,bool legacyInput){
-        if(learning&&(inputId.isEmpty()||inputId==selectedPort())){
+        // ComboBox selection changes are visible before their async callbacks.
+        cancelLearnIfSelectionChanged();
+        if(learning&&(inputId.isEmpty()||inputId==learnInput)){
             if(p.type==0&&p.value==0)return;
             if(learning==2){
                 if(p.type==2||p.value==0)return;
