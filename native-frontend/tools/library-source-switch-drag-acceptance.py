@@ -1,5 +1,5 @@
 """Switch library sources after a drag begins, then drop the frozen payload."""
-import argparse, hashlib, importlib, json, pathlib, subprocess, time
+import argparse, array, hashlib, importlib, json, pathlib, struct, subprocess, time
 
 probe = importlib.import_module("mixed-analysis-playback-acceptance")
 prepared = importlib.import_module("shared-track-replacement-acceptance").prepared
@@ -11,6 +11,31 @@ parser.add_argument("--out", type=pathlib.Path, required=True)
 args = parser.parse_args()
 exe, out = args.exe.resolve(strict=True), args.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
+
+def read_float_wav(path):
+    data = path.read_bytes()
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        raise AssertionError("programme is not RIFF/WAVE")
+    at = 12
+    fmt = payload = None
+    while at + 8 <= len(data):
+        chunk = data[at:at + 4]
+        size = struct.unpack_from("<I", data, at + 4)[0]
+        body = at + 8
+        if chunk == b"fmt ":
+            fmt = struct.unpack_from("<HHIIHH", data, body)
+        elif chunk == b"data":
+            payload = data[body:body + size]
+            break
+        at = body + size + (size & 1)
+    if fmt is None or payload is None:
+        raise AssertionError("programme WAV has no fmt/data")
+    audio_format, channels, rate, _, _, bits = fmt
+    if audio_format != 3 or bits != 32:
+        raise AssertionError(f"unexpected programme format {audio_format}/{bits}")
+    samples = array.array("f")
+    samples.frombytes(payload[:len(payload) // 4 * 4])
+    return channels, rate, samples
 
 audio_a = probe.make_track(out / "catalogue-a.wav", 24000, 8, 220)
 audio_b = probe.make_track(out / "catalogue-b.wav", 24000, 8, 520)
@@ -51,8 +76,16 @@ try:
     assert frozen["root"] == str(db_a), frozen
 
     send(dict(t="library-ui", action="source", root=str(db_b)))
-    probe.wait_for(lambda: all(str(row.get("filePath", "")).startswith(str(out / "catalogue-b"))
-                               for row in b.report()["libraryState"]["rows"]), "source B listed")
+    def source_b_ready():
+        state = b.report()["libraryState"]
+        rows = state["rows"]
+        return state["reading"] is False and len(rows) == 2 and \
+            all(row.get("filePath") == str(audio_b) for row in rows)
+    probe.wait_for(source_b_ready, "source B listed and settled")
+    source_b = b.report()["libraryState"]
+    evidence["sourceB"] = {"reading": source_b["reading"], "tracks": source_b["tracks"],
+        "rows": [{"contentId": row["contentId"], "filePath": row["filePath"]} for row in source_b["rows"]]}
+    drop_start = b.report()["recordingReport"]["acceptedFrames"]
     send(dict(t="library-ui", action="drop", deck=1, payload=frozen))
     probe.wait_for(lambda: b.report()["decks"][1]["ready"] or
                    ("cannot load" in b.report()["message"].lower()) or
@@ -65,16 +98,25 @@ try:
         assert dropped["identity"] != b_id
     assert {k: after["decks"][0][k] for k in original} == original
     assert after["decks"][0]["nativePlaying"] and after["recording"]
-    assert after["recordingReport"]["acceptedFrames"] > accepted
+    drop_end = after["recordingReport"]["acceptedFrames"]
+    assert drop_end > drop_start
     evidence["frozenDrop"] = {"frozen": frozen, "after": dropped, "message": after["message"],
         "deck0": {k: after["decks"][0][k] for k in original},
-        "recordingFrames": after["recordingReport"]["acceptedFrames"]}
+        "recordingStart": drop_start, "recordingEnd": drop_end, "recordingGrowth": drop_end - drop_start}
 
     b.command(t="finish-probe")
     assert b.process.wait(timeout=20) == 0
     final = b.report()
     assert final["status"] == "CAPTURED"
+    channels, rate, samples = read_float_wav(out / "a.wav")
+    frames = len(samples) // channels
+    report = final["recordingReport"]
+    assert report["acceptedFrames"] == report["writtenFrames"] == frames, (report, frames)
+    assert report["droppedFrames"] == 0
     evidence["probeStatus"] = final["status"]
+    evidence["finalWav"] = {"channels": channels, "rate": rate, "frames": frames,
+        "acceptedFrames": report["acceptedFrames"], "writtenFrames": report["writtenFrames"],
+        "droppedFrames": report["droppedFrames"]}
     evidence["status"] = "PASS"
 except Exception as error:
     evidence["error"] = repr(error)
