@@ -84,8 +84,8 @@ class MidiRouter {
     void armPickup(size_t index){
         const auto& b=bindings[index];
         const bool pitch=b.target.endsWith("@cdj-3000x:tempo");
-        const bool level=b.target.startsWith("mx@djm-a9:ch")&&b.target.endsWith(".fader");
-        if((pitch||level)&&
+        const bool channelKnob=b.target.startsWith("mx@djm-a9:ch")&&!b.target.endsWith(".xfassign");
+        if((pitch||channelKnob)&&
            (b.mode=="absolute"||b.mode=="cc14"||b.mode=="center-7bit"))
             positions[index]=-1;
     }
