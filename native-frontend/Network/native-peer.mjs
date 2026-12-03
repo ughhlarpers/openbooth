@@ -16,7 +16,7 @@ export class NativePeer {
   constructor({rtc,id,initiator,signal,receive,changed,iceServers=[]}){
     if(!validId(id))throw Error('Invalid direct connection identity');
     Object.assign(this,{id,initiator,signal,receive,changed});this.channels=new Map();this.candidates=[];this.remote=false;this.closed=false;
-    this.localDescription=false;this.localCandidates=0;this.remoteCandidates=0;this.closeReason='';
+    this.localDescription=false;this.localCandidates=0;this.remoteCandidates=0;this.rejectedCandidates=0;this.closeReason='';
     rtc.initLogger('Error',()=>{});
     try{this.pc=new rtc.PeerConnection('syzygy-'+id,{iceServers,maxMessageSize:4*1024*1024});}
     catch(e){if(!(libraries.get(rtc)>0))rtc.cleanup();throw e;}
@@ -37,15 +37,23 @@ export class NativePeer {
     channel.onClosed(()=>this.close('channel-closed'));channel.onError(()=>this.close('channel-error'));
     channel.onMessage(packet=>{if(!this.closed&&Buffer.isBuffer(packet)&&packet.length<=4*1024*1024)this.receive(index,packet);});
   }
+  addRemoteCandidate({candidate,mid}){
+    try{this.pc.addRemoteCandidate(candidate,mid);++this.remoteCandidates;}
+    catch{++this.rejectedCandidates;}
+  }
   accept(type,data){
     if(this.closed||!validNativeSignal(type,data,this.id))return;
+    if(type==='ice'){
+      // An unusable route must not discard candidates already accepted by ICE.
+      if(this.remote)this.addRemoteCandidate(data);
+      else if(this.candidates.length<64)this.candidates.push(data);
+      return;
+    }
     try{
-      if(type==='ice'){
-        if(this.remote){this.pc.addRemoteCandidate(data.candidate,data.mid);++this.remoteCandidates;}
-        else if(this.candidates.length<64)this.candidates.push(data);
-      }else if((type==='offer'&&!this.initiator||type==='answer'&&this.initiator)&&!this.remote){
+      if((type==='offer'&&!this.initiator||type==='answer'&&this.initiator)&&!this.remote){
         this.pc.setRemoteDescription(data.sdp,type);this.remote=true;
-        for(const c of this.candidates){this.pc.addRemoteCandidate(c.candidate,c.mid);++this.remoteCandidates;}this.candidates=[];
+        for(const candidate of this.candidates)this.addRemoteCandidate(candidate);
+        this.candidates=[];
       }
     }catch{this.close('remote-signal-rejected');}
   }
@@ -65,7 +73,8 @@ export class NativePeer {
   }
   setupEvidence(){
     return {role:this.initiator?'offerer':'answerer',localDescription:this.localDescription,remoteDescription:this.remote,
-      localCandidates:this.localCandidates,remoteCandidates:this.remoteCandidates,openChannels:[...this.channels.values()].filter(c=>c.isOpen()).length,
+      localCandidates:this.localCandidates,remoteCandidates:this.remoteCandidates,rejectedCandidates:this.rejectedCandidates,
+      openChannels:[...this.channels.values()].filter(c=>c.isOpen()).length,
       closeReason:this.closeReason};
   }
   close(reason='local-close'){
