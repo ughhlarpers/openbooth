@@ -35,7 +35,8 @@ def run(arguments, environment):
 def verify_picker(report):
     assert report['status'] == 'PASS'
     for key in ('hoverHighlight', 'pickDoesNotChangeControl', 'mappingLearned', 'learnDoesNotChangeControl',
-                'mappedControlWorks', 'escapeCancels', 'soundColorPicker'):
+                'mappedControlWorks', 'escapeCancels', 'soundColorPicker',
+                'loopSizePicker', 'autoLoopPicker', 'quantizedLoopCatch', 'loopResize', 'loopExit'):
         assert report[key], key
     assert report['audioDeviceOpened'] is False and report['midiDeviceOpened'] is False
 
@@ -63,11 +64,12 @@ assert written_digest and digest(default_profile) == before
 
 result = {'status': 'PASS', 'automaticProfileRemoved': True, 'explicitProfileRespected': True,
           'defaultPreviewProfileUnchanged': True, 'hoverHighlight': True, 'soundColorPicker': True,
+          'loopSizePicker': True, 'autoLoopPicker': True,
           'audioDeviceOpened': False, 'physicalMIDI': False}
 if args.reload:
     reloaded = run(['--midi-profile-reload-test', out / 'reloaded.json'], profile_env)
-    assert reloaded['status'] == 'PASS' and reloaded['savedBindings'] == 3
-    assert all(reloaded[key] for key in ('mixerEQ', 'soundColorParameter', 'soundColorSelector'))
+    assert reloaded['status'] == 'PASS' and reloaded['savedBindings'] == 5
+    assert all(reloaded[key] for key in ('mixerEQ', 'soundColorParameter', 'soundColorSelector', 'loopSize', 'autoLoop'))
     assert reloaded['audioDeviceOpened'] is False and reloaded['midiDeviceOpened'] is False
     assert digest(written) == written_digest and digest(default_profile) == before
     result['reloadedMappings'] = reloaded['savedBindings']

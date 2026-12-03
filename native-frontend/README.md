@@ -18,6 +18,8 @@ Click the range beside a deck's pitch fader to cycle 6%, 10%, 16% and Wide. The 
 
 Click the beat-length button next to LOOP to choose a fixed length from 1/16 to 32 beats, including triplets and dotted lengths. Choosing a length starts a loop or resizes the active one while keeping its start. The CDJ-3000's 4 and 8 buttons start those lengths when idle, then halve or double the active loop. EXIT and RELOOP keep the last loop boundaries.
 
+In **Loops**, **AUTO LOOP** catches a fresh loop at the playhead with the selected length and quantization. Click it again to exit. To learn a clickable encoder, use **Pick on Screen**, select the beat-length button, and turn the encoder. Then pick **AUTO LOOP** and press the encoder. Turning the mapped encoder selects the size while idle and resizes an active loop in place.
+
 ## Beat jumps
 
 Use J- or J+ with the selected length to jump backward or forward. Fixed jump controls on a CDJ use their own length, from 1/2 to 64 beats. In MIDI Learn you can also select a specific forward or backward length. Jumping while a loop is running moves both boundaries and the playhead together through the booth transport.
