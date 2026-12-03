@@ -262,20 +262,36 @@ public:
     }
     void drawRotarySlider(Graphics& g, int x, int y, int width, int height, float position,
                          float start, float end, Slider& slider) override {
-        const auto bounds = juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(y),
-            static_cast<float>(width), static_cast<float>(height)).reduced(5);
-        const auto radius = jmin(bounds.getWidth(), bounds.getHeight()) * .5f;
+        const auto bounds=juce::Rectangle<float>(static_cast<float>(x),static_cast<float>(y),
+            static_cast<float>(width),static_cast<float>(height));
+        const auto half=jmin(bounds.getWidth(),bounds.getHeight())*.5f;
+        const auto radius=half-jlimit(1.f,4.f,half*.09f);
+        if(radius<=2.f)return;
+        const Graphics::ScopedSaveState state(g);
+        if(!slider.isEnabled())g.setOpacity(.48f);
         const auto centre = bounds.getCentre();
-        for (const auto [scale, color] : std::array<std::pair<float, uint32>, 4>{
-                {{1.f,0xff080808},{.91f,0xff424242},{.85f,0xff0c0c0c},{.71f,0xff252525}}}) {
-            g.setColour(Colour(color)); g.fillEllipse(centre.x-radius*scale, centre.y-radius*scale, radius*scale*2,radius*scale*2);
-        }
-        Path arc; arc.addCentredArc(centre.x,centre.y,radius*.95f,radius*.95f,0,start,start+position*(end-start),true);
-        g.setColour(slider.findColour(Slider::rotarySliderFillColourId)); g.strokePath(arc,PathStrokeType(2.f));
-        const auto angle = start + position*(end-start);
-        g.setColour(Colour(0xffededed));
-        g.drawLine(centre.x+std::sin(angle)*radius*.27f,centre.y-std::cos(angle)*radius*.27f,
-                   centre.x+std::sin(angle)*radius*.57f,centre.y-std::cos(angle)*radius*.57f,2.f);
+        const auto circle=[centre,radius](float scale){
+            const auto edge=radius*scale;
+            return juce::Rectangle<float>(centre.x-edge,centre.y-edge,edge*2,edge*2);
+        };
+        g.setColour(Colour(0xff0c0e10));g.fillEllipse(circle(1.f));
+        const auto cap=circle(.69f);
+        g.setGradientFill(ColourGradient(Colour(0xff3e4248),cap.getTopLeft(),
+                                        Colour(0xff1a1d21),cap.getBottomRight(),false));
+        g.fillEllipse(cap);
+        g.setColour(Colour(0xff535860));g.drawEllipse(cap,1.f);
+        const auto angle=start+position*(end-start),ring=radius*.86f;
+        const auto weight=jlimit(1.25f,3.f,radius*.105f);
+        const auto drawArc=[&](float limit,Colour colour){
+            if(limit<=start)return;
+            Path arc;arc.addCentredArc(centre.x,centre.y,ring,ring,0,start,limit,true);
+            g.setColour(colour);g.strokePath(arc,PathStrokeType(weight,PathStrokeType::curved,PathStrokeType::rounded));
+        };
+        drawArc(end,Colour(0xff424953));
+        drawArc(angle,slider.findColour(Slider::rotarySliderFillColourId));
+        g.setColour(Colour(0xffe9edf2));
+        g.drawLine(centre.x+std::sin(angle)*radius*.28f,centre.y-std::cos(angle)*radius*.28f,
+                   centre.x+std::sin(angle)*radius*.55f,centre.y-std::cos(angle)*radius*.55f,weight);
     }
 };
 struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
@@ -2516,8 +2532,13 @@ public:
             const bool deckBankPicker=navigation&&booth->midiPicker.isVisible()&&hovered>=0
                 &&booth->midiPicker.entries[static_cast<size_t>(hovered)].target=="midi:d0.loop-half"
                 &&!deck.hot[0].isShowing();
+            auto& level=booth->channels[0].fader;
+            booth->midiPicker.hoverAt(booth->getLocalArea(&level,level.getLocalBounds()).getCentre());
+            const int levelEntry=booth->midiPicker.hovered;
+            const bool levelPicker=level.getSliderStyle()==Slider::RotaryVerticalDrag&&levelEntry>=0
+                &&booth->midiPicker.entries[static_cast<size_t>(levelEntry)].target=="mx@djm-a9:ch0.fader";
             booth->midiPicker.keyPressed(KeyPress(KeyPress::escapeKey));
-            const bool pass=highlighted&&noAction&&bound&&learnSilent&&acts&&cancel&&colorPicker&&deckBankPicker;syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"midiDeviceOpened",false},{"hoverHighlight",highlighted},{"pickDoesNotChangeControl",noAction},{"mappingLearned",bound},{"learnDoesNotChangeControl",learnSilent},{"mappedControlWorks",acts},{"escapeCancels",cancel},{"soundColorPicker",colorPicker},{"deckBankPicker",deckBankPicker},{"automaticTestProfile",temporaryTestProfile.getFullPathName()}}));if(!pass)setApplicationReturnValue(1);quit();return;
+            const bool pass=highlighted&&noAction&&bound&&learnSilent&&acts&&cancel&&colorPicker&&deckBankPicker&&levelPicker;syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"midiDeviceOpened",false},{"hoverHighlight",highlighted},{"pickDoesNotChangeControl",noAction},{"mappingLearned",bound},{"learnDoesNotChangeControl",learnSilent},{"mappedControlWorks",acts},{"escapeCancels",cancel},{"soundColorPicker",colorPicker},{"deckBankPicker",deckBankPicker},{"channelLevelPicker",levelPicker},{"automaticTestProfile",temporaryTestProfile.getFullPathName()}}));if(!pass)setApplicationReturnValue(1);quit();return;
         }
         if(args.size()==2&&args[0]=="--midi-profile-reload-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());
@@ -2722,11 +2743,16 @@ public:
                 const std::array<Component*,10> toolbar{&booth->heading,&booth->programmeButton,&booth->recordButton,&booth->takeButton,&booth->midiButton,&booth->fxButton,&booth->layoutButton,&booth->audioSettingsButton,&booth->libraryButton,&booth->audioSummary};
                 bool valid=true;for(size_t i=0;i<toolbar.size();++i){valid&=booth->getLocalBounds().contains(toolbar[i]->getBounds())&&!toolbar[i]->getBounds().isEmpty();for(size_t j=i+1;j<toolbar.size();++j)valid&=!toolbar[i]->getBounds().intersects(toolbar[j]->getBounds());}
                 int minFaderHeight=booth->channels[0].fader.getHeight();
-                bool retryPlacement=true,deckPanels=true;
+                bool retryPlacement=true,deckPanels=true,rotaryChannelLevels=true;
                 int primaryWidth=size.x,primaryHeight=size.y,bankWidth=size.x;
                 for(size_t i=0;i<(single?1u:4u);++i){auto& d=booth->decks[i];auto& c=booth->channels[i];valid&=d.wave.getHeight()>=20&&c.fader.getHeight()>=32&&d.getLocalBounds().contains(d.wave.getBounds())&&c.getLocalBounds().contains(c.fader.getBounds());
                     minFaderHeight=juce::jmin(minFaderHeight,c.fader.getHeight());
                     valid&=c.meter.getHeight()==c.fader.getHeight()&&!c.fader.getBounds().intersects(c.meter.getBounds());
+                    rotaryChannelLevels&=c.fader.getWidth()==c.fader.getHeight()&&c.fader.getDoubleClickReturnValue()==1.
+                        &&c.levelLabel.getText()=="LEVEL"&&!c.levelLabel.getBounds().intersects(c.fader.getBounds());
+                    for(auto* knob:{&c.fader,&c.trim,&c.hi,&c.mid,&c.low,&c.filter})
+                        rotaryChannelLevels&=knob->getSliderStyle()==Slider::RotaryVerticalDrag
+                            &&c.getLocalBounds().contains(knob->getBounds())&&!knob->getBounds().intersects(c.cue.getBounds());
                     if(d.gridOpen)valid&=d.grid.constant.getWidth()>=40&&d.grid.getLocalBounds().contains(d.grid.constant.getBounds());
                     const std::array<Component*,4> footer{&booth->mt[i],&booth->rate[i],&booth->tempoReset[i],&booth->tempoRange[i]};
                     for(size_t x=0;x<footer.size();++x){
@@ -2774,7 +2800,7 @@ public:
                     d.showTransferRetry(false);
                     retryPlacement&=d.metadata.getBounds()==fullStatus;
                 }
-                valid&=retryPlacement&&deckPanels&&primaryWidth>=42&&primaryHeight>=32;
+                valid&=retryPlacement&&deckPanels&&rotaryChannelLevels&&primaryWidth>=42&&primaryHeight>=32;
                 valid&=booth->getLocalBounds().contains(booth->library.getBounds())&&booth->getLocalBounds().contains(booth->outputDevice.getBounds());
                 if(booth->library.isVisible()){
                     const auto& table=booth->library.table;
@@ -2785,7 +2811,7 @@ public:
                     const auto snapshot=grid?out.withFileExtension("png"):out.getSiblingFile(out.getFileNameWithoutExtension()+"-library-fx.png");
                     FileOutputStream png(snapshot);PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
                 }
-                pass&=valid;rows.add(syzygy::object({{"fx",effects},{"width",size.x},{"height",size.y},{"single",single},{"grid",grid},{"library",library},{"pass",valid},{"waveHeight",booth->decks[0].wave.getHeight()},{"faderHeight",minFaderHeight},{"retryPlacement",retryPlacement},{"deckPanels",deckPanels},{"primaryWidth",primaryWidth},{"primaryHeight",primaryHeight},{"bankWidth",bankWidth}}));
+                pass&=valid;rows.add(syzygy::object({{"fx",effects},{"width",size.x},{"height",size.y},{"single",single},{"grid",grid},{"library",library},{"pass",valid},{"waveHeight",booth->decks[0].wave.getHeight()},{"faderHeight",minFaderHeight},{"rotaryChannelLevels",rotaryChannelLevels},{"retryPlacement",retryPlacement},{"deckPanels",deckPanels},{"primaryWidth",primaryWidth},{"primaryHeight",primaryHeight},{"bankWidth",bankWidth}}));
             }
             auto& deck=booth->decks[0];
             booth->singleDeck=false;
