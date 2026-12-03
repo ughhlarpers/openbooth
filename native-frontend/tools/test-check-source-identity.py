@@ -60,6 +60,49 @@ class IdentityDigestMapTests(unittest.TestCase):
         self.assertNotIn('files.allowed/track.js', fields)
         self.assertNotIn('files.allowed/upper.js', fields)
 
+    def test_empty_key_wrapper_does_not_exempt_nested_digest_maps(self):
+        evidence = {
+            'sourceFiles': {'root.js': DIGEST},
+            '': {'files': {'files/nested.js': DIGEST}, 'sourceFiles': {'files/nested2.js': DIGEST}},
+        }
+        (self.root / 'build-evidence.json').write_text(json.dumps(evidence), encoding='utf-8')
+
+        process, data = self.scan()
+        self.assertEqual(process.returncode, 1)
+        fields = {row['field'] for row in data['matches'] if 'field' in row}
+        self.assertIn('files.files/nested.js', fields)
+        self.assertIn('sourceFiles.files/nested2.js', fields)
+        self.assertNotIn('sourceFiles.root.js', fields)
+
+    def test_nonstandard_constants_fall_back_to_raw_scan(self):
+        for index, constant in enumerate(['NaN', 'Infinity', '-Infinity']):
+            folder = self.root / f'constant-{index}'
+            folder.mkdir()
+            (folder / 'build-evidence.json').write_text(
+                '{"sourceFiles":{"allowed/track.js":"' + DIGEST + '"},"stage":' + constant + '}',
+                encoding='utf-8')
+
+        process, data = self.scan()
+        self.assertEqual(process.returncode, 1)
+        files = {row['file']: row for row in data['matches']}
+        for index in range(3):
+            name = f'constant-{index}/build-evidence.json'
+            self.assertIn(name, files)
+            self.assertIn('lines', files[name])
+
+    def test_duplicate_keys_fall_back_to_raw_scan(self):
+        (self.root / 'duplicate').mkdir()
+        (self.root / 'duplicate' / 'build-evidence.json').write_text(
+            '{"stage":"' + LABEL + '","stage":"clean","sourceFiles":{"allowed/track.js":"' + DIGEST + '"}}',
+            encoding='utf-8')
+
+        process, data = self.scan()
+        self.assertEqual(process.returncode, 1)
+        files = {row['file']: row for row in data['matches']}
+        self.assertIn('duplicate/build-evidence.json', files)
+        self.assertIn('lines', files['duplicate/build-evidence.json'])
+
+
     def test_valid_digest_maps_with_clean_text_pass(self):
         evidence = {
             'sourceFiles': {'allowed/track.js': DIGEST},

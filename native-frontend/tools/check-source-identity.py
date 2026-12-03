@@ -12,6 +12,10 @@ import re
 SHA256_RE = re.compile(r'^[0-9a-fA-F]{64}$')
 
 
+def reject_nonstandard_constant(value):
+    raise ValueError('nonstandard JSON constant ' + value)
+
+
 def evidence_matches(relative, text, patterns):
     """Scan build evidence, skipping only validated digest-map values."""
     def unique_pairs(pairs):
@@ -23,7 +27,8 @@ def evidence_matches(relative, text, patterns):
         return result
 
     try:
-        data = json.loads(text, object_pairs_hook=unique_pairs)
+        data = json.loads(text, object_pairs_hook=unique_pairs,
+                          parse_constant=reject_nonstandard_constant)
     except (ValueError, TypeError):
         return None
     rows = []
@@ -31,7 +36,7 @@ def evidence_matches(relative, text, patterns):
     def hit(value):
         return any(pattern.search(value) for pattern in patterns)
 
-    def walk(value, field, digest_map=False):
+    def walk(value, field, depth, digest_map=False):
         if isinstance(value, dict):
             for key, child in value.items():
                 key_field = f'{field}.{key}' if field else key
@@ -40,16 +45,16 @@ def evidence_matches(relative, text, patterns):
                 if digest_map:
                     if isinstance(child, str) and SHA256_RE.fullmatch(child):
                         continue
-                    walk(child, key_field, False)
+                    walk(child, key_field, depth + 1, False)
                 else:
-                    walk(child, key_field, not field and key in ('sourceFiles', 'files'))
+                    walk(child, key_field, depth + 1, depth == 0 and key in ('sourceFiles', 'files'))
         elif isinstance(value, list):
             for index, item in enumerate(value):
-                walk(item, f'{field}[{index}]', False)
+                walk(item, f'{field}[{index}]', depth + 1, False)
         elif isinstance(value, str) and hit(value):
             rows.append({'file': relative, 'field': field or '<root>'})
 
-    walk(data, '', False)
+    walk(data, '', 0, False)
     return rows
 
 
