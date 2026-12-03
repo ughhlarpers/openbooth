@@ -1352,7 +1352,7 @@ public:
     void initialise(const String& commandLine) override {
         StringArray args;args.addTokens(commandLine,true);args.trim();for(auto& a:args)a=a.unquoted();
         // Explicit acceptance modes never fall through to the user's profile.
-        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--wave-columns","--wave-raster-tests","--wave-window-profile","--library-window-profile","--library-source-profile"};
+        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--wave-columns","--wave-raster-tests","--file-picker-test","--wave-window-profile","--library-window-profile","--library-source-profile"};
         if(!args.isEmpty()&&acceptanceModes.contains(args[0])&&SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","").isEmpty()){
             temporaryTestProfile=File::getSpecialLocation(File::tempDirectory).getChildFile("SyzygyNative-acceptance-"+Uuid().toString());
             if(temporaryTestProfile.createDirectory().failed()){setApplicationReturnValue(1);quit();return;}
@@ -2434,7 +2434,17 @@ public:
             const File out(args[1]);Timer::callAfterDelay(30000,[this,out]{
                 syzygy::writeJson(out,syzygy::object({{"nativeJUCE",true},{"chromium",false},{"audioDeviceOpened",false}}));quit();});
         }
-        if(args.size()>=2 && (args[0]=="--capture" || args[0]=="--capture-render" || args[0]=="--capture-four")) {
+        if(args.size()==2 && args[0]=="--file-picker-test"){
+        auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);
+        auto finished=std::make_shared<std::atomic_bool>(false);
+        auto finish=[this,booth,out,finished](const String& status){if(finished->exchange(true))return;const auto& track=booth->decks[0].track;Array<var> errors;if(!track)errors.add(booth->decks[0].wave.status);
+            syzygy::writeJson(out,syzygy::object({{"status",status},{"loaded",track!=nullptr},{"source",track?track->source.getFullPathName():String{}},{"duration",track?track->duration:0.},{"sampleRate",track?track->sampleRate:0.},{"channels",track?track->channels:0},{"errors",errors}}));
+            if(status!="PASS")setApplicationReturnValue(1);quit();};
+        booth->afterLoad=[booth,finish]{finish(booth->decks[0].track?"PASS":"FAIL");};
+        Timer::callAfterDelay(20000,[finish]{finish("FAIL");});
+        Timer::callAfterDelay(1000,[booth]{booth->decks[0].load.onClick();});return;
+    }
+    if(args.size()>=2 && (args[0]=="--capture" || args[0]=="--capture-render" || args[0]=="--capture-four")) {
             probe=std::make_unique<EventLoopProbe>();
             auto* booth=static_cast<Booth*>(window->getContentComponent());const File image(args[1]);
             const auto capture=[this,booth,image] {
