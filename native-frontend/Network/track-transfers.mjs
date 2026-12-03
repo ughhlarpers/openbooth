@@ -88,7 +88,7 @@ export class TrackTransfers {
         if(d.closed||this.closed){await s.handle.close();await fs.rm(s.partial,{force:true});return;}
         this.receiving.set(id,s);d.parts.set(kind,s);this.control(d.peer,{t:'track-read',v:1,id,kind,identity:offer.identity,analysisHash:offer.analysisHash});
       }this.arm();
-    }catch(e){await this.failDownload(key,e.message);}
+    }catch(e){if(this.downloads.get(key)===d)await this.failDownload(key,e.message);}
   }
   message(peer,m){
     if(typeof m?.t!=='string'||!m.t.startsWith('track-'))return false;
@@ -151,6 +151,7 @@ export class TrackTransfers {
   }
   writeChunk(s,bytes){
     const {id,peer}=s;
+    const attempt=this.downloads.get(s.key);
     s.queue=s.queue.then(async()=>{
       if(s.closed||this.closed)return;let at=0;
       while(at<bytes.length){const {bytesWritten}=await s.handle.write(bytes,at,bytes.length-at,s.written+at);if(!bytesWritten)throw Error('Cannot write temporary track');at+=bytesWritten;}
@@ -158,12 +159,15 @@ export class TrackTransfers {
       if(s.written===s.size){
         if(s.hash.digest('hex')!==s.expected)throw Error('Track checksum mismatch');
         await s.handle.close();s.handle=null;await fs.rename(s.partial,s.file);s.done=true;this.receiving.delete(id);
-        const d=this.downloads.get(s.key);if(d&&!d.closed&&d.parts.size===2&&[...d.parts.values()].every(p=>p.done)){
-          const item={manifest:d.manifest,source:d.parts.get('audio').file,analysis:d.parts.get('analysis').file,directory:d.directory,elapsedMs:performance.now()-d.started,reusedAudio:!!d.reusedAudio};
+        // A cancelled attempt can still finish a pending disk operation after
+        // reconnect. Only the attempt that queued the write can publish it.
+        if(s.closed||this.closed||this.downloads.get(s.key)!==attempt)return;
+        if(attempt.parts.size===2&&[...attempt.parts.values()].every(p=>p.done)){
+          const item={manifest:attempt.manifest,source:attempt.parts.get('audio').file,analysis:attempt.parts.get('analysis').file,directory:attempt.directory,elapsedMs:performance.now()-attempt.started,reusedAudio:!!attempt.reusedAudio};
           this.completed.set(s.key,item);this.downloads.delete(s.key);this.ready(item,false);
         }
       }this.control(peer,{t:'track-ack',id,offset:s.written});this.disarm();
-    }).catch(e=>{this.task(this.failDownload(s.key,e.message));});
+    }).catch(e=>{if(this.downloads.get(s.key)===attempt)this.task(this.failDownload(s.key,e.message));});
   }
   ready(item,cached){this.emit({t:'track-ready',...item.manifest,source:item.source,analysis:item.analysis,cached,reusedAudio:!!item.reusedAudio,elapsedMs:cached?0:item.elapsedMs,receivedBytes:this.receivedBytes,sentBytes:this.sentBytes,highWaterBytes:this.highWaterBytes});}
   async stopSend(id){const s=this.sending.get(id);if(!s)return;s.closed=true;this.sending.delete(id);clearTimeout(s.paceTimer);s.paceResolve?.();s.paceTimer=s.paceResolve=null;this.disarm();if(s.handle){await s.handle.close().catch(()=>{});s.handle=null;}}
