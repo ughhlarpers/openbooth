@@ -113,7 +113,7 @@ void Booth::sharedTrackEvent(const var& event){
             if(p.key!=key){publications.push_back(std::move(p));continue;}
             if(!owner||decks[p.deck].generation!=p.generation)continue;
             if(p.staged){
-                if(!p.staged()||!canCommitStagedReplacement(p.deck))continue;
+                if(!p.staged()||!canCommitStagedReplacement(p.deck)||!admitDecodedTrack(p.deck,*owner))continue;
             }else localPreparing[p.deck]=false;
             const auto deck=static_cast<int>(p.deck);
             if(!shared->loadTrack(deck,owner->identity,owner->duration,owner->analysisHash,p.at,p.cuePoint,p.loop)){

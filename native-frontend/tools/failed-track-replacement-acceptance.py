@@ -15,6 +15,8 @@ import wave
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--exe', type=Path, required=True)
 parser.add_argument('--out', type=Path, required=True)
+parser.add_argument('--aggregate-memory', action='store_true',
+                    help='Exercise real engine admission with 128 and 400 MiB decoded tracks')
 args = parser.parse_args()
 exe = args.exe.resolve(strict=True)
 out = args.out.resolve()
@@ -36,8 +38,22 @@ def preparation(name, bpm, cue):
                 variable=False, beats=[], hotCues=[dict(hotCue=1, timeSec=cue)],
                 threeBand=base64.b64encode(bytes((25,50,75))*1800).decode())
 
+def sized_audio(name, decoded_mib):
+    file = out / (name + '.wav')
+    # PCM16 on disk, Float32 in the source engine. Generate in bounded chunks.
+    block = struct.pack('<hh', 2000, -2000) * (1024 * 128)
+    with wave.open(str(file), 'wb') as wav:
+        wav.setparams((2, 2, 192000, 0, 'NONE', 'not compressed'))
+        for _ in range(decoded_mib):
+            wav.writeframesraw(block)
+    with file.open('rb') as stream:
+        return file, hashlib.file_digest(stream, 'sha256').hexdigest()
+
 original, original_id = tone('original', 220)
 replacement, replacement_id = tone('replacement', 330)
+if args.aggregate_memory:
+    other, other_id = sized_audio('other-deck', 128)
+    large, large_id = sized_audio('large-replacement', 400)
 missing = out / 'missing.wav'
 corrupt = out / 'corrupt.wav'
 corrupt.write_bytes(b'truncated audio file')
@@ -51,8 +67,9 @@ with wave.open(str(too_short), 'wb') as wav:
     wav.writeframes(struct.pack('<hhhhhh', 1000, -1000, 500, -500, 300, -300))
 state = out / 'probe.json'
 config = out / 'probe-config.json'
+duration = 38000 if args.aggregate_memory else 18000
 config.write_text(json.dumps(dict(service='http://127.0.0.1:1', offlineSolo=True,
-                                  sharedTracks=True, sourceSoftware=True, durationMs=18000)))
+                                  sharedTracks=True, sourceSoftware=True, durationMs=duration)))
 proc = subprocess.Popen([str(exe), '--shared-mixer-probe', str(config), str(state)],
                         env={**os.environ, 'SYZYGY_NATIVE_PREVIEW_HOME':str(out / 'profile')},
                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -151,7 +168,28 @@ try:
     assert recovered['gridBpm']==126 and recovered['cueBank'][0]['timeSec']==2.25
     assert recovered['nativeTrackId']!=saved['nativeTrackId']
     checks['newestValidReplacementWins'] = True
-    final = wait('Take finalized', lambda r:r['status']=='CAPTURED', 22)
+    if args.aggregate_memory:
+        issue(dict(load(other, preparation('Other deck', 125., 1.5)), deck=1))
+        wait('128 MiB deck ready', lambda r:r['decks'][1]['ready'] and r['decks'][1]['identity']==other_id, 15)
+        issue(dict(t='play', deck=1))
+        playing = wait('Other deck playing', lambda r:r['decks'][1]['nativePlaying'])
+        other_native_id = playing['decks'][1]['nativeTrackId']
+        retained = {field:deck(playing)[field] for field in fields}
+        issue(load(large, preparation('Large replacement', 131., 2.)))
+        rejected = wait('Aggregate admission decision',
+                        lambda r:'Cannot load track' in r['message'] or 'Deck buffering stopped' in r['message'], 15)
+        checks['aggregateDecision'] = dict(message=rejected['message'], identity=deck(rejected)['identity'],
+                                           nativeTrackId=deck(rejected)['nativeTrackId'])
+        assert 'deck audio memory' in rejected['message'], checks['aggregateDecision']
+        assert deck(rejected)['ready'] and all(deck(rejected)[field]==retained[field] for field in fields), rejected
+        assert rejected['decks'][1]['nativePlaying'] and rejected['decks'][1]['nativeTrackId']==other_native_id
+        issue(dict(t='unload', deck=1))
+        wait('Other deck ejected', lambda r:not r['decks'][1]['identity'])
+        issue(load(large, preparation('Large replacement', 131., 2.)))
+        retried = deck(wait('400 MiB track ready after eject', lambda r:deck(r)['ready'] and deck(r)['identity']==large_id, 15))
+        assert retried['gridBpm']==131 and retried['cueBank'][0]['timeSec']==2.
+        checks['aggregateRetryAfterEject'] = True
+    final = wait('Take finalized', lambda r:r['status']=='CAPTURED', duration/1000+4)
     assert proc.wait(timeout=5)==0 and not final['audioDeviceOpened']
     assert final['recordingReport']['status']=='PASS' and final['recordingReport']['droppedFrames']==0
     wav = (out / 'probe.wav').read_bytes()
