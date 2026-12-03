@@ -58,6 +58,27 @@ jobs:
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           python native-frontend/tools/solo-cue-persistence-acceptance.py --exe "$exe" --out ci-evidence/solo-cues
           exit $LASTEXITCODE
+      - name: Verify multiple MIDI inputs and reconnect preferences
+        run: |
+          New-Item -ItemType Directory -Path ci-evidence/midi | Out-Null
+          $evidence = (Resolve-Path ci-evidence/midi).Path
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          foreach ($mode in @('--midi-inputs-test', '--club-midi-test')) {
+            $name = $mode.TrimStart('-')
+            $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path $evidence "$name-profile"
+            $out = Join-Path $evidence "$name.json"
+            $proc = Start-Process -FilePath $exe -ArgumentList @($mode, ('"' + $out + '"')) -WindowStyle Hidden -PassThru
+            if (-not $proc.WaitForExit(30000)) {
+              $proc.Kill()
+              throw "$name exceeded 30 seconds"
+            }
+            if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
+            $result = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
+            if ($result.status -ne 'PASS' -or $result.midiDeviceOpened -isnot [bool] -or $result.midiDeviceOpened -or
+                $result.audioDeviceOpened -isnot [bool] -or $result.audioDeviceOpened) {
+              throw "$name did not verify MIDI behavior in software"
+            }
+          }
       - name: Verify compact and standard mixer layouts
         run: |
           New-Item -ItemType Directory -Path ci-evidence/layout | Out-Null
@@ -94,6 +115,16 @@ jobs:
               throw "Missing recording status check: $field"
             }
           }
+      - name: Verify recording folder recovery and saved WAV audio
+        run: |
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          python native-frontend/tools/recording-folder-acceptance.py --exe "$exe" --out ci-evidence/recording-folder
+          exit $LASTEXITCODE
+      - name: Verify USB waveform reuse and read-only library fallback
+        run: |
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          python native-frontend/tools/onelibrary-acceptance.py --exe "$exe" --out ci-evidence/usb --plain-only
+          exit $LASTEXITCODE
       - name: Verify two native booths over direct loopback
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
@@ -105,6 +136,16 @@ jobs:
           python native-frontend/tools/room-entry-acceptance.py --exe "$exe" --out ci-evidence/room-entry --source-software
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/room-exit-acceptance.py --exe "$exe" --out ci-evidence/room-exit --source-software
+          exit $LASTEXITCODE
+      - name: Verify playback during a remote unprepared track load
+        run: |
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          python native-frontend/tools/mixed-analysis-playback-acceptance.py --exe "$exe" --out ci-evidence/room-analysis --expect-progress
+          exit $LASTEXITCODE
+      - name: Verify headphone isolation and succession in a four-DJ room
+        run: |
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          python native-frontend/tools/four-dj-acceptance.py --exe "$exe" --out ci-evidence/four-dj --source-software --relay --verify-private-cue
           exit $LASTEXITCODE
       - name: Check native peer setup and reconnect ordering
         run: node --test native-frontend/Network/direct-room.test.mjs
@@ -126,4 +167,9 @@ jobs:
             ci-evidence/room-exit/result.json
             ci-evidence/decoder/result.json
             ci-evidence/solo-cues/*.json
+            ci-evidence/midi/*.json
+            ci-evidence/recording-folder/*.json
+            ci-evidence/usb/result.json
+            ci-evidence/room-analysis/result.json
+            ci-evidence/four-dj/result.json
           retention-days: 7
