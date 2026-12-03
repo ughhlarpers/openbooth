@@ -46,7 +46,47 @@ juce::var journalTests(){juce::Array<juce::var> rows;
     run("Master Tempo authors, duplicates and snapshots converge",[&]{const auto make=[&](juce::String peer,int seq,double at,int value){auto e=fact(peer,seq,at,value);e.getDynamicObject()->setProperty("path","deck3.masterTempo");e.getDynamicObject()->setProperty("ramp",0);return e;};const std::array<juce::var,4> events{make("aaaa",1,200,1),make("bbbb",1,150,0),make("aaaa",2,100,1),make("bbbb",2,150,1)};std::array<int,4> order{0,1,2,3};do{ControlJournal j;for(auto i:order)j.ingest(events[static_cast<size_t>(i)]);ControlJournal restored;for(const auto& e:j.snapshot())restored.ingest(e);restored.ingest(events[0]);const auto w=restored.winner("deck3.masterTempo");require(w["peer"].toString()=="bbbb"&&static_cast<int>(w["seq"])==2&&static_cast<int>(w["value"])==1,"Switch recovery changed winner");}while(std::next_permutation(order.begin(),order.end()));});
     run("Quantization setting validates atomic division and OFF state",[&]{ControlJournal j;for(int d=0;d<4;++d)for(int v=1;v<=12;++v){auto e=fact("aaaa",v,100,v);e.getDynamicObject()->setProperty("path","deck"+juce::String(d)+".quantize");e.getDynamicObject()->setProperty("ramp",0);require(j.ingest(e)==ControlJournal::Result::changed,"Quantization setting rejected");}for(const auto* path:{"deck4.quantize","deck0.quantize.extra","deck00.quantize","deck0.privateQuantize"})require(!sharedControlPath(path),"Invalid setting path admitted");require(!validSharedControlValue("deck0.quantize",0)&&!validSharedControlValue("deck0.quantize",13)&&!validSharedControlValue("deck0.quantize",1.5),"Invalid setting admitted");auto bad=fact("aaaa",99,100,4);bad.getDynamicObject()->setProperty("path","deck0.quantize");require(j.ingest(bad)==ControlJournal::Result::invalid,"Ramped setting admitted");});
     run("Quantization snapshot/replay keeps both division and OFF winner",[&]{const auto make=[&](juce::String peer,int seq,double at,int value){auto e=fact(peer,seq,at,value);e.getDynamicObject()->setProperty("path","deck0.quantize");e.getDynamicObject()->setProperty("ramp",0);return e;};const std::array<juce::var,3> events{make("aaaa",1,200,6),make("bbbb",1,150,11),make("aaaa",2,100,3)};std::array<int,3> order{0,1,2};do{ControlJournal j;for(int i:order)j.ingest(events[static_cast<size_t>(i)]);ControlJournal restored;for(const auto& e:j.snapshot())restored.ingest(e);restored.ingest(events[0]);const auto w=restored.winner("deck0.quantize");require(w["peer"].toString()=="bbbb"&&static_cast<int>(w["value"])==11,"Obsolete setting restored");}while(std::next_permutation(order.begin(),order.end()));});
-    run("Full shared control snapshot fits the receiver limit",[&]{ControlJournal j;juce::StringArray paths;for(int d=0;d<4;++d){for(const auto* field:{"trim","eqHi","eqMidHi","eqLo","color","fader"})paths.add("ch"+juce::String(d)+"."+field);paths.add("deck"+juce::String(d)+".masterTempo");paths.add("deck"+juce::String(d)+".jogMode");paths.add("deck"+juce::String(d)+".syncOn");paths.add("deck"+juce::String(d)+".quantize");}paths.add("session.masterDeck");for(const auto* path:fxControlPaths)paths.add(path);for(const auto* path:colorControlPaths)paths.add(path);for(const auto& path:paths)for(int author=0;author<=sharedControlAuthorLimit;++author){auto e=fact("p"+juce::String(author).paddedLeft('0',3),1,100,1);e.getDynamicObject()->setProperty("path",path);e.getDynamicObject()->setProperty("ramp",instantControlPath(path)?0:12);if(path=="fx.bpm")e.getDynamicObject()->setProperty("value",120);const auto result=j.ingest(e);require((result==ControlJournal::Result::invalid)==(author==sharedControlAuthorLimit),"Author bound changed");}require(j.snapshot().size()==sharedControlFactLimit,"Snapshot exceeds or fails to cover wire capacity");ControlJournal restored;for(const auto& e:j.snapshot())restored.ingest(e);require(restored.snapshot().size()==sharedControlFactLimit&&restored.current().size()==55&&j.snapshot(ControlJournal::SnapshotScope::legacy).size()==51*sharedControlAuthorLimit&&j.snapshot(ControlJournal::SnapshotScope::jogModes).size()==4*sharedControlAuthorLimit,"Capacity recovery dropped controls");});
+    run("Full shared control snapshot fits the receiver limit",[&]{
+        ControlJournal journal;
+        using Scope=ControlJournal::SnapshotScope;
+        juce::StringArray paths;
+        for(int deck=0;deck<4;++deck){
+            for(const auto* field:{"trim","eqHi","eqMidHi","eqLo","color","fader","xfassign"})
+                paths.add("ch"+juce::String(deck)+"."+field);
+            for(const auto* field:{"masterTempo","jogMode","syncOn","quantize"})
+                paths.add("deck"+juce::String(deck)+"."+field);
+        }
+        paths.add("session.masterDeck");
+        paths.add("xf.pos");
+        paths.add("xf.curve");
+        for(const auto* path:fxControlPaths)paths.add(path);
+        for(const auto* path:colorControlPaths)paths.add(path);
+        require(paths.size()*sharedControlAuthorLimit==sharedControlFactLimit,"Test coverage differs from receiver capacity");
+        for(const auto& path:paths)for(int author=0;author<=sharedControlAuthorLimit;++author){
+            auto event=fact("p"+juce::String(author).paddedLeft('0',3),1,100,path=="fx.bpm"?120:1);
+            event.getDynamicObject()->setProperty("path",path);
+            event.getDynamicObject()->setProperty("ramp",instantControlPath(path)?0:12);
+            const auto result=journal.ingest(event);
+            require((result==ControlJournal::Result::invalid)==(author==sharedControlAuthorLimit),"Author bound changed");
+        }
+        const auto snapshot=journal.snapshot();
+        require(snapshot.size()==sharedControlFactLimit,"Snapshot exceeds or fails to cover receiver capacity");
+        ControlJournal restored;
+        for(const auto& event:snapshot)
+            require(restored.ingest(event)!=ControlJournal::Result::invalid,"Snapshot recovery rejected an accepted fact");
+        require(restored.snapshot().size()==snapshot.size()&&restored.current().size()==paths.size(),"Capacity recovery dropped controls");
+
+        // Pre-crossfader peers and pre-jog-mode peers have separate capability flags.
+        const auto legacy=journal.snapshot(Scope::legacy,false);
+        require(legacy.size()==51*sharedControlAuthorLimit,"Legacy peer capacity changed");
+        for(const auto& event:legacy){
+            const auto path=event["path"].toString();
+            require(!crossfaderControlPath(path)&&!jogModePath(path),"Unsupported controls entered legacy snapshot");
+        }
+        require(journal.snapshot(Scope::legacy).size()==57*sharedControlAuthorLimit,"Crossfader-only snapshot lost facts");
+        require(journal.snapshot(Scope::all,false).size()==55*sharedControlAuthorLimit,"Jog-mode-only snapshot lost facts");
+        require(journal.snapshot(Scope::jogModes).size()==4*sharedControlAuthorLimit,"Jog-mode repair lost facts");
+    });
     run("Shared FX schema accepts exact units and rejects unknown/private values",[&]{ControlJournal j;for(const auto* path:fxControlPaths){auto e=fact("aaaa",1,100,juce::String(path)=="fx.bpm"?120:1);e.getDynamicObject()->setProperty("path",path);e.getDynamicObject()->setProperty("ramp",0);require(j.ingest(e)==ControlJournal::Result::changed,"FX field rejected");}const auto reject=[&](const char* path,double v){auto e=fact("aaaa",2,200,v);e.getDynamicObject()->setProperty("path",path);e.getDynamicObject()->setProperty("ramp",0);require(j.ingest(e)==ControlJournal::Result::invalid,"Malformed FX value accepted");};reject("fx.select",17);reject("fx.select",.5);reject("fx.beats",.3);reject("fx.depth",1.1);reject("fx.time",-.1);reject("fx.on",.5);reject("fx.bpm",0);reject("fx.source",4);reject("fx.assign",17);reject("fx.assign",3.5);reject("fx.privateCue",1);require(j.current().size()==12,"FX field count changed");});
     run("Atomic FX assignment retains ordering through snapshot replay",[&]{const auto make=[&](juce::String peer,int seq,double at,int mask){auto e=fact(peer,seq,at,mask);e.getDynamicObject()->setProperty("path","fx.assign");e.getDynamicObject()->setProperty("ramp",0);return e;};const std::array<juce::var,3> events{make("aaaa",1,200,16),make("bbbb",1,150,3),make("aaaa",2,100,8)};std::array<int,3> order{0,1,2};do{ControlJournal j;for(int i:order)j.ingest(events[static_cast<size_t>(i)]);ControlJournal restored;for(const auto& e:j.snapshot())restored.ingest(e);restored.ingest(events[0]);const auto w=restored.winner("fx.assign");require(w["peer"].toString()=="bbbb"&&static_cast<int>(w["value"])==3,"Obsolete master assignment reappeared");}while(std::next_permutation(order.begin(),order.end()));});
     run("Sound Color FX validates off and selected types without private paths",[&]{ControlJournal j;for(int type=-1;type<=5;++type){auto e=fact("aaaa",type+2,100,type);e.getDynamicObject()->setProperty("path","scfx.type");e.getDynamicObject()->setProperty("ramp",0);require(j.ingest(e)==ControlJournal::Result::changed,"Color selection rejected");}for(const auto* path:colorControlPaths){auto e=fact("bbbb",1,200,.5);e.getDynamicObject()->setProperty("path",path);e.getDynamicObject()->setProperty("ramp",0);require((j.ingest(e)==ControlJournal::Result::invalid)==(juce::String(path)=="scfx.type"),"Color scalar validation failed");}require(!validColorValue("scfx.type",6)&&!validColorValue("scfx.type",-2)&&!validColorValue("scfx.param",1.1)&&!validColorValue("scfx.on",1),"Unsupported Color value accepted");});
