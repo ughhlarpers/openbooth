@@ -899,7 +899,12 @@ public:
     ThreadPool analysisJobs{1};
     ThreadPool saves{1};
     CallbackTimer gridSaveTimer,quantizationSaveTimer;
-    std::map<String,std::pair<File,var>> pendingGridSaves;
+    struct GridSave {
+        File path;
+        std::shared_ptr<const syzygy::Grid> grid;
+        bool queued=false;
+    };
+    std::map<String,GridSave> pendingGridSaves;
     std::map<String,syzygy::SoloCues> sessionSoloCueEdits;
     std::array<double,4> midiGridAt{};
     std::shared_ptr<std::atomic_bool> closing=std::make_shared<std::atomic_bool>(false);
@@ -1339,14 +1344,52 @@ public:
     }
     File gridPath(const String& identity){const auto home=SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","");
         const auto folder=(home.isEmpty()?File::getSpecialLocation(File::userApplicationDataDirectory):File(home)).getChildFile("SyzygyNativePreview/grids-v1");return folder.getChildFile(identity+".json");}
-    void saveGrid(size_t i){if(sharedTrackMode()||!decks[i].track)return;const auto path=gridPath(decks[i].track->soloIdentity());const auto g=decks[i].grid.value;Array<var> beats;for(auto b:g.beats)beats.add(b);
-        const auto value=syzygy::object({{"bpm",g.bpm},{"origin",g.origin},{"variable",g.variable},{"beats",beats}});
-        pendingGridSaves[path.getFullPathName()]={path,value};if(!gridSaveTimer.isTimerRunning())gridSaveTimer.startTimer(100);}
-    void flushGridSaves(){gridSaveTimer.stopTimer();auto pending=std::move(pendingGridSaves);pendingGridSaves.clear();for(const auto& [key,item]:pending){const auto path=item.first;const auto value=item.second;
-        saves.addJob(new Job([path,value,safe=Component::SafePointer<Booth>(this)]{try{if(path.getParentDirectory().createDirectory().failed())throw std::runtime_error("Cannot create grid cache directory");TemporaryFile temporary(path);syzygy::writeJson(temporary.getFile(),value);if(!temporary.overwriteTargetFileWithTemporary())throw std::runtime_error("File replacement failed");}
-            catch(const std::exception& e){const String error=e.what();MessageManager::callAsync([safe,error]{if(safe&&!safe->closing->load())safe->status.setText("Grid applied, but could not save it: "+error,dontSendNotification);});}}),true);}}
-    std::optional<syzygy::Grid> savedGrid(const Track& track){const auto path=gridPath(track.soloIdentity());if(!path.existsAsFile())return {};
-        try{const auto v=syzygy::readJson(path);const double bpm=v["bpm"],origin=v["origin"];if(!std::isfinite(bpm)||bpm<20||bpm>400||!std::isfinite(origin))return {};
+    void saveGrid(size_t i){
+        if(sharedTrackMode()||!decks[i].track)return;
+        const auto path=gridPath(decks[i].track->soloIdentity());
+        pendingGridSaves[path.getFullPathName()]={path,std::make_shared<const syzygy::Grid>(decks[i].grid.value)};
+        if(!gridSaveTimer.isTimerRunning())gridSaveTimer.startTimer(100);
+    }
+    void flushGridSaves(){
+        gridSaveTimer.stopTimer();
+        for(auto& [key,item]:pendingGridSaves){
+            if(item.queued)continue;
+            item.queued=true;
+            saves.addJob(new Job([path=item.path,grid=item.grid,safe=Component::SafePointer<Booth>(this)]{
+                String error;
+                try{
+                    if(path.getParentDirectory().createDirectory().failed())throw std::runtime_error("Cannot create grid cache directory");
+                    Array<var> beats;
+                    beats.ensureStorageAllocated(static_cast<int>(grid->beats.size()));
+                    for(const auto beat:grid->beats)beats.add(beat);
+                    const auto value=syzygy::object({{"bpm",grid->bpm},{"origin",grid->origin},{"variable",grid->variable},{"beats",beats}});
+                    TemporaryFile temporary(path);
+                    syzygy::writeJson(temporary.getFile(),value);
+                    if(!temporary.overwriteTargetFileWithTemporary())throw std::runtime_error("File replacement failed");
+                }catch(const std::exception& e){error=e.what();}
+                MessageManager::callAsync([safe,path,grid,error]{
+                    if(!safe||safe->closing->load())return;
+                    const auto pending=safe->pendingGridSaves.find(path.getFullPathName());
+                    // A completed write only retires its own edit. A newer edit
+                    // remains authoritative even if its write has not started.
+                    if(pending==safe->pendingGridSaves.end()||pending->second.grid!=grid)return;
+                    if(error.isEmpty())safe->pendingGridSaves.erase(pending);
+                    else safe->status.setText("Grid applied, but could not save it: "+error,dontSendNotification);
+                });
+            }),true);
+        }
+    }
+    static bool validSavedGridTiming(double bpm,double origin){
+        return std::isfinite(bpm)&&bpm>=20&&bpm<=400&&std::isfinite(origin);
+    }
+    std::optional<syzygy::Grid> savedGrid(const Track& track){
+        const auto path=gridPath(track.soloIdentity());
+        if(const auto pending=pendingGridSaves.find(path.getFullPathName());pending!=pendingGridSaves.end()){
+            const auto& grid=*pending->second.grid;
+            return validSavedGridTiming(grid.bpm,grid.origin)?std::optional{grid}:std::nullopt;
+        }
+        if(!path.existsAsFile())return {};
+        try{const auto v=syzygy::readJson(path);const double bpm=v["bpm"],origin=v["origin"];if(!validSavedGridTiming(bpm,origin))return {};
             syzygy::Grid g{bpm,origin,{},static_cast<bool>(v["variable"])};if(auto* b=v["beats"].getArray())for(const auto& x:*b){const double n=x;if(!std::isfinite(n)||(!g.beats.empty()&&n<=g.beats.back()))return {};g.beats.push_back(n);}
             return g;
         }catch(...) {return {};}}
@@ -2807,9 +2850,48 @@ public:
                     d.transport(1.25,false,true);d.positionNow=[&d]{return d.wave.position;};d.quantize.setToggleState(false,dontSendNotification);d.manualIn();d.setPosition(3.5);d.manualOut();const bool loop=d.wave.loopActive&&d.wave.loopStart==1.25&&d.wave.loopEnd==3.5;
                     d.reloop();d.setPosition(5);d.reloop();const bool reloop=d.wave.loopActive&&d.wave.loopStart==1.25&&d.wave.loopEnd==3.5;d.manualIn();const auto point=d.wave.loopStart;const auto count=booth->transportCommands;d.wave.beginAt(100);d.wave.dragTo(110);d.wave.endGesture();const bool boundary=std::abs(d.wave.loopStart-(point+10.*8/d.wave.getWidth()))<1e-8&&booth->transportCommands==count;d.manualIn();d.reloop();
                     d.grid.setGrid({120,0,{0,.5,1.1,1.9,2.7,3.6},true});d.jumpSize.setSelectedId(3,dontSendNotification);d.setPosition(.8);d.beatJump(1);const bool variable=std::abs(d.wave.position-1.5)<1e-9;d.beatJump(-1);const bool roundTrip=std::abs(d.wave.position-.8)<1e-9;
-                    for(int i=0;i<200;++i){d.grid.value.origin=i*.001;booth->saveGrid(0);}const bool coalesced=booth->pendingGridSaves.size()==1;booth->flushGridSaves();
-                    const bool pass=scrub&&release&&grid&&undo&&loop&&reloop&&boundary&&variable&&roundTrip&&coalesced;testTimer->stopTimer();Timer::callAfterDelay(400,[this,booth,out,pass,scrub,release,grid,undo,loop,reloop,boundary,variable,roundTrip,coalesced]{
-                        {FileOutputStream image(out.withFileExtension("png"));PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),image);}booth->stopAudio();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"scrubWithoutSeeks",scrub},{"scrubRelease",release},{"gridDragLiveWithoutTransport",grid},{"gridGestureUndo",undo},{"manualLoop",loop},{"reloopRetainsBounds",reloop},{"loopBoundaryDragWithoutSeeks",boundary},{"variableGridJump",variable&&roundTrip},{"gridSavesCoalesced",coalesced}}));if(!pass)setApplicationReturnValue(1);quit();});checks->stage=2;}
+                    auto& reloaded=booth->decks[1];reloaded.show(d.track);
+                    const auto gridFile=booth->gridPath(d.track->soloIdentity());
+                    gridFile.getParentDirectory().createDirectory();
+                    syzygy::writeJson(gridFile,syzygy::object({{"bpm",120},{"origin",0},{"variable",false}}));
+                    const auto writerGate=std::make_shared<WaitableEvent>();
+                    booth->saves.addJob(new Job([writerGate]{writerGate->wait(2000);}),true);
+                    for(int i=0;i<200;++i){d.grid.value.origin=i*.001;booth->saveGrid(0);}
+                    const auto recentOrigin=d.grid.value.origin;
+                    const bool coalesced=booth->pendingGridSaves.size()==1;
+                    booth->restoreGrid(1);
+                    const bool beforeFlush=reloaded.grid.value.origin==recentOrigin&&reloaded.grid.value.variable;
+                    booth->flushGridSaves();
+                    booth->restoreGrid(1);
+                    const bool whileWriting=reloaded.grid.value.origin==recentOrigin&&reloaded.grid.value.variable;
+                    const bool diskStillOld=static_cast<double>(syzygy::readJson(gridFile)["origin"])==0.;
+                    d.grid.later.onClick();
+                    const auto latestGrid=d.grid.value;
+                    booth->flushGridSaves();
+                    booth->restoreGrid(1);
+                    const bool newerWins=reloaded.grid.value.origin==latestGrid.origin&&reloaded.grid.value.beats==latestGrid.beats;
+                    writerGate->signal();
+                    const bool gesturesPass=scrub&&release&&grid&&undo&&loop&&reloop&&boundary&&variable&&roundTrip;
+                    testTimer->stopTimer();
+                    auto finish=[this,booth,out,gesturesPass,scrub,release,grid,undo,loop,reloop,boundary,variable,roundTrip,coalesced,beforeFlush,whileWriting,diskStillOld,newerWins,latestGrid]{
+                        const bool writesRetired=booth->pendingGridSaves.empty();
+                        auto& deck=booth->decks[1];
+                        deck.settingGrid=true;
+                        deck.grid.setGrid({});
+                        deck.settingGrid=false;
+                        booth->restoreGrid(1);
+                        const bool restoredFromDisk=writesRetired&&deck.grid.value.variable&&
+                            std::abs(deck.grid.value.origin-latestGrid.origin)<1.e-9&&deck.grid.value.beats.size()==latestGrid.beats.size()&&
+                            std::equal(deck.grid.value.beats.begin(),deck.grid.value.beats.end(),latestGrid.beats.begin(),[](double a,double b){return std::abs(a-b)<1.e-9;});
+                        const bool pass=gesturesPass&&coalesced&&beforeFlush&&whileWriting&&diskStillOld&&newerWins&&restoredFromDisk;
+                        {FileOutputStream image(out.withFileExtension("png"));PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),image);}
+                        booth->stopAudio();
+                        syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"scrubWithoutSeeks",scrub},{"scrubRelease",release},{"gridDragLiveWithoutTransport",grid},{"gridGestureUndo",undo},{"manualLoop",loop},{"reloopRetainsBounds",reloop},{"loopBoundaryDragWithoutSeeks",boundary},{"variableGridJump",variable&&roundTrip},{"gridSavesCoalesced",coalesced},{"recentGridBeforeFlush",beforeFlush},{"recentGridDuringWrite",whileWriting},{"olderGridStillOnDisk",diskStillOld},{"newerGridWins",newerWins},{"restoredLatestGridFromDisk",restoredFromDisk}}));
+                        if(!pass)setApplicationReturnValue(1);
+                        quit();
+                    };
+                    booth->saves.addJob(new Job([finish=std::move(finish)]{MessageManager::callAsync(finish);}),true);
+                    checks->stage=2;}
                 if(now-started>10000){booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}};testTimer->startTimer(10);return;
         }
         if(args.size()==2&&args[0]=="--engine-health-tests"){
