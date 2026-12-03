@@ -60,7 +60,7 @@ jobs:
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           python native-frontend/tools/solo-cue-persistence-acceptance.py --exe "$exe" --out ci-evidence/solo-cues
           exit $LASTEXITCODE
-      - name: Verify MIDI inputs, reconnect preferences and on-screen Learn
+      - name: Verify MIDI, library drag and loop boundaries in software
         run: |
           New-Item -ItemType Directory -Path ci-evidence/midi | Out-Null
           $evidence = (Resolve-Path ci-evidence/midi).Path
@@ -76,9 +76,12 @@ jobs:
             }
             if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
             $result = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
-            if ($result.status -ne 'PASS' -or $result.midiDeviceOpened -isnot [bool] -or $result.midiDeviceOpened -or
-                $result.audioDeviceOpened -isnot [bool] -or $result.audioDeviceOpened) {
-              throw "$name did not verify MIDI behavior in software"
+            if ($result.status -ne 'PASS' -or $result.audioDeviceOpened -isnot [bool] -or $result.audioDeviceOpened) {
+              throw "$name did not pass without opening a physical audio device"
+            }
+            if (($mode -like '--midi-*' -or $mode -eq '--club-midi-test') -and
+                ($result.midiDeviceOpened -isnot [bool] -or $result.midiDeviceOpened)) {
+              throw "$name did not verify MIDI behavior without opening a MIDI device"
             }
           }
       - name: Verify compact and standard mixer layouts
