@@ -222,7 +222,9 @@ def main():
                     row = dict(client=name, stage=stage, at=time.monotonic(),
                                sequence=r["probeSequence"], frame=r["recordingReport"]["acceptedFrames"],
                                position=old["rawPosition"], loop=r["messageLoop"],
-                               loadPending=new["analysisInFlight"] or new["localPreparing"],
+                               loadPending=(new["analysisInFlight"] or new["localPreparing"] or
+                                            (args.replace_loaded_deck and new["identity"] != expected_identity and
+                                             r["message"] == "Preparing replacement track in background")),
                                analysisHash=new["analysisHash"], loadLabel=new["metadata"],
                                secondReady=new["ready"] and new["identity"] == expected_identity,
                                loadIdentity=new["identity"], loadNativeId=new["nativeTrackId"],
