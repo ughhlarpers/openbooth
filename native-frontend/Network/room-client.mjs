@@ -20,7 +20,7 @@ const bulkTotals=()=>({directBytes:0,relayBytes:0});
 // preserved. Musical clocks, ordering, snapshots and the servo belong above it.
 export class RoomClient {
   constructor(emit,{direct=true,rtcLoader=loadNativePeer}={}){this.directEnabled=direct;this.rtcLoader=rtcLoader;this.directPeers=new Map();this.emit=emit;this.epoch=0;this.closed=true;this.peers=new Map();this.receivedBytes=0;this.sentBytes=0;this.retiredBulk=bulkTotals();this.rtcReady=false;this.directSetupError='';}
-  state(phase){this.phase=phase;this.emit({t:'state',phase,room:this.room??'',peer:this.peer??'',host:this.host??'',role:this.host===this.peer?'host':'guest',peers:[...this.peers.keys()],names:Object.fromEntries([...this.peers].map(([id,p])=>[id,p.name])),boots:Object.fromEntries([...this.peers].map(([id,p])=>[id,p.boot])),path:this.directPath(),links:Object.fromEntries([...this.directPeers].map(([id,r])=>[id,{...r.pc?.report(),directBytes:r.lanes?.reduce((n,l)=>n+l.directBytes,0)??0,relayBytes:r.lanes?.reduce((n,l)=>n+l.relayBytes,0)??0,replays:r.lanes?.reduce((n,l)=>n+l.replays,0)??0}])),receivedBytes:this.receivedBytes,sentBytes:this.sentBytes});}
+  state(phase){this.phase=phase;this.emit({t:'state',phase,room:this.room??'',peer:this.peer??'',host:this.host??'',role:this.host===this.peer?'host':'guest',peers:[...this.peers.keys()],names:Object.fromEntries([...this.peers].map(([id,p])=>[id,p.name])),boots:Object.fromEntries([...this.peers].map(([id,p])=>[id,p.boot])),path:this.directPath(),directSetup:phase==='joined'?this.directSetupEvidence():null,links:Object.fromEntries([...this.directPeers].map(([id,r])=>[id,{...r.pc?.report(),directBytes:r.lanes?.reduce((n,l)=>n+l.directBytes,0)??0,relayBytes:r.lanes?.reduce((n,l)=>n+l.relayBytes,0)??0,replays:r.lanes?.reduce((n,l)=>n+l.replays,0)??0}])),receivedBytes:this.receivedBytes,sentBytes:this.sentBytes});}
   async request(path,body,epoch){
     const response=await fetch(this.origin+path,{method:body?'POST':'GET',redirect:'error',headers:body?{'content-type':'application/json'}:{},body:body?JSON.stringify(body):undefined,signal:this.abort.signal});
     let text='';for await(const chunk of response.body){text+=Buffer.from(chunk).toString();if(Buffer.byteLength(text)>8192)throw Error('Service response exceeds limit');}
@@ -98,11 +98,14 @@ export class RoomClient {
       if(lane){bulk.directBytes+=lane.directBytes;bulk.relayBytes+=lane.relayBytes;}
       if(pc)links.push(pc.report());
     }
-    const setupLinks=[...this.peers].map(([peer,member])=>{
+    return {path:this.directPath(),bulk,links,directSetup:this.directSetupEvidence()};
+  }
+  directSetupEvidence(){
+    const links=[...this.peers].map(([peer,member])=>{
       const record=this.directPeers.get(peer);
       return {helloSent:record?.announced===true,helloReceived:!!member.directNonce,connection:record?.pc?.setupEvidence()??null};
     });
-    return {path:this.directPath(),bulk,links,directSetup:{enabled:this.roomDirect===true,libraryReady:this.rtcReady,errorStage:this.directSetupError,links:setupLinks}};
+    return {enabled:this.roomDirect===true,libraryReady:this.rtcReady,errorStage:this.directSetupError,links};
   }
   removeDirect(peer){const r=this.directPeers.get(peer);if(!r)return;this.directPeers.delete(peer);const bulk=r.lanes?.[1];if(bulk){this.retiredBulk.directBytes+=bulk.directBytes;this.retiredBulk.relayBytes+=bulk.relayBytes;}r.lanes?.forEach(l=>l.close());r.pc?.close();}
   clearDirect(){for(const peer of [...this.directPeers.keys()])this.removeDirect(peer);}
@@ -153,7 +156,12 @@ export class RoomClient {
         if(earlyDescription)r.pc.accept(earlyDescription.type,earlyDescription.data);
         for(const candidate of earlyCandidates??[])r.pc.accept('ice',candidate);
       }
-    }catch{if(!this.closed&&epoch===this.epoch)this.directSetupError=stage;}
+    }catch{
+      if(!this.closed&&epoch===this.epoch&&this.phase==='joined'&&this.directSetupError!==stage){
+        this.directSetupError=stage;
+        this.state('joined');
+      }
+    }
   }
   handoff(peer){if(this.host!==this.peer||!this.peers.has(peer))throw Error('Only room authority can hand off to a connected peer');this.sendSocket(this.ws,{t:'makehost',peer});}
   reconnect(){if(!this.closed)this.ws?.terminate();}
