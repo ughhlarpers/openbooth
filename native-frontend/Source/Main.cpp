@@ -36,6 +36,8 @@
 #include <map>
 #include <filesystem>
 
+#include "WindowsM4aDecoder.h"
+
 using namespace juce;
 namespace {
 File executableDirectory() { return File::getSpecialLocation(File::currentExecutableFile).getParentDirectory(); }
@@ -131,6 +133,14 @@ std::shared_ptr<Track> decodeTrack(const File& source, const File& tempRoot, con
     if(authoritative&&result->identity!=authoritative->identity)throw std::runtime_error("Received audio identity changed before decoding");
     result->title=prepared["title"].toString();result->artist=prepared["artist"].toString();result->prepared=static_cast<bool>(prepared["prepared"]);
     result->hotCues=prepared["hotCues"];
+#if JUCE_WINDOWS
+    if(syzygy::isM4aFile(source)){
+        auto decoded=syzygy::decodeM4a(source,tempRoot,cancelled,
+            observation?&observation->reads:nullptr,observation?&observation->milliseconds:nullptr);
+        result->frames=decoded.frames;result->sampleRate=decoded.rate;result->channels=decoded.channels;
+        result->duration=decoded.seconds;result->pcm=decoded.pcm;check();return result;
+    }
+#endif
     AudioFormatManager formats; formats.registerBasicFormats();
     std::unique_ptr<AudioFormatReader> reader(formats.createReaderFor(source));
     if (!reader || reader->sampleRate <= 0 || reader->lengthInSamples <= 0
