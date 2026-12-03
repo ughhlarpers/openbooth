@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <tuple>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include "SyzygyFontData.h"
 #include "EngineFileHost.h"
 #include "ProbeStateWriterTests.h"
 #include "Waveform.h"
@@ -350,8 +351,8 @@ std::shared_ptr<Track> prepareRoomM4a(const File& source,const File& temporary,
 
 class Skin : public LookAndFeel_V4 {
 public:
-    Font getTextButtonFont(TextButton&,int height)override{return Font(FontOptions(jlimit(9.f,15.f,height*.42f)));}
-    Font getComboBoxFont(ComboBox& box)override{return Font(FontOptions(jlimit(9.f,12.f,box.getHeight()*.45f)));}
+    Font getTextButtonFont(TextButton&,int height)override{return Font(FontOptions(jlimit(10.f,16.f,height*.46f)));}
+    Font getComboBoxFont(ComboBox& box)override{return Font(FontOptions(jlimit(10.f,14.f,box.getHeight()*.48f)));}
     void drawButtonText(Graphics& g,TextButton& button,bool,bool)override{
         g.setFont(getTextButtonFont(button,button.getHeight()));
         g.setColour(button.findColour(button.getToggleState()?TextButton::textColourOnId:TextButton::textColourOffId).withMultipliedAlpha(button.isEnabled()?1.f:.5f));
@@ -2515,6 +2516,9 @@ public:
     const String getApplicationName() override{return "Syzygy Native Preview";}
     const String getApplicationVersion() override{return SYZYGY_VERSION;}
     void initialise(const String& commandLine) override {
+        auto typeface=Typeface::createSystemTypefaceFor(SyzygyFontData::DotGothic16Regular_ttf,
+                                                       SyzygyFontData::DotGothic16Regular_ttfSize);
+        LookAndFeel::getDefaultLookAndFeel().setDefaultSansSerifTypeface(std::move(typeface));
         StringArray args;args.addTokens(commandLine,true);args.trim();for(auto& a:args)a=a.unquoted();
         // Explicit acceptance modes never fall through to the user's profile.
         const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--musical-loop-boundaries-test","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--file-picker-test","--m4a-reject-retry-test","--room-m4a-guard-test","--probe-writer-test","--probe-writer-failure-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-recover-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--source-pcm-retirement-test","--source-preparation-test","--wave-columns","--wave-raster-tests","--wave-window-profile","--library-window-profile","--library-source-profile","--room-code-copy-test"};
@@ -3790,6 +3794,8 @@ public:
         }
         if(args.size()==2&&args[0]=="--midi-picker-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();booth->showMidi();booth->midiPanel->router.bindings.clear();
+            const auto midiImage=out.getSiblingFile(out.getFileNameWithoutExtension()+"-panel.png");
+            {FileOutputStream png(midiImage);auto& panel=*booth->midiPanel;PNGImageFormat().writeImageToStream(panel.createComponentSnapshot(panel.getLocalBounds()),png);}
             const auto before=booth->channels[0].hi.getValue();const auto commands=booth->transportCommands;booth->midiPanel->pick.onClick();const auto point=booth->getLocalArea(&booth->channels[0].hi,booth->channels[0].hi.getLocalBounds()).getCentre();booth->midiPicker.hoverAt(point);const bool highlighted=booth->midiPicker.hovered>=0;
             {FileOutputStream png(out.withFileExtension("png"));PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);}
             booth->midiPicker.selectAt(point);const bool noAction=booth->channels[0].hi.getValue()==before&&booth->transportCommands==commands;
@@ -4210,6 +4216,9 @@ public:
         }
         if(args.size()==2&&args[0]=="--mixer-layout-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);Array<var> rows;bool pass=true;
+            const auto uiFont=booth->skin.getTextButtonFont(booth->midiButton,30).getTypefacePtr()->getName();
+            const auto titleFont=Font(FontOptions(20.f,Font::bold)).getTypefacePtr()->getName();
+            pass&=uiFont=="DotGothic16"&&titleFont==uiFont;
             for(const auto size:std::array<Point<int>,4>{{{1024,650},{1366,768},{1440,900},{1920,1080}}})for(bool single:{false,true})for(bool grid:{false,true})for(bool effects:{false,true})for(bool library:{false,true}){
                 booth->libraryOpen=library;booth->fxOpen=effects;booth->fx.setVisible(effects);booth->singleDeck=single;booth->focused=0;booth->decks[0].gridOpen=grid;booth->decks[0].grid.setVisible(grid);booth->setSize(size.x,size.y);booth->resized();for(auto& d:booth->decks)d.resized();
                 const std::array<Component*,10> toolbar{&booth->heading,&booth->programmeButton,&booth->recordButton,&booth->takeButton,&booth->midiButton,&booth->fxButton,&booth->layoutButton,&booth->audioSettingsButton,&booth->libraryButton,&booth->audioSummary};
@@ -4435,7 +4444,7 @@ public:
                     PNGImageFormat().writeImageToStream(browser.createComponentSnapshot(browser.getLocalBounds()),png);
                 }
             }
-            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows},{"libraryLayouts",libraryLayouts},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics}}));if(!pass)setApplicationReturnValue(1);quit();return;
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics}}));if(!pass)setApplicationReturnValue(1);quit();return;
         }
         if(args.size()==2&&args[0]=="--library-drag-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());auto& library=booth->library;const File output(args[1]);
