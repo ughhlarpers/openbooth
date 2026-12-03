@@ -589,17 +589,66 @@ public:
     int getNumRows()override{return static_cast<int>(router.bindings.size());}
     void paintListBoxItem(int row,juce::Graphics& g,int width,int height,bool selected)override{g.fillAll(juce::Colour(selected?0xff693b36:row%2?0xff1a1c1f:0xff131518));if(row<0||row>=getNumRows())return;const auto& b=router.bindings[static_cast<size_t>(row)];const auto* t=router.target(b.target);g.setColour(juce::Colours::white);g.drawText((t?t->label:b.target)+"   |   "+b.source.key()+"   "+b.mode+(b.inputId.isEmpty()?"   |   Default input":"   |   "+b.inputId)+(b.modifier?" + SHIFT":""),8,0,width-16,height,juce::Justification::centredLeft);}
     void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff101113));}
-    void resized()override{auto r=getLocalBounds().reduced(12);auto line=r.removeFromTop(32);device.setBounds(line.removeFromLeft(315).reduced(2));scan.setBounds(line.removeFromLeft(85).reduced(2));connect.setBounds(line.removeFromLeft(110).reduced(2));pick.setBounds(line.removeFromLeft(160).reduced(2));inpulse.setBounds(line.removeFromLeft(170).reduced(2));
+    void resized()override{
+        auto r=getLocalBounds().reduced(12);
+        const bool compact=r.getWidth()<855;
+        auto line=r.removeFromTop(32);
+        if(compact){
+            inpulse.setBounds(line.removeFromRight(145).reduced(2));
+            pick.setBounds(line.removeFromRight(130).reduced(2));
+            connect.setBounds(line.removeFromRight(90).reduced(2));
+            scan.setBounds(line.removeFromRight(72).reduced(2));
+            device.setBounds(line.reduced(2));
+        }else{
+            device.setBounds(line.removeFromLeft(315).reduced(2));
+            scan.setBounds(line.removeFromLeft(85).reduced(2));
+            connect.setBounds(line.removeFromLeft(110).reduced(2));
+            pick.setBounds(line.removeFromLeft(160).reduced(2));
+            inpulse.setBounds(line.removeFromLeft(170).reduced(2));
+        }
         inputRoute.setBounds(r.removeFromTop(25).reduced(2,0));
         line=r.removeFromTop(32);
-        clubProfile.setBounds(line.removeFromLeft(260).reduced(2));
-        midiChannel.setBounds(line.removeFromLeft(150).reduced(2));
-        addClubProfile.setBounds(line.removeFromLeft(145).reduced(2));
-        monitor.setBounds(line.removeFromRight(160).reduced(2));
+        clubProfile.setBounds(line.removeFromLeft(compact?220:260).reduced(2));
+        midiChannel.setBounds(line.removeFromLeft(compact?105:150).reduced(2));
+        addClubProfile.setBounds(line.removeFromLeft(compact?110:145).reduced(2));
+        if(r.getWidth()<720)line=r.removeFromTop(32);
+        monitor.setBounds(line.removeFromRight(compact?142:160).reduced(2));
         rememberInputs.setBounds(line.reduced(2,0));
-        line=r.removeFromTop(32);name.setBounds(line.removeFromLeft(260).reduced(2));importButton.setBounds(line.removeFromLeft(80).reduced(2));exportButton.setBounds(line.removeFromLeft(80).reduced(2));layered.setBounds(line.removeFromLeft(250));layerLabel.setBounds(line);
-        line=r.removeFromTop(34);target.setBounds(line.removeFromLeft(400).reduced(2));mode.setBounds(line.removeFromLeft(165).reduced(2));learn.setBounds(line.removeFromLeft(80).reduced(2));cancel.setBounds(line.removeFromLeft(130).reduced(2));
-        line=r.removeFromTop(32);learnModifier.setBounds(line.removeFromLeft(180).reduced(2));clearModifier.setBounds(line.removeFromLeft(100).reduced(2));invert.setBounds(line.removeFromLeft(130));sensitivityLabel.setBounds(line.removeFromLeft(130));sensitivity.setBounds(line.removeFromLeft(185).reduced(2));remove.setBounds(line.removeFromRight(90).reduced(2));status.setBounds(r.removeFromBottom(44));
+
+        line=r.removeFromTop(32);
+        if(compact){
+            layerLabel.setBounds(line.removeFromRight(122));
+            layered.setBounds(line.removeFromRight(175));
+            exportButton.setBounds(line.removeFromRight(72).reduced(2));
+            importButton.setBounds(line.removeFromRight(72).reduced(2));
+            name.setBounds(line.reduced(2));
+        }else{
+            name.setBounds(line.removeFromLeft(260).reduced(2));
+            importButton.setBounds(line.removeFromLeft(80).reduced(2));
+            exportButton.setBounds(line.removeFromLeft(80).reduced(2));
+            layered.setBounds(line.removeFromLeft(250));
+            layerLabel.setBounds(line);
+        }
+        line=r.removeFromTop(34);
+        if(compact){
+            cancel.setBounds(line.removeFromRight(115).reduced(2));
+            learn.setBounds(line.removeFromRight(75).reduced(2));
+            mode.setBounds(line.removeFromRight(135).reduced(2));
+            target.setBounds(line.reduced(2));
+        }else{
+            target.setBounds(line.removeFromLeft(400).reduced(2));
+            mode.setBounds(line.removeFromLeft(165).reduced(2));
+            learn.setBounds(line.removeFromLeft(80).reduced(2));
+            cancel.setBounds(line.removeFromLeft(130).reduced(2));
+        }
+        line=r.removeFromTop(32);
+        learnModifier.setBounds(line.removeFromLeft(compact?118:180).reduced(2));
+        clearModifier.setBounds(line.removeFromLeft(compact?77:100).reduced(2));
+        invert.setBounds(line.removeFromLeft(compact?115:130));
+        sensitivityLabel.setBounds(line.removeFromLeft(compact?106:130));
+        remove.setBounds(line.removeFromRight(compact?82:90).reduced(2));
+        sensitivity.setBounds(line.removeFromLeft(compact?line.getWidth():185).reduced(2));
+        status.setBounds(r.removeFromBottom(44));
         if(monitorVisible){
             auto commands=r.removeFromTop(32);
             capture.setBounds(commands.removeFromLeft(150).reduced(2));
