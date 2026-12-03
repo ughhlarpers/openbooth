@@ -39,7 +39,7 @@ jobs:
           $node = (Get-Command node.exe).Source
           node --input-type=module -e "import {DatabaseSync} from 'node:sqlite'; new DatabaseSync(':memory:').close();"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python native-frontend/tools/build.py --source-only --juce ci-juce --node "$node" --build ci-native
+          python native-frontend/tools/build.py --source-only --juce ci-juce --node "$node" --build ci-native --policy-tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $app = 'ci-native/SyzygyNative_artefacts/Release'
           $evidence = Get-Content "$app/build-evidence.json" -Raw | ConvertFrom-Json
@@ -48,6 +48,12 @@ jobs:
           }
           if (Test-Path "$app/syzygy-engine-x64.exe") { throw 'Found a legacy engine in the source build' }
           Get-FileHash "$app/Syzygy Native Preview.exe"
+      - name: Verify shared control snapshot capacity and compatibility
+        run: |
+          New-Item -ItemType Directory -Path ci-evidence/policy | Out-Null
+          $report = Join-Path (Resolve-Path ci-evidence/policy).Path 'journal.json'
+          & 'ci-native/SyzygyPolicyTests_artefacts/Release/SyzygyPolicyTests.exe' --journal-tests $report
+          exit $LASTEXITCODE
       - name: Check profile isolation, MIDI Learn and room supervision
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
@@ -271,6 +277,7 @@ jobs:
         with:
           name: native-playback-windows
           path: |
+            ci-evidence/policy/journal.json
             ci-evidence/playback/result.json
             ci-evidence/audio-output/result.json
             ci-evidence/pcm-retirement/*.json
