@@ -80,11 +80,12 @@ void Booth::registerRoomTrack(const std::shared_ptr<Track>& track,syzygy::Grid g
 }
 void Booth::sharedTrackEvent(const var& event){
     const auto type=event["t"].toString(),key=event["identity"].toString()+":"+event["analysisHash"].toString();
+    const auto requestPeer=event.hasProperty("requestedFrom")?event["requestedFrom"].toString():event["from"].toString();
     if(type=="track-progress"){
         if(!sharedTrackMode()||sharedAssets.find(key)!=sharedAssets.end())return;
         const auto request=requestedAssets.find(key);
         const auto percent=event["percent"];
-        if(request==requestedAssets.end()||request->second!=event["from"].toString()
+        if(request==requestedAssets.end()||request->second!=requestPeer
             ||!percent.isInt()||static_cast<int>(percent)<1||static_cast<int>(percent)>99)return;
         const auto label="Receiving shared track "+percent.toString()+"%";
         for(size_t i=0;i<decks.size();++i){
@@ -131,7 +132,7 @@ void Booth::sharedTrackEvent(const var& event){
             for(const auto& p:pending){if(p.key!=key)publications.push_back(p);else failed.push_back(p);}
             for(const auto& p:failed)roomPublicationFailed(p,"Cannot share track: "+event["message"].toString());
         }else if(event["operation"].toString()=="receive"){
-            const auto request=requestedAssets.find(key);if(request==requestedAssets.end()||request->second!=event["from"].toString())return;
+            const auto request=requestedAssets.find(key);if(request==requestedAssets.end()||request->second!=requestPeer)return;
             auto& asset=sharedAssets[key];if(asset.owner||asset.loading)return;asset.failure="Transfer failed: "+event["message"].toString();
         }else {status.setText("Shared track: "+event["message"].toString(),dontSendNotification);return;}
     }
@@ -154,7 +155,14 @@ void Booth::reconcileSharedDeck(size_t i){
     if(found==sharedAssets.end()){
         const auto peers=shared->compatiblePeerIds();if(peers.isEmpty())return;
         const auto previous=requestedAssets.find(key);if(previous!=requestedAssets.end()&&peers.contains(previous->second))return;
-        const auto origin=load["peer"].toString();const auto provider=peers.contains(origin)?origin:peers[0];if(shared->requestTrack(provider,load["identity"].toString(),load["analysisHash"].toString())){requestedAssets[key]=provider;if(receiveRequestForTest)receiveRequestForTest(syzygy::object({{"deck",static_cast<int>(i)},{"peer",provider},{"identity",load["identity"]},{"analysisHash",load["analysisHash"]}}));}return;
+        const auto origin=load["peer"].toString();
+        const bool discover=!peers.contains(origin);
+        const auto provider=discover?peers[0]:origin;
+        if(shared->requestTrack(provider,load["identity"].toString(),load["analysisHash"].toString(),discover)){
+            requestedAssets[key]=provider;
+            if(receiveRequestForTest)receiveRequestForTest(syzygy::object({{"deck",static_cast<int>(i)},{"peer",provider},{"identity",load["identity"]},{"analysisHash",load["analysisHash"]}}));
+        }
+        return;
     }
     auto& asset=found->second;if(!asset.failure.isEmpty()){auto& d=decks[i];d.wave.status=asset.failure;d.metadata.setText("Shared track unavailable",dontSendNotification);d.metadata.setTooltip(asset.failure);d.showTransferRetry(true);d.repaint();return;}
     if(asset.owner){
@@ -191,9 +199,11 @@ bool Booth::retrySharedTrack(size_t i){
     if(i>=4||!sharedTrackMode()||localPreparing[i])return false;const auto load=shared->timelines.load(static_cast<int>(i));const auto key=assetKey(load);auto found=sharedAssets.find(key);
     if(key.isEmpty()||found==sharedAssets.end()||found->second.failure.isEmpty()||found->second.owner||found->second.loading)return false;
     const auto peers=shared->compatiblePeerIds();if(peers.isEmpty()){status.setText("Waiting for a DJ who has this track",dontSendNotification);return false;}
-    const auto previous=requestedAssets.find(key);const auto origin=load["peer"].toString();const auto provider=previous!=requestedAssets.end()&&peers.contains(previous->second)?previous->second:peers.contains(origin)?origin:peers[0];
+    const auto origin=load["peer"].toString();
+    const bool discover=!peers.contains(origin);
+    const auto provider=discover?peers[0]:origin;
     if(found->second.cancel)found->second.cancel->store(true);sharedAssets.erase(found);requestedAssets[key]=provider;
-    if(!shared->retryTrack(provider,load["identity"].toString(),load["analysisHash"].toString())){sharedAssets[key].failure="Cannot queue transfer retry";for(size_t d=0;d<4;++d)reconcileSharedDeck(d);return false;}
+    if(!shared->retryTrack(provider,load["identity"].toString(),load["analysisHash"].toString(),discover)){sharedAssets[key].failure="Cannot queue transfer retry";for(size_t d=0;d<4;++d)reconcileSharedDeck(d);return false;}
     for(size_t d=0;d<4;++d)if(assetKey(shared->timelines.load(static_cast<int>(d)))==key){decks[d].showTransferRetry(false);decks[d].wave.status="Retrying shared track...";decks[d].metadata.setText("Receiving shared track",dontSendNotification);decks[d].metadata.setTooltip({});decks[d].repaint();}
     return true;
 }
