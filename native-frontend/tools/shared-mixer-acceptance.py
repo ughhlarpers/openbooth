@@ -107,7 +107,9 @@ def check_source_dsp():
     for key,value in levels.items():
         ui('a',key,value)
     wait(lambda:same(levels))
-    programme_window('source-dry')
+    # A full fixture beat includes the kick regardless of recorder sample phase.
+    fixture_beat_frames=24000
+    programme_window('source-dry',length=fixture_beat_frames)
 
     ui('b','ch0.eqLo',0)
     wait(lambda:same({'ch0.eqLo':0}))
@@ -130,7 +132,7 @@ def check_source_dsp():
     wait(lambda:all(report(name)['fxControls']['fx.on']==0 for name in ('a','b')))
     programme_window('source-echo-tail')
     time.sleep(4)
-    programme_window('source-echo-off')
+    programme_window('source-echo-off',length=fixture_beat_frames)
 
 kernel=ctypes.WinDLL('kernel32',use_last_error=True);kernel.OpenProcess.argtypes=[ctypes.c_uint,ctypes.c_bool,ctypes.c_uint];kernel.OpenProcess.restype=ctypes.c_void_p;kernel.WaitForSingleObject.argtypes=[ctypes.c_void_p,ctypes.c_uint];kernel.CloseHandle.argtypes=[ctypes.c_void_p]
 def leave(name):
