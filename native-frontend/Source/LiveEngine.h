@@ -501,20 +501,26 @@ private:
                             publishedJogLandings[i]=p.jogLanding->frame;
                         }
                     }
-                    if(roomTiming&&p.identity&&p.playing){
+                    if(roomTiming&&p.identity){
                         NativeServoSample sample;
                         sample.deck=static_cast<int>(i);sample.trackId=static_cast<int>(p.identity);
-                        sample.sequence=++state.servoSamples;sample.position=p.seconds;sample.rawPosition=p.raw;
+                        sample.sequence=p.playing?++state.servoSamples:state.servoSamples;
+                        sample.position=p.seconds;sample.rawPosition=p.raw;
                         sample.contextSeconds=static_cast<double>(report.renderedFrame)/state.rate;
                         const auto& placement=p.placement;
                         sample.sourcePlacement={placement.requested,placement.applied,report.renderedFrame,placement.target,
                                                 placement.landed,placement.preStartSeconds,placement.immediate};
                         sample.trim=p.trim;sample.renderHostNs=static_cast<double>(report.stamp);
                         sample.receivedMonoNs=monoNs();sample.jogging=p.jogging;sample.correlated=true;
+                        // A paused platter can still move. Its raw location
+                        // is needed for jog checkpoints, while only running
+                        // decks participate in drift correction.
                         state.servoLatest[i]=sample;
-                        if(servoQueue.size()>=256){servoQueue.pop_front();++state.servoDropped;}
-                        servoQueue.push_back(sample);
-                    }
+                        if(p.playing){
+                            if(servoQueue.size()>=256){servoQueue.pop_front();++state.servoDropped;}
+                            servoQueue.push_back(sample);
+                        }
+                    }else if(roomTiming)state.servoLatest[i]={};
                 }
             }
             if(sourceCallback->faulted()){
