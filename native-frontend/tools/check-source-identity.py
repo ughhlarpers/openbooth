@@ -38,7 +38,7 @@ def evidence_matches(relative, text, patterns):
                 if isinstance(key, str) and hit(key):
                     rows.append({'file': relative, 'field': key_field})
                 if digest_map:
-                    if isinstance(child, str) and SHA256_RE.match(child):
+                    if isinstance(child, str) and SHA256_RE.fullmatch(child):
                         continue
                     walk(child, key_field, False)
                 else:
