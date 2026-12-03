@@ -36,15 +36,18 @@ def percentile(values, fraction):
 
 class Booth:
     def __init__(self, name, out, exe, url, room, direct, reduced_waveforms, *,
-                 shared_tracks=True, offline_solo=False):
+                 shared_tracks=True, offline_solo=False, decoded_audio_budget=None):
         self.name = name
         self.out = out
         self.commands = []
         config = out / f"{name}.config.json"
-        config.write_text(json.dumps(dict(
+        settings=dict(
             service=url, mode="join" if room else "host", code=room, peer=name * 4,
             name=name, durationMs=35000, sharedTracks=shared_tracks, sourceSoftware=True,
-            sourceDirect=direct, offlineSolo=offline_solo)), encoding="utf-8")
+            sourceDirect=direct, offlineSolo=offline_solo)
+        if decoded_audio_budget is not None:
+            settings["decodedAudioBudget"]=decoded_audio_budget
+        config.write_text(json.dumps(settings), encoding="utf-8")
         profile = out / f"{name}-profile"
         if reduced_waveforms:
             preference = profile / "SyzygyNativePreview" / "waveform-display-v1.json"

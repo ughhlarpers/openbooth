@@ -96,6 +96,9 @@ public:
     }
 
     static constexpr std::size_t sourcePcmBudget = 512ull * 1024 * 1024;
+    // Probe-only lower cap; it feeds the same SourcePlayback budget as
+    // production so Booth admission and the native engine see one limit.
+    void setSourcePcmBudgetForTest(std::size_t bytes){sourcePcmBudgetForTest=bytes;}
 
     static const char* sourceFormatError(juce::int64 frames,double rate,int channels) noexcept {
         if(frames<4)return "Track needs at least four audio frames";
@@ -182,6 +185,7 @@ private:
 
     void startSourceGraph(const juce::String& name,int channels,double rate,SourceDriver driver,
                           std::size_t pcmBudget=sourcePcmBudget) {
+        if(sourcePcmBudgetForTest)pcmBudget=sourcePcmBudgetForTest;
         {
             std::scoped_lock lock(stateMutex);
             state = {};
@@ -318,6 +322,7 @@ private:
     friend struct SourcePcmRetirementTest;
     friend struct SourcePreparationTest;
     std::atomic<std::size_t> sourcePcmBytes{0};
+    std::size_t sourcePcmBudgetForTest=0;
     std::atomic<int> sourcePreparingDeck{-1};
     std::unique_ptr<juce::AudioIODeviceType> sourceType;
     std::unique_ptr<juce::AudioIODevice> sourceDevice;

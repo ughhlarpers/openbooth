@@ -150,11 +150,28 @@ void Booth::reconcileSharedDeck(size_t i){
         if(load["peer"].toString()!=shared->peerId()&&static_cast<double>(load["at"])>localLoadAt[i])localPreparing[i]=false;else return;
     }
     if(desiredLoad[i]!=stamp){
-        desiredLoad[i]=stamp;cueProjection[i].clear();gridProjection[i].clear();pendingSharedGrids[i].reset();resetSharedServo(i);installedAsset[i].clear();appliedTransport[i].clear();submittedTransports[i].clear();submittedLoops[i].clear();loopProjection[i].clear();if(cancelled[i])cancelled[i]->store(true);
-        decks[i].jog.end(Time::getMillisecondCounterHiRes(),true);ScopedValueSetter<bool> applying(applyingShared,true);decks[i].unload.onClick();displayAnchors[i].valid=false;
-        if(!key.isEmpty()){decks[i].wave.status="Receiving shared track...";decks[i].metadata.setText("Shared track preparing",dontSendNotification);decks[i].repaint();}
+        desiredLoad[i]=stamp;sharedAdmissionBlocked[i].clear();cueProjection[i].clear();gridProjection[i].clear();pendingSharedGrids[i].reset();resetSharedServo(i);installedAsset[i].clear();appliedTransport[i].clear();submittedTransports[i].clear();submittedLoops[i].clear();loopProjection[i].clear();if(cancelled[i])cancelled[i]->store(true);
+        decks[i].jog.end(Time::getMillisecondCounterHiRes(),true);
+        if(load["identity"].toString().isEmpty()){
+            ScopedValueSetter<bool> applying(applyingShared,true);decks[i].unload.onClick();
+        }else{
+            // Keep the current decoded deck in place while the room's chosen
+            // replacement is received and admitted. Pause it without unloading
+            // the native track; the deck is replaced only after admission.
+            cancelAudioPlay(i);++decks[i].generation;decks[i].playing=false;
+            if(engine.running()){
+                const auto now=engine.nowNs();
+                engine.command(syzygy::object({{"t","transport"},{"deck",static_cast<int>(i)},
+                    {"pos",decks[i].currentPosition()},{"rate",decks[i].playbackRate},{"playing",false},
+                    {"immediate",true},{"seamless",false},{"ramp",false},{"at_ns",now}}));
+            }
+            decks[i].wave.status="Receiving shared track...";
+            decks[i].metadata.setText("Shared track preparing",dontSendNotification);
+            decks[i].repaint();
+        }
+        displayAnchors[i].valid=false;
     }
-    if(load["identity"].toString().isEmpty()){releaseUnusedSharedAssets();return;}
+    if(load["identity"].toString().isEmpty()){sharedAdmissionBlocked[i].clear();releaseUnusedSharedAssets();return;}
     if(key.isEmpty()){status.setText("Shared track has no usable analysis revision",dontSendNotification);return;}
     const auto found=sharedAssets.find(key);
     if(found==sharedAssets.end()){
@@ -169,9 +186,23 @@ void Booth::reconcileSharedDeck(size_t i){
         }
         return;
     }
-    auto& asset=found->second;if(!asset.failure.isEmpty()){auto& d=decks[i];d.wave.status=asset.failure;d.metadata.setText("Shared track unavailable",dontSendNotification);d.metadata.setTooltip(asset.failure);d.showTransferRetry(true);d.repaint();return;}
+    auto& asset=found->second;if(!asset.failure.isEmpty()){auto& d=decks[i];d.wave.status=asset.failure;d.metadata.setText("Shared track unavailable",dontSendNotification);d.metadata.setTooltip(asset.failure);d.retryTransfer.setButtonText("RETRY TRANSFER");d.retryTransfer.setTooltip("Try downloading this shared track again");d.showTransferRetry(true);d.repaint();return;}
     if(asset.owner){
-        if(installedAsset[i]!=key||decks[i].track!=asset.owner){installedAsset[i]=key;appliedTransport[i].clear();submittedTransports[i].clear();submittedLoops[i].clear();loopProjection[i].clear();decks[i].show(asset.owner);cueProjection[i].clear();gridProjection[i].clear();decks[i].engineReady=false;if(audioReady)upload(i);}
+        const bool needsInstall=installedAsset[i]!=key||decks[i].track!=asset.owner;
+        if(needsInstall){
+            if(!admitDecodedTrack(i,*asset.owner,true)){sharedAdmissionBlocked[i]=key;return;}
+            // The winning load has decoded and passed admission. Release the
+            // outgoing native track now; the load path waits for its retiring
+            // leases before installing the replacement PCM.
+            if(decks[i].track){
+                if(engine.running()){++deckUnloadCalls[i];engine.unload(static_cast<int>(i));}
+                decks[i].engineReady=false;
+            }
+            installedAsset[i]=key;appliedTransport[i].clear();submittedTransports[i].clear();submittedLoops[i].clear();loopProjection[i].clear();decks[i].show(asset.owner);cueProjection[i].clear();gridProjection[i].clear();decks[i].engineReady=false;
+            sharedAdmissionBlocked[i].clear();
+            if(audioReady)upload(i);
+        }
+        sharedAdmissionBlocked[i].clear();
         applySharedCues(i);applySharedGrid(i);applySharedTransport(i);return;
     }
     auto& deck=decks[i];
@@ -202,6 +233,7 @@ void Booth::reconcileSharedDeck(size_t i){
 }
 bool Booth::retrySharedTrack(size_t i){
     if(i>=4||!sharedTrackMode()||localPreparing[i])return false;const auto load=shared->timelines.load(static_cast<int>(i));const auto key=assetKey(load);auto found=sharedAssets.find(key);
+    if(found!=sharedAssets.end()&&found->second.owner&&sharedAdmissionBlocked[i]==key){reconcileSharedDeck(i);return true;}
     if(key.isEmpty()||found==sharedAssets.end()||found->second.failure.isEmpty()||found->second.owner||found->second.loading)return false;
     const auto peers=shared->compatiblePeerIds();if(peers.isEmpty()){status.setText("Waiting for a DJ who has this track",dontSendNotification);return false;}
     const auto origin=load["peer"].toString();
