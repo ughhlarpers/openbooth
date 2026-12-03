@@ -1,6 +1,7 @@
 """Run a software-only shared-playback probe from either end of an Internet room."""
 import argparse
 import array
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
@@ -11,6 +12,7 @@ import secrets
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import wave
 
@@ -353,12 +355,44 @@ def compare(host_path, guest_path, out, expect_recovery=False, expect_succession
     assert result["status"] == "PASS", result
 
 
+def paired_rehearsal(args):
+    args.out.mkdir(parents=True, exist_ok=False)
+    host, guest = args.out / "host", args.out / "guest"
+    with tempfile.TemporaryDirectory(prefix="room-rendezvous-", dir=args.out) as scratch:
+        rendezvous = Path(scratch) / "room.json"
+
+        def role(name, output):
+            return argparse.Namespace(**{**vars(args), "role": name, "out": output, "rendezvous": rendezvous})
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            hosting = pool.submit(app_probe, role("host", host))
+
+            def room_available():
+                if hosting.done():
+                    hosting.result()
+                return rendezvous.exists()
+
+            wait(room_available, "same-workstation host room", 25)
+            joining = pool.submit(app_probe, role("guest", guest))
+            joining.result()
+            hosting.result()
+
+    combined = args.out / "result.json"
+    compare(host / "result.json", guest / "result.json", combined, args.recover, args.succession)
+    result = read(combined)
+    result["scope"] = "Two actual native applications on one workstation, using software audio."
+    result["publicService"] = args.service == PUBLIC_SERVICE
+    result["separateNetworksTested"] = False
+    write(combined, result)
+    print(json.dumps(result, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser()
     modes = parser.add_subparsers(dest="role", required=True)
-    for role in ("host", "guest"):
+    for role in ("host", "guest", "pair"):
         mode = modes.add_parser(role)
-        for arg in ("exe", "out", "rendezvous"):
+        for arg in (("exe", "out") if role == "pair" else ("exe", "out", "rendezvous")):
             mode.add_argument(f"--{arg}", type=lambda value: Path(value).resolve(), required=True)
         mode.add_argument("--service", dest="service", default=PUBLIC_SERVICE)
         mode.add_argument("--path", choices=("direct", "relay"), default="relay")
@@ -374,7 +408,10 @@ def main():
         compare(args.host, args.guest, args.out, args.expect_recovery or args.expect_succession, args.expect_succession)
     else:
         args.recover |= args.succession
-        app_probe(args)
+        if args.role == "pair":
+            paired_rehearsal(args)
+        else:
+            app_probe(args)
 
 
 if __name__ == "__main__":
