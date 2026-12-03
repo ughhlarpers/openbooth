@@ -110,11 +110,12 @@ public:
         const double start = overview ? 0 : position - span * .4;
         paintWaveLayer(g,span,start,width);
         if(sectionsEnabled&&sectionSampleRate>0){
-            // Same time-to-pixel mapping as the loop, cue, beatgrid and playhead overlays.
-            const auto xFor=[&](double time){return static_cast<float>((time-start)/span*width);};
+            // Same time-to-pixel mapping as the loop, cue, beatgrid and playhead overlays,
+            // applied directly to the section's sample range.
+            const auto sampleToPixel=[&](double sample){return static_cast<float>((sample/sectionSampleRate-start)/span*width);};
             for(const auto& section:sections){
-                const auto left=juce::jmax(0.f,xFor(section.startSample/sectionSampleRate));
-                const auto right=juce::jmin(static_cast<float>(width),xFor(section.endSample/sectionSampleRate));
+                const auto left=juce::jmax(0.f,sampleToPixel(section.startSample));
+                const auto right=juce::jmin(static_cast<float>(width),sampleToPixel(section.endSample));
                 if(right<=left)continue;
                 g.setColour(juce::Colour(0x3035a3ff));
                 g.fillRect(left,0.f,right-left,static_cast<float>(getHeight()));
