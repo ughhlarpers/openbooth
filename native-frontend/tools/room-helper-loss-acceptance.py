@@ -57,6 +57,18 @@ def main():
             time.sleep(.35)
 
             before = read(guest)
+            guest_temp = Path(before["temporaryDirectory"])
+            transfer_root = guest_temp / "shared-transfers"
+            transfer_files = sorted(p for p in transfer_root.rglob("*") if p.is_file()) if transfer_root.is_dir() else []
+            assert transfer_files, "guest has no session-owned transfer bytes before helper loss"
+            assert all(p.stat().st_size > 0 for p in transfer_files)
+            assert any(p.suffix.lower() in {".wav", ".aiff", ".aif", ".flac", ".mp3", ".ogg"} for p in transfer_files)
+            cache_sentinel = out / "b-profile" / "SyzygyNativePreview" / "analysis-v1-r6" / "helper-loss-sentinel.json"
+            cache_sentinel.parent.mkdir(parents=True, exist_ok=True)
+            sentinel_bytes = b"reusable-cache-sentinel"
+            cache_sentinel.write_bytes(sentinel_bytes)
+            evidence["transferBefore"] = {"root": str(transfer_root), "files": [{"name": str(p.relative_to(transfer_root)), "size": p.stat().st_size} for p in transfer_files]}
+            evidence["cacheSentinel"] = str(cache_sentinel)
             helper = before["session"]["networkProcessId"]
             assert helper > 0 and helper not in {service.pid, host.process.pid, guest.process.pid,
                                                 read(host)["session"]["networkProcessId"]}
@@ -85,6 +97,14 @@ def main():
             assert solo["decks"][0]["nativeTrackId"] == before["decks"][0]["nativeTrackId"]
             assert solo["decks"][0]["cueBank"] == before["decks"][0]["cueBank"]
             assert solo["privateCue"] == before["privateCue"]
+            solo_transfer_files = sorted(p for p in transfer_root.rglob("*") if p.is_file()) if transfer_root.is_dir() else []
+            evidence["transferAfterSolo"] = {"root": str(transfer_root), "files": [str(p.relative_to(transfer_root)) for p in solo_transfer_files]}
+            assert not solo_transfer_files, f"transfer files survived Back to Solo: {solo_transfer_files}"
+            assert cache_sentinel.read_bytes() == sentinel_bytes
+            guest.command(t="seek", deck=0, position=8.0)
+            probe.wait_for(lambda: abs(read(guest)["decks"][0]["position"] - 8.0) < .5 and
+                           read(guest)["decks"][0]["nativePlaying"], "Solo seek after helper loss")
+            evidence["soloSeek"] = read(guest)["decks"][0]["position"]
             time.sleep(1.2)
             end_frame = read(guest)["recordingReport"]["acceptedFrames"]
             assert read(host)["session"]["phase"] == "joined" and read(host)["decks"][0]["nativePlaying"]
@@ -94,6 +114,15 @@ def main():
             rehosted = probe.wait_for(lambda: (r if (r := read(guest))["session"]["phase"] == "joined" and
                                                  r["session"]["room"] != room else None), "new room")
             assert rehosted["session"]["networkProcessId"] != helper and rehosted["recording"]
+            assert rehosted["session"]["networkWorkerRunning"] and cache_sentinel.read_bytes() == sentinel_bytes
+            new_transfer_root = Path(rehosted["temporaryDirectory"]) / "shared-transfers"
+            new_transfer_root.mkdir(parents=True, exist_ok=True)
+            marker = new_transfer_root / "new-helper-marker.bin"
+            marker.write_bytes(b"new-helper")
+            time.sleep(.6)
+            assert marker.exists() and marker.read_bytes() == b"new-helper", "old cleanup raced the new helper"
+            evidence["rehost"] = {"oldTransferRoot": str(transfer_root), "newTransferRoot": str(new_transfer_root),
+                "helper": rehosted["session"]["networkProcessId"]}
             for booth in booths:
                 assert booth.process.wait(timeout=38) == 0
                 assert booth.report()["status"] == "CAPTURED"
