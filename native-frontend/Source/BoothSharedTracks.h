@@ -336,8 +336,16 @@ void Booth::applySharedTransport(size_t i,bool repair){
     if(cold&&postLoop){for(auto it=pending.begin();it!=pending.end();)if(it->priority==0&&it->at<=nativeNow){engine.command(it->command);it=pending.erase(it);}else ++it;}
     for(const auto& p:pending){engine.command(p.command);if(p.priority==1)++transportCommands;}
     if(postTransport)submittedTransports[i]=postedTransports;submittedLoops[i]=loops;
-    if(active.isObject()&&(appliedTransport[i]!=loadStamp(active)||repair)){
-        appliedTransport[i]=loadStamp(active);const double speed=active["rate"];const bool playing=active["playing"];double raw=active["pos"];if(playing)raw+=std::max(0.,session-static_cast<double>(active["at"]))*1e-3*speed;
+    const auto activeStamp=loadStamp(active);
+    if(active.isObject()&&(appliedTransport[i]!=activeStamp||repair)){
+        const bool playing=active["playing"];
+        // A peer's winning stop ends our audition. The physical CUE release
+        // must not send a second stop or keep the paused deck locked.
+        if(appliedTransport[i]!=activeStamp&&!playing&&active["peer"].toString()!=shared->peerId()){
+            decks[i].cueHeld=false;
+            decks[i].cueWasPlaying=false;
+        }
+        appliedTransport[i]=activeStamp;const double speed=active["rate"];double raw=active["pos"];if(playing)raw+=std::max(0.,session-static_cast<double>(active["at"]))*1e-3*speed;
         const auto at=std::max<int64>(0,nativeNow+static_cast<int64>((shared->clock.toLocal(active["at"])-local)*1e6));sharedServo[i].notBeforeHostNs=std::max(static_cast<double>(at),static_cast<double>(nativeNow));
         {ScopedValueSetter<bool> suppress(applyingShared,true);decks[i].jog.end(Time::getMillisecondCounterHiRes(),true);}decks[i].playbackRate=speed;const double visible=syzygy::foldLoopPosition(raw,speed,activeLoop);decks[i].applyTransportState(visible,playing);refreshSyncControls();decks[i].refreshMetadata();
         displayAnchors[i]={true,raw,playing?speed:0,nativeNow,engine.snapshot().positionReports};if(playing&&getTimerInterval()!=16)startTimerHz(60);if(deck==fx.source.getSelectedId()-1)sendFxGrid(visible);
