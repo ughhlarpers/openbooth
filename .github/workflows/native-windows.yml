@@ -217,6 +217,11 @@ jobs:
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           python native-frontend/tools/mixed-analysis-playback-acceptance.py --exe "$exe" --out ci-evidence/room-analysis --expect-progress --verify-variable-fx --verify-variable-quantize
           exit $LASTEXITCODE
+      - name: Verify normal close while rendering and saving shared programme
+        run: |
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          python native-frontend/tools/shutdown-acceptance.py --exe "$exe" --out ci-evidence/shutdown-source --source-software
+          exit $LASTEXITCODE
       - name: Verify keyboard and MIDI library loading
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
@@ -258,6 +263,7 @@ jobs:
             ci-evidence/room-exit/result.json
             ci-evidence/helper-loss/result.json
             ci-evidence/signal-stall/result.json
+            ci-evidence/shutdown-source/result.json
             ci-evidence/audio-stop-solo/result.json
             ci-evidence/audio-stop-shared/result.json
             ci-evidence/decoder/result.json
