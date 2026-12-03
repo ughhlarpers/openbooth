@@ -924,7 +924,18 @@ public:
         addAndMakeVisible(heading);heading.setText("SYZYGY",dontSendNotification);
         addAndMakeVisible(status);status.setText("Offline Solo | Load a track and press PLAY | ROOM opens the shared booth",dontSendNotification);
         addAndMakeVisible(libraryButton);addChildComponent(audioButton);addAndMakeVisible(audioSettingsButton);addAndMakeVisible(audioSummary);addAndMakeVisible(layoutButton);addAndMakeVisible(library);
-        libraryButton.onClick=[this]{if(libraryOpen){libraryOpen=false;library.setVisible(false);resized();}else showLibrary();};
+        libraryButton.onClick=[this]{
+            if(library.isVisible()){
+                libraryOpen=false;
+                resized();
+                return;
+            }
+            if(libraryNeedsDeckFocus()){
+                const auto editing=std::find_if(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
+                if(editing!=decks.end())focused=static_cast<int>(editing-decks.begin());
+            }
+            showLibrary();
+        };
         layoutButton.onClick=[this]{setSingleDeck(!singleDeck);};
         addChildComponent(deckFocus);
         deckFocus.setTitle("Focused deck");
@@ -1170,7 +1181,16 @@ public:
             d.settingGrid=true;d.grid.value=std::move(g);d.grid.notify();d.settingGrid=false;
         }catch(...) {}}
     void loadUsb(size_t index,const File& root,int id,String contentId={}){load(index,{}, {},root,id,contentId);}
-    void showLibrary(){if(getHeight()<850&&fxOpen&&std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;})){fxOpen=false;fx.setVisible(false);}libraryOpen=true;library.setVisible(true);resized();if(library.roots.empty())refreshDrives();}
+    bool libraryNeedsDeckFocus() const {
+        return !singleDeck&&(getHeight()<740||(fxOpen&&getHeight()<850))
+            &&std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
+    }
+    void showLibrary(){
+        libraryOpen=true;
+        if(libraryNeedsDeckFocus())setSingleDeck(true);
+        else resized();
+        if(library.roots.empty())refreshDrives();
+    }
     void refreshDrives(){library.status.setText("Finding installed collections and USB exports...",dontSendNotification);
         const auto temporary=tempRoot;const auto cancel=closing;const auto previous=library.roots;jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),temporary,cancel,previous]{Array<File> roots;File::findFileSystemRoots(roots);std::vector<File> matches;
             try{const auto sources=libraryRead("sources",File::getSpecialLocation(File::userHomeDirectory),0,temporary,{},cancel);if(auto* list=sources["sources"].getArray())for(const auto& source:*list)matches.emplace_back(source.toString());}catch(...){}
@@ -1638,7 +1658,7 @@ public:
         status.setBounds(footer);
         const bool gridEditing=std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
         const bool compactBooth=!singleDeck&&getHeight()<740;
-        const bool collapseLibrary=!singleDeck&&gridEditing&&(compactBooth||(fxOpen&&getHeight()<850));
+        const bool collapseLibrary=libraryNeedsDeckFocus();
         library.setVisible(libraryOpen&&!collapseLibrary);updateLibraryWatch();
         if(libraryOpen&&!collapseLibrary){
             const bool compactLibrary=compactBooth||(!singleDeck&&(gridEditing||fxOpen)&&getHeight()<850);
@@ -2924,11 +2944,41 @@ public:
             const bool gridRowFollowsDeck=topWaveHeight>=20&&!booth->decks[0].gridOpen
                 &&booth->decks[2].gridOpen&&booth->decks[2].wave.getHeight()>=20;
             pass&=gridRowFollowsDeck;
+            booth->library.roots={booth->tempRoot};
+            booth->libraryOpen=false;
+            booth->resized();
+            auto& editingDeck=booth->decks[2];
+            const auto beforeBrowse=booth->transportCommands;
+            editingDeck.usb.onClick();
+            const auto usableLibrary=[booth]{
+                const auto& table=booth->library.table;
+                return booth->library.isVisible()&&table.getHeight()-table.getHeaderHeight()>=table.getRowHeight();
+            };
+            const bool deckBrowseShowsLibrary=booth->singleDeck&&booth->focused==2&&booth->library.target.getSelectedId()==3
+                &&editingDeck.gridOpen&&editingDeck.grid.isVisible()&&editingDeck.wave.getHeight()>=50
+                &&booth->fx.isVisible()&&usableLibrary()&&booth->transportCommands==beforeBrowse;
+            booth->setSingleDeck(false);
+            const bool libraryWasCollapsed=booth->libraryOpen&&!booth->library.isVisible();
+            booth->focused=0;
+            booth->libraryButton.onClick();
+            const bool toolbarReopensLibrary=libraryWasCollapsed&&booth->singleDeck&&booth->focused==2
+                &&booth->library.target.getSelectedId()==3&&usableLibrary()&&booth->fx.isVisible()
+                &&editingDeck.gridOpen&&booth->transportCommands==beforeBrowse;
+            if(toolbarReopensLibrary){
+                const auto shot=out.getSiblingFile(out.getFileNameWithoutExtension()+"-grid-library.png");
+                FileOutputStream png(shot);
+                PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
+            }
+            booth->libraryButton.onClick();
+            const bool toolbarClosesVisibleLibrary=!booth->libraryOpen&&!booth->library.isVisible()
+                &&editingDeck.gridOpen&&booth->fx.isVisible();
+            pass&=deckBrowseShowsLibrary&&toolbarReopensLibrary&&toolbarClosesVisibleLibrary;
             deck.wave.status.clear();
             deck.unload.onClick();
             const bool ejectRestoresDropHint=deck.wave.status==syzygy::Waveform::dropHint&&deck.metadata.getText().isEmpty();
             pass&=ejectRestoresDropHint;
             booth->decks[2].edit.onClick();
+            booth->libraryOpen=true;
             booth->setSize(1000,600);
             booth->setSingleDeck(true);
             const auto commands=booth->transportCommands;
@@ -2961,7 +3011,7 @@ public:
             const bool fitsWorkArea=laptop.contains(frame.addedTo(fitted))&&large.contains(frame.addedTo(regular))
                 &&fitted.getWidth()==1264&&fitted.getHeight()==638&&regular.getWidth()==1440&&regular.getHeight()==900;
             pass&=focusSwitchesAllDecks&&fitsWorkArea;
-            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea}}));if(!pass)setApplicationReturnValue(1);quit();return;
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary}}));if(!pass)setApplicationReturnValue(1);quit();return;
         }
         if(args.size()==2&&args[0]=="--library-drag-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());auto& library=booth->library;const File output(args[1]);
