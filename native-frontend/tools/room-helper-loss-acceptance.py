@@ -96,6 +96,7 @@ def main():
                                   "Back to Solo")
             leave_ms=(time.monotonic()-leave_started)*1000
             evidence["solo"] = solo
+            assert solo["roomPanel"]["toolbar"] == "Offline Solo"
             assert solo["roomPanel"]["connection"] == "Offline Solo" and solo["roomPanel"]["hostEnabled"] and solo["recording"] and solo["decks"][0]["nativePlaying"]
             assert solo["decks"][0]["nativeTrackId"] == before["decks"][0]["nativeTrackId"]
             assert solo["decks"][0]["cueBank"] == before["decks"][0]["cueBank"]
