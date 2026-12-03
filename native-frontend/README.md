@@ -124,6 +124,8 @@ REC records the actual programme to stereo Float32 WAV under Documents/Syzygy Re
 
 In **TAKE**, choose **Change folder** to save future takes elsewhere. **Use default** restores the Documents location. The folder choice is saved locally. If the destination cannot be opened, the panel reports the error and playback continues.
 
+
+If Syzygy closed unexpectedly during a take, open **TAKE**, choose **Recover WAV**, and select the stopped Syzygy recording. Syzygy saves a separate recovered WAV next to the original when the header and complete stereo frames on disk disagree. The copy can only include complete audio frames that reached disk.
 ## Scope and dependencies
 
 - Source-engine previews compile the mixer and deck engine into the application and use JUCE audio device output. The compatibility preview uses a separate hash-pinned engine. Check `engineMode` in the package build manifest.

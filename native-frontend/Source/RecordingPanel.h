@@ -35,13 +35,13 @@ class RecordingPanel final : public juce::Component {
 public:
     juce::Label status, detail, folderLabel{"","Recording folder"};
     juce::TextEditor location, folderLocation;
-    juce::TextButton reveal{"Show file"};
+    juce::TextButton reveal{"Show file"}, recover{"Recover WAV..."};
     juce::TextButton chooseFolder{"Change folder"}, resetFolder{"Use default"};
     juce::File take;
     bool hasFile = false;
 
     RecordingPanel() {
-        for (auto* child : std::initializer_list<juce::Component*>{&status, &detail, &location, &reveal,
+        for (auto* child : std::initializer_list<juce::Component*>{&status, &detail, &location, &reveal, &recover,
                                                                   &folderLabel, &folderLocation, &chooseFolder, &resetFolder})
             addAndMakeVisible(child);
         status.setFont(juce::FontOptions(22.0f, juce::Font::bold));
@@ -53,6 +53,7 @@ public:
         folderLocation.setSelectAllWhenFocused(true);
         folderLocation.setTitle("Recording folder for new takes");
         reveal.onClick = [this] { if (hasFile && take.existsAsFile()) take.revealToUser(); };
+        recover.setTooltip("Save a separate copy of an interrupted Syzygy recording");
         setSize(552, 270);
     }
 
@@ -60,6 +61,7 @@ public:
         if(folderLocation.getText()!=folder.getFullPathName())folderLocation.setText(folder.getFullPathName(),false);
         chooseFolder.setEnabled(!busy);
         resetFolder.setEnabled(!busy&&custom);
+        recover.setEnabled(!busy);
     }
 
     void update(const juce::String& title, const juce::String& message, const juce::File& file,
@@ -82,7 +84,10 @@ public:
         detail.setBounds(area.removeFromTop(50));
         location.setBounds(area.removeFromTop(34));
         area.removeFromTop(10);
-        reveal.setBounds(area.removeFromTop(34).removeFromLeft(130));
+        auto actions=area.removeFromTop(34);
+        reveal.setBounds(actions.removeFromLeft(130));
+        actions.removeFromLeft(8);
+        recover.setBounds(actions.removeFromLeft(150));
         folderLabel.setBounds(area.removeFromTop(24));
         auto folderRow=area.removeFromTop(34);
         folderLocation.setBounds(folderRow.removeFromLeft(folderRow.getWidth()-206));
