@@ -1,25 +1,51 @@
 # Syzygy
 
-A native DJ application for solo sets and a shared four-deck booth over the internet.
+**A native DJ application for solo sets and a shared four-deck booth over the internet.**
 
-Load tracks from audio files, a rekordbox collection, or a USB export. Play and mix in the same booth as another DJ using a room code. Each participant renders the programme on their own computer and can use private headphone cueing with a compatible audio setup.
+![Status](https://img.shields.io/badge/status-pre--1.0%20development-orange)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20(planned)-blue)
 
-- **Perform.** Four decks with beatgrids, hot cues, loops, tempo controls, mixer EQ, and effects.
-- **Prepare.** Browse playlists, reuse exported waveforms and grids, analyze local tracks, and edit a beatgrid while it plays.
-- **Play together.** Share transport, cue banks, and mixer controls. The room service handles connection setup and can relay traffic when a direct connection is unavailable.
-- **Use your gear.** MIDI Learn highlights controls on screen. Windows development builds include CDJ-3000 and DJM-A9 presets.
-- **Record.** Save the programme locally while keeping headphone cueing separate.
+Load tracks from local audio files, a rekordbox collection, or a USB export—then mix solo or share a live four-deck booth with another DJ using a room code. Instead of streaming compressed audio back and forth, **each DJ renders the master output locally** on their own machine, enabling real private headphone cueing with a compatible audio interface.
 
-## Development status
+---
 
-Windows development builds have automated playback, recording, library, MIDI, and local shared-booth coverage. Separate-network sessions, physical hardware behavior, audio quality under live use, and macOS support are still being validated. The 1.0 release is in development.
+## Key Features
 
-## Open-source release
+* **Four-Deck Performance** — Full transport controls, beatgrids, hot cues, loops, tempo controls, mixer EQ, and effects.
+* **Shared Remote Booth** — Join a session via room code to share transport, cue banks, and mixer controls in real time. The room service handles connection setup and automatically relays traffic when a direct peer-to-peer connection isn't available.
+* **rekordbox & Library Ready** — Browse playlists, import existing waveforms and beatgrids from rekordbox collections or USB exports, analyze local tracks, and edit beatgrids live while a track is playing.
+* **Hardware & MIDI Support** — Built-in MIDI Learn highlights controls directly on screen. Windows previews include **CDJ-3000** and **DJM-A9** presets for hardware testing.
+* **Local Recording** — Save the programme to WAV. The software acceptance suite measures separation from the private headphone bus.
 
-Syzygy's goal is a fully open-source application that anyone can build and contribute to. The native development build can compile its audio engine from source. Compatibility builds also support a separately supplied legacy engine. See the contribution guide for build dependencies. A project license and release validation are still pending.
+---
 
-## Join development
+## Development Status
 
-- **Ask a question or suggest a feature.** Start in [Discussions](https://github.com/ughhlarpers/syzygy/discussions).
-- **Report a bug or find work.** Check [Issues](https://github.com/ughhlarpers/syzygy/issues) and [open pull requests](https://github.com/ughhlarpers/syzygy/pulls).
-- **Contribute a change.** Follow the [human contribution guide](CONTRIBUTING.md). Coding agents should start with [AGENTS.md](AGENTS.md).
+Syzygy is actively moving toward its **1.0 release**.
+
+| Area | Status |
+| :--- | :--- |
+| Playback, recording, library, MIDI, and local shared-booth | Automated test coverage on Windows dev builds |
+| Separate-network remote sessions | Current native build awaits a two-network booth test |
+| Physical hardware behavior & live audio quality | Awaiting attended equipment and listening checks |
+| macOS support | Source build path available, current preview acceptance pending |
+
+---
+
+## Path to Open Source
+
+Syzygy's goal is to be a fully open-source application that anyone can build, inspect, and contribute to. The native desktop and its audio engine build from source. The [contribution guide](CONTRIBUTING.md) lists the tools and build commands. A project license and release acceptance are pending.
+
+- [x] Buildable source audio engine
+- [x] Documented build dependencies
+- [ ] A finalized open-source project license
+
+---
+
+## Join Development
+
+* **Ideas & Questions:** Start a thread in [Discussions](https://github.com/ughhlarpers/syzygy/discussions)
+* **Bugs & Tasks:** Browse [Issues](https://github.com/ughhlarpers/syzygy/issues) and [Open Pull Requests](https://github.com/ughhlarpers/syzygy/pulls)
+* **Contributing Code:**
+  * **Humans:** Read the [Contribution Guide](CONTRIBUTING.md)
+  * **Coding Agents:** Start with [AGENTS.md](AGENTS.md)
