@@ -83,6 +83,46 @@ try:
   d=report(n)['decks'][1];assert abs(d['nominalRate']-120/126)<1e-8 and abs(d['pitchValue']-120/126)<.0000051 and abs(d['rate']-d['nominalRate'])>.001
  capture('nominalPitchDuringCorrection')
  command('a',dict(t='rate',deck=0,value=1.1));wait(lambda:all(abs(report(n)['decks'][1]['rate']-132/126)<1e-8 and report(n)['decks'][1]['transportAtNow'].get('slide')==2 for n in clients));sample('pendingFollowViaUI')
+ # A loop that ends at the file boundary must keep the master running.
+ loop_at_end = dict(active=True,hasLoop=True,start=88.5,end=90.,beats=3.,pending=None)
+ def place_tail_loop(active, position):
+  command('a',dict(t='loop-edit',deck=0,state={**loop_at_end,'active':active},
+                   placement=dict(pos=position,rate=1.1,playing=True,
+                                  launch=False,seamless=False,ramp=False)))
+ place_tail_loop(True,89.25)
+ wait(lambda:all(report(n)['decks'][0]['loopAtNow'].get('active') and
+                 report(n)['decks'][0]['nativePlaying'] for n in clients))
+ loop_started=state('a')['sessionNow']
+ wait(lambda:state('a')['sessionNow']>loop_started+1800)
+ for n in clients:
+  d=report(n)['decks'][0]
+  assert d['nativePlaying'] and d['playing'] and d['tempoMaster'] and 88.45<=d['position']<=90.,d
+ capture('loopAtEndKeepsPlaying')
+
+ eof_frames={n:[report(n)['recordingReport']['acceptedFrames']] for n in clients}
+ place_tail_loop(False,89.45)
+ wait(lambda:all(not report(n)['decks'][0]['loopAtNow'].get('active') for n in clients))
+ def ended_with_handover():
+  for n in clients:
+   snapshot=report(n)
+   ended, continuing=snapshot['decks'][:2]
+   stop=ended['transportAtNow']
+   if (ended['playing'] or ended['nativePlaying'] or ended['tempoMaster']
+       or stop['playing'] or abs(stop['pos']-90.)>=.001
+       or not continuing['nativePlaying'] or not continuing['tempoMaster']):
+    return False
+  return True
+ wait(ended_with_handover,5)
+ capture('naturalEndHandsOverMaster')
+ for n in clients:
+  wait(lambda:report(n)['recordingReport']['acceptedFrames']>=eof_frames[n][0]+48000)
+  eof_frames[n].append(report(n)['recordingReport']['acceptedFrames'])
+ command('a',dict(t='seek',deck=0,position=5.))
+ wait(lambda:all(abs(report(n)['decks'][0]['position']-5.)<.001 for n in clients))
+ command('a',dict(t='play',deck=0))
+ wait(lambda:all(report(n)['decks'][0]['nativePlaying'] and
+                 report(n)['decks'][0]['position']>5.05 and master(n,1) for n in clients))
+ capture('explicitReplayAfterNaturalEnd')
  # A hot cue is also a shared play intent and must select a usable master.
  command('b',dict(t='play',deck=1));wait(lambda:all(not report(n)['decks'][1]['playing'] for n in clients));command('a',dict(t='play',deck=0));wait(lambda:all(not report(n)['decks'][0]['playing'] for n in clients));command('a',dict(t='ui-control',path='ch2.fader',value=.55));command('a',dict(t='hot',deck=2,slot=0));wait(lambda:all(report(n)['decks'][2]['nativePlaying'] and master(n,2) for n in clients));capture('hotCueSelectsMaster')
  command('b',dict(t='reconnect'));wait(lambda:state('b')['phase']=='reconnecting');wait(lambda:state('b')['phase']=='joined' and state('b')['clockSynced'] and master('b',2) and all(sync('b',i) for i in (1,2,3)));capture('reconnectControls')
@@ -116,7 +156,15 @@ try:
   assert rr['takeIncomplete'] is False and rr['lossCountKnown'] is True,rr
   rms=math.sqrt(sum(x*x for x in samples)/len(samples))
   assert rms>1e-4,(n,rms)
+  if n in eof_frames:
+   start,end=eof_frames[n]
+   assert 0<start<end<=frames and end-start>=48000
+   block_peaks=[max(map(abs,samples[at:at+960])) for at in range(start*2,end*2-959,960)]
+   assert min(block_peaks)>.001,(n,min(block_peaks))
   recordings[n]={'frames':frames,'rms':rms,'droppedFrames':rr['droppedFrames']}
+  if n in eof_frames:
+   recordings[n]['eofWindow']={'startFrame':start,'endFrame':end,
+                               'blocks':len(block_peaks),'minimumPeak':min(block_peaks)}
  phase_samples = [
   row for label in ('alignedSharedStart', 'zeroCueAlignedStart', 'pendingFollowViaUI')
   for row in evidence[label]['errors']
