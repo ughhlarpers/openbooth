@@ -20,6 +20,15 @@ if not mac and sys.platform!='win32':
  raise SystemExit('The native desktop builder supports Windows and macOS')
 if mac and (not a.source_only or a.redist):
  p.error('macOS requires --source-only and supports no Windows redistributables')
+node_source=a.node.resolve()
+try:
+ node_version=subprocess.check_output([str(node_source),'--input-type=module','-e',
+  "import {DatabaseSync} from 'node:sqlite'; new DatabaseSync(':memory:').close(); console.log(process.versions.node);"],
+  text=True,timeout=10).strip()
+except (OSError,subprocess.SubprocessError):
+ p.error('--node must point to a runnable Node 24 executable with SQLite support')
+if node_version.split('.')[0]!='24':
+ p.error(f'--node must use Node 24, found {node_version}')
 product_dir=build/'SyzygyNative_artefacts'/'Release'
 package=product_dir/'Syzygy Native Preview.app' if mac else product_dir
 runtime_dir=package/'Contents'/'MacOS' if mac else package
@@ -51,8 +60,6 @@ subprocess.run([sys.executable,str(NATIVE/'tools/check-rtc-dependency.py')],chec
 rtc_vendor=NATIVE/'Network/vendor'
 rtc_source=rtc_vendor/'rtc'
 if mac:
- subprocess.run([str(a.node.resolve()),'--input-type=module','-e',
-  "import {DatabaseSync} from 'node:sqlite'; if (+process.versions.node.split('.')[0] !== 24) process.exit(1); new DatabaseSync(':memory:').close();"],check=True)
  def architectures(path):
   return set(subprocess.check_output(['/usr/bin/lipo','-archs',str(path)],text=True).split())
  node_architectures=architectures(a.node)
@@ -72,7 +79,7 @@ if mac:
 if a.engine:
  shutil.copy2(a.engine,output/'syzygy-engine-x64.exe')
 node=runtime_dir/('node' if mac else 'node.exe')
-shutil.copy2(a.node,node)
+shutil.copy2(node_source,node)
 if a.redist:
  for name in ('vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll'):
   shutil.copy2(a.redist/name,output/name)
@@ -87,6 +94,7 @@ if source_files()!=sources:raise SystemExit('Native source changed during the bu
 if policy is not None and hashlib.sha256(policy.read_bytes()).hexdigest()!=source_identity['policySHA256']:raise SystemExit('Source identity policy changed during the build; rebuild before packaging')
 worker=(NATIVE/'Library/analysis-worker.cjs').read_text(encoding='utf-8')
 (output/'build-evidence.json').write_text(json.dumps({'nativeJUCE':True,'chromium':False,
+ 'nodeVersion':node_version,
  'juceCommit':subprocess.check_output(['git','-C',str(a.juce),'rev-parse','HEAD'],text=True).strip(),
  'engineMode':'source-only' if a.source_only else 'pinned-live','engineSHA256':engine_hash,'analysisWorkerSHA256':hashlib.sha256(worker.encode()).hexdigest(),
  'sourceFiles':sources,'sourceIdentity':source_identity,
