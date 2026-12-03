@@ -66,12 +66,12 @@ jobs:
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           python native-frontend/tools/solo-cue-persistence-acceptance.py --exe "$exe" --out ci-evidence/solo-cues
           exit $LASTEXITCODE
-      - name: Verify MIDI, library drag, loop boundaries and saved grids in software
+      - name: Verify MIDI, FX controls, library drag, loops and saved grids in software
         run: |
           New-Item -ItemType Directory -Path ci-evidence/midi | Out-Null
           $evidence = (Resolve-Path ci-evidence/midi).Path
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
-          foreach ($mode in @('--midi-router-test', '--midi-controls-test', '--midi-inputs-test', '--club-midi-test', '--midi-picker-test', '--library-drag-test', '--musical-loop-boundaries-test', '--deck-gestures-test')) {
+          foreach ($mode in @('--midi-router-test', '--midi-controls-test', '--midi-inputs-test', '--club-midi-test', '--midi-picker-test', '--library-drag-test', '--musical-loop-boundaries-test', '--deck-gestures-test', '--fx-controls-test')) {
             $name = $mode.TrimStart('-')
             $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path $evidence "$name-profile"
             $out = Join-Path $evidence "$name.json"

@@ -806,7 +806,7 @@ public:
     bool fxOpen=false;
     double lastFxBpm=0;
     juce::int64 manualFxOrigin=0;
-    std::map<String,double> fxParameters;
+    std::map<String,double> fxParameters,roomFxAtStart;
     var fxGridObservation;
     int lastFxSource=0;
     bool lastFxAutomatic=true,fxGridSent=false;
@@ -1814,6 +1814,8 @@ public:
     void startShared(const var& config){
         ++sharedEpoch;for(auto& [key,asset]:sharedAssets)if(asset.cancel)asset.cancel->store(true);if(shared)shared->stop();sharedAssets.clear();publications.clear();requestedAssets.clear();desiredLoad={};installedAsset={};appliedTransport={};submittedTransports={};submittedLoops={};loopProjection={};cueProjection={};gridProjection={};pendingSharedGrids={};lastSharedGridSend={};sharedGridSent={};localPreparing={};sharedServo={};sharedJog={};localJog={};jogStats={};servoWasShared=false;
         sharedTracks=static_cast<bool>(config["sharedTracks"]);shared=std::make_unique<syzygy::SharedSession>();
+        roomFxAtStart=fx.controlValues();
+        roomFxAtStart.merge(fx.color.controlValues());
         if(config["mode"].toString()=="join"){
             crossfader.apply("xf.pos",.5);
             crossfader.apply("xf.curve",1);
@@ -1848,14 +1850,29 @@ public:
         shared->trackEvent=[this](const var& event){if(sharedTrackMode())sharedTrackEvent(event);};
         shared->changed=[this]{refreshCrossfader();if(sharedTrackMode())for(size_t i=0;i<4;++i)reconcileSharedDeck(i);refreshSyncControls();refreshRoom();if(sharedChanged)sharedChanged();};shared->failed=[this](String message){status.setText("Session: "+message,dontSendNotification);if(roomWindow)roomWindow->panel->showMessage(message);refreshRoom();if(sharedError)sharedError(message);};auto start=config.clone();if(sharedTracks)start.getDynamicObject()->setProperty("transferRoot",tempRoot.getChildFile("shared-transfers").getFullPathName());shared->start(nodeFile(),resources().getChildFile("Network/room-client.mjs"),start);refreshCrossfader();remoteCursors.activate();
     }
-    void publishSoundColorFx(){if(!sharedTrackMode()||applyingShared)return;const auto desired=fx.color.controlValues();for(const auto& [path,value]:desired)if(!shared->journal.winner(path).isObject()){status.setText("Wait for shared Color FX state before editing",dontSendNotification);return;}for(const auto& [path,value]:desired)if(static_cast<double>(shared->journal.winner(path)["value"])!=value)shared->control(path,value);}
+    void publishFxControls(auto& controls,const char* waitingMessage){
+        if(!sharedTrackMode()||applyingShared)return;
+        const auto desired=controls.controlValues();
+        const auto hasWinner=[this](const auto& control){return shared->journal.winner(control.first).isObject();};
+        if(!std::all_of(desired.begin(),desired.end(),hasWinner)){
+            // Undo the rejected UI edit. Keep received winners and use the
+            // audio's existing settings until each remaining fact arrives.
+            for(const auto& [path,value]:desired){
+                const auto winner=shared->journal.winner(path);
+                if(winner.isObject())controls.applyControl(path,winner["value"]);
+                else if(const auto baseline=roomFxAtStart.find(path);baseline!=roomFxAtStart.end())
+                    controls.applyControl(path,baseline->second);
+            }
+            status.setText(waitingMessage,dontSendNotification);
+            return;
+        }
+        for(const auto& [path,value]:desired)
+            if(static_cast<double>(shared->journal.winner(path)["value"])!=value)shared->control(path,value);
+    }
+    void publishSoundColorFx(){publishFxControls(fx.color,"Wait for shared Color FX state before editing");}
     void applySoundColorFx(){if(!audioReady||!engine.running())return;for(int i=0;i<4;++i)for(const auto& [name,value]:fx.color.controlValues()){const auto node="strip"+String(i),field=name=="scfx.type"?String("colorType"):String("colorParam"),key=node+":"+field;const auto old=fxParameters.find(key);if(old!=fxParameters.end()&&old->second==value)continue;fxParameters[key]=value;auto command=syzygy::mixerParam(node,field,value);if(field=="colorParam"){command.getDynamicObject()->setProperty("op","target");command.getDynamicObject()->setProperty("tau",.01);}engine.command(command);}}
     var sharedColorValues()const{auto* o=new DynamicObject;for(const auto& [path,value]:fx.color.controlValues())o->setProperty(Identifier(path),value);return var(o);}
-    void publishSharedFx(){
-        if(!sharedTrackMode()||applyingShared)return;const auto desired=fx.controlValues();
-        for(const auto& [path,value]:desired)if(!shared->journal.winner(path).isObject()){status.setText("Wait for shared FX state before editing",dontSendNotification);return;}
-        for(const auto& [path,value]:desired)if(static_cast<double>(shared->journal.winner(path)["value"])!=value)shared->control(path,value);
-    }
+    void publishSharedFx(){publishFxControls(fx,"Wait for shared FX state before editing");}
     var sharedFxValues()const{auto* o=new DynamicObject;for(const auto& [path,value]:fx.controlValues())o->setProperty(Identifier(path),value);return var(o);}
     void updateAutomaticFxTempo(size_t i,double trackPosition){
         const auto& d=decks[i];
@@ -3941,8 +3958,38 @@ public:
                 booth->decks[1].grid.value={128,.25,{},false};booth->decks[1].playbackRate=1.02;f.source.setSelectedId(2,sendNotificationSync);const bool autoTempo=std::abs(f.effectiveBpm()-130.56)<.001;f.source.setSelectedId(1,sendNotificationSync);
                 f.effect.setSelectedId(17,sendNotificationSync);f.beats.setSelectedId(5,sendNotificationSync);f.time.setValue(.6,sendNotificationSync);f.depth.setValue(.7,sendNotificationSync);f.frequency[0].setToggleState(false,dontSendNotification);f.frequency[0].onClick();
                 f.automatic.setToggleState(false,dontSendNotification);f.automatic.onClick();f.bpm.setValue(135,sendNotificationSync);f.on.setToggleState(true,dontSendNotification);f.on.onClick();
-                const bool manual=f.effectiveBpm()==135&&f.bpm.isEnabled();testTimer->stopTimer();const bool pass=ordered&&assignment&&manual&&autoTempo;
-                Timer::callAfterDelay(400,[this,booth,out,pass,ordered,assignment,manual,autoTempo]{booth->stopAudio();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"effectOrderAndWheelBounds",ordered},{"assignmentInterlock",assignment},{"manualBpm",manual},{"automaticTempoFollowsPitch",autoTempo}}));if(!pass)setApplicationReturnValue(1);quit();});return;}
+                const bool manual=f.effectiveBpm()==135&&f.bpm.isEnabled();
+
+                const auto priorFx=f.controlValues();
+                const auto priorColor=f.color.controlValues();
+                booth->startShared(syzygy::object({{"service","http://127.0.0.1:1"},{"mode","join"},
+                    {"code","AAAAAAAAAA"},{"peer","fxcheck"},{"sharedTracks",true}}));
+                booth->midiAction({"mx@djm-a9:fx.onoff","down"});
+                const bool pendingBeatReverted=f.controlValues()==priorFx&&
+                    booth->status.getText().contains("Wait for shared FX")&&
+                    !booth->shared->journal.winner("fx.on").isObject();
+                booth->midiAction({"mx@djm-a9:scfx.space","down"});
+                const bool pendingColorReverted=f.color.controlValues()==priorColor&&
+                    booth->status.getText().contains("Wait for shared Color FX")&&
+                    !booth->shared->journal.winner("scfx.type").isObject();
+
+                booth->shared->control("fx.depth",.42);
+                booth->midiAction({"mx@djm-a9:fx.depth","abs",.15});
+                const bool partialStateWins=std::abs(f.depth.getValue()-.42)<1e-6&&
+                    booth->shared->journal.winner("fx.depth")["value"]==var(.42);
+                for(const auto& [path,value]:priorFx)booth->shared->control(path,value);
+                for(const auto& [path,value]:priorColor)booth->shared->control(path,value);
+                booth->midiAction({"mx@djm-a9:fx.depth","abs",.27});
+                booth->midiAction({"mx@djm-a9:scfx.space","down"});
+                const bool readyEditsApply=std::abs(f.depth.getValue()-.27)<1e-6&&f.color.selectedType==0&&
+                    std::abs(static_cast<double>(booth->shared->journal.winner("fx.depth")["value"])-.27)<1e-6&&
+                    static_cast<int>(booth->shared->journal.winner("scfx.type")["value"])==0;
+                booth->shared->stop();
+                testTimer->stopTimer();
+                const bool pass=ordered&&assignment&&manual&&autoTempo&&pendingBeatReverted&&
+                    pendingColorReverted&&partialStateWins&&readyEditsApply;
+                Timer::callAfterDelay(400,[this,booth,out,pass,ordered,assignment,manual,autoTempo,
+                    pendingBeatReverted,pendingColorReverted,partialStateWins,readyEditsApply]{booth->stopAudio();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"effectOrderAndWheelBounds",ordered},{"assignmentInterlock",assignment},{"manualBpm",manual},{"automaticTempoFollowsPitch",autoTempo},{"pendingBeatFxKeepsState",pendingBeatReverted},{"pendingColorFxKeepsState",pendingColorReverted},{"partialStateKeepsWinner",partialStateWins},{"readyEditsApply",readyEditsApply}}));if(!pass)setApplicationReturnValue(1);quit();});return;}
                 if(Time::getMillisecondCounterHiRes()-started>8000){booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}};testTimer->startTimer(10);return;
         }
         if(args.size()==2&&args[0]=="--native-fx-audio-test"){
