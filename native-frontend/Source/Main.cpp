@@ -1809,7 +1809,9 @@ public:
                 setVisible(false);
             }};
             midiWindow=std::make_unique<MidiWindow>();midiPanel=new syzygy::MidiPanel();midiPanel->setLookAndFeel(&skin);midiPanel->pickControl=[this]{beginMidiPick();};midiPanel->router.emit=[this](const syzygy::MidiRouter::Event& event){midiAction(event);};
-            midiPanel->router.pitchPosition=[this](const String& target){
+            midiPanel->router.pickupPosition=[this](const String& target){
+                if(target.startsWith("mx@djm-a9:ch"))
+                    return channels[static_cast<size_t>(target[12]-'0')].fader.getValue();
                 auto& fader=rate[static_cast<size_t>(target[1]-'0')];
                 return fader.valueToProportionOfLength(fader.getValue());
             };
@@ -1837,6 +1839,12 @@ public:
         if(!show)return;if(midiWindow)midiWindow->closeButtonPressed();midiPicker.setBounds(getLocalBounds());midiPicker.hovered=-1;midiPicker.setVisible(true);midiPicker.toFront(true);midiPicker.grabKeyboardFocus();midiPicker.repaint();
     }
     void midiAction(const syzygy::MidiRouter::Event& e){const bool down=e.kind=="down",up=e.kind=="up",state=e.kind=="state";const auto axis=[&](Slider& s){if(e.kind=="abs")s.setValue(s.getMinimum()+e.value*(s.getMaximum()-s.getMinimum()),sendNotificationSync);else if(e.kind=="rel")s.setValue(s.getValue()+e.value*(s.getMaximum()-s.getMinimum())*.01,sendNotificationSync);};
+        const auto showPickup=[&](const String& name,const String& control){
+            const auto hint=name+" | Match the hardware "+control+" to take over";
+            if(e.kind=="pickup")status.setText(hint,dontSendNotification);
+            else if(e.kind=="pickup-complete"&&status.getText()==hint)
+                status.setText(name+" | Hardware "+control+" active",dontSendNotification);
+        };
         const auto toggle=[&](Button& b){if(down){b.setToggleState(!b.getToggleState(),dontSendNotification);if(b.onClick)b.onClick();}};
         const auto applySwitch=[&](Button& b){
             if(!state){toggle(b);return;}
@@ -1861,13 +1869,7 @@ public:
                 auto& fader=rate[static_cast<size_t>(i)];
                 if(e.kind=="abs")fader.moveToPosition(e.value);
                 else if(e.kind=="rel")fader.adjust(e.value*.0005);
-                else{
-                    const auto name="Deck "+String::charToString(static_cast<juce_wchar>('A'+i));
-                    const auto hint=name+" | Match the hardware pitch fader to take over";
-                    if(e.kind=="pitch-pickup")status.setText(hint,dontSendNotification);
-                    else if(e.kind=="pitch-pickup-complete"&&status.getText()==hint)
-                        status.setText(name+" | Hardware pitch active",dontSendNotification);
-                }
+                else showPickup("Deck "+String::charToString(static_cast<juce_wchar>('A'+i)),"pitch fader");
                 return;
             }
             if(key=="cue"){if(down||up)d.cuePress(down);return;}
@@ -1913,7 +1915,10 @@ public:
             return;
         }
         if(key.startsWith("ch")){const auto i=static_cast<size_t>(key.substring(2,3).getIntValue());if(i>=4)return;auto& c=channels[i];const auto control=key.fromFirstOccurrenceOf(".",false,false);
-            if(control=="trim")axis(c.trim);else if(control=="eqHi")axis(c.hi);else if(control=="eqMid")axis(c.mid);else if(control=="eqLo")axis(c.low);else if(control=="color")axis(c.filter);else if(control=="fader")axis(c.fader);else if(control=="cue"&&c.cue.isEnabled())applySwitch(c.cue);return;}
+            if(control=="trim")axis(c.trim);else if(control=="eqHi")axis(c.hi);else if(control=="eqMid")axis(c.mid);else if(control=="eqLo")axis(c.low);else if(control=="color")axis(c.filter);else if(control=="fader"){
+                if(e.kind=="abs"||e.kind=="rel")axis(c.fader);
+                else showPickup("Channel "+String(static_cast<int>(i)+1),"level");
+            }else if(control=="cue"&&c.cue.isEnabled())applySwitch(c.cue);return;}
         if(key=="scfx.param"){axis(fx.color.parameter);return;}if(key.startsWith("scfx.")&&(down||state)){
             for(size_t i=0;i<syzygy::colorControlNames.size();++i){
                 if(key!="scfx."+String(syzygy::colorControlNames[i]))continue;
@@ -3641,15 +3646,21 @@ public:
                 input(0,60,127);input(0,60,0);input(0,61,127);const bool cue=booth->decks[0].playing;input(0,61,0);const bool release=!booth->decks[0].playing;
                 input(0,61,127);input(0,60,127);input(0,60,0);input(0,61,0);const bool latch=booth->decks[0].playing;
                 input(1,20,127);const bool fader=booth->channels[0].fader.getValue()==1;input(1,10,1);input(1,10,1);input(0,63,127);input(0,63,0);const bool loop=booth->decks[0].wave.loopActive&&booth->decks[0].loopBeats==16&&booth->decks[0].wave.loopEnd-booth->decks[0].wave.loopStart>7.9;
-                input(0,62,127);input(0,62,0);input(0,60,127);input(0,60,0);input(1,20,64);const bool bank=booth->decks[2].playing&&std::abs(booth->channels[2].fader.getValue()-64./127)<.001&&booth->channels[0].fader.getValue()==1;
+                booth->channels[2].fader.setValue(0,sendNotificationSync);
+                input(0,62,127);input(0,62,0);input(0,60,127);input(0,60,0);input(1,20,96);
+                const bool bankLevelHeld=booth->channels[2].fader.getValue()==0&&booth->channels[0].fader.getValue()==1;
+                input(1,20,0);
+                const bool bankMatchesQuietly=booth->channels[2].fader.getValue()==0;
+                input(1,20,64);
+                const bool bank=booth->decks[2].playing&&std::abs(booth->channels[2].fader.getValue()-64./127)<.001&&booth->channels[0].fader.getValue()==1;
                 booth->decks[2].transport(.5,false,true);input(0,64,127);input(0,64,0);const bool cueSet=std::abs(booth->decks[2].cuePoint-.5)<.0001&&!booth->decks[2].playing;input(0,61,127);const bool held=booth->decks[2].playing;p.disconnect();const bool disconnect=held&&!booth->decks[2].playing;
                 input(1,21,95);input(0,65,127);input(0,65,0);const bool colorChoice=booth->fx.color.selectedType==4&&std::abs(booth->fx.color.parameter.getValue()-95./127)<.001;input(0,65,127);input(0,65,0);const bool colorOff=booth->fx.color.selectedType==-1;input(0,66,127);input(0,66,0);const bool color=colorChoice&&colorOff&&booth->fx.color.selectedType==5;
                 p.router.releaseAll();p.router.bindings.erase(std::remove_if(p.router.bindings.begin(),p.router.bindings.end(),[](const auto& b){return b.source==syzygy::MidiPacket{0,0,62,0};}),p.router.bindings.end());syzygy::MidiBinding shiftedBank;shiftedBank.target="midi:deck-left";shiftedBank.source={0,0,62,0};shiftedBank.modifier=syzygy::MidiPacket{0,0,67,1};p.router.bind(shiftedBank);
-                input(0,67,127);input(0,62,127);const bool firstShift=p.router.layers[0]==0;input(0,62,127);const bool duplicateShift=p.router.layers[0]==0;input(0,62,0);input(0,62,127);input(0,62,0);input(1,20,96);const bool heldShift=firstShift&&duplicateShift&&p.router.layers[0]==2&&std::abs(booth->channels[2].fader.getValue()-96./127)<.001&&booth->channels[0].fader.getValue()==1;input(0,67,0);p.disconnect();
+                input(0,67,127);input(0,62,127);const bool firstShift=p.router.layers[0]==0;input(0,62,127);const bool duplicateShift=p.router.layers[0]==0;input(0,62,0);input(0,62,127);input(0,62,0);input(1,20,64);input(1,20,96);const bool heldShift=firstShift&&duplicateShift&&p.router.layers[0]==2&&std::abs(booth->channels[2].fader.getValue()-96./127)<.001&&booth->channels[0].fader.getValue()==1;input(0,67,0);p.disconnect();
                 syzygy::MidiBinding plainPress;plainPress.target="d0@cdj-3000x:play";plainPress.source={0,0,68,0};p.router.bind(plainPress);auto shiftedPress=plainPress;shiftedPress.target="d0@cdj-3000x:cue";shiftedPress.modifier=syzygy::MidiPacket{0,0,67,1};p.router.bind(shiftedPress);booth->decks[2].transport(.5,false,true);
                 input(0,67,127);input(0,68,127);const bool chordAudition=booth->decks[2].playing&&booth->decks[2].cueHeld;input(0,67,0);const bool chordReleased=!booth->decks[2].playing&&!booth->decks[2].cueHeld;input(0,68,127);const bool duplicateCancelled=!booth->decks[2].playing&&!booth->decks[2].cueHeld;input(0,68,0);input(0,68,127);const bool chordOwnership=chordAudition&&chordReleased&&duplicateCancelled&&booth->decks[2].playing;input(0,68,0);p.disconnect();booth->decks[2].transport(.5,false,true);
-                const bool pass=play&&cue&&release&&latch&&fader&&loop&&bank&&disconnect&&cueSet&&color&&heldShift&&chordOwnership;testTimer->stopTimer();
-                Timer::callAfterDelay(400,[this,booth,out,pass,play,cue,release,latch,fader,loop,bank,disconnect,cueSet,color,heldShift,chordOwnership]{booth->stopAudio();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"midiDeviceOpened",false},{"playDuplicateRelease",play},{"cueAudition",cue&&release},{"cuePlayLatch",latch},{"fader",fader},{"autoLoopEncoder",loop},{"deckBank",bank},{"disconnectReleasesCue",disconnect},{"bankedMainCueSet",cueSet},{"soundColorMidi",color},{"heldShiftDeckBanks",heldShift},{"modifierReleaseRetainsButtonOwnership",chordOwnership}}));if(!pass)setApplicationReturnValue(1);quit();});return;}
+                const bool pass=play&&cue&&release&&latch&&fader&&loop&&bank&&bankLevelHeld&&bankMatchesQuietly&&disconnect&&cueSet&&color&&heldShift&&chordOwnership;testTimer->stopTimer();
+                Timer::callAfterDelay(400,[this,booth,out,pass,play,cue,release,latch,fader,loop,bank,bankLevelHeld,bankMatchesQuietly,disconnect,cueSet,color,heldShift,chordOwnership]{booth->stopAudio();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"midiDeviceOpened",false},{"playDuplicateRelease",play},{"cueAudition",cue&&release},{"cuePlayLatch",latch},{"fader",fader},{"autoLoopEncoder",loop},{"deckBank",bank},{"bankLevelHeld",bankLevelHeld},{"bankMatchesQuietly",bankMatchesQuietly},{"disconnectReleasesCue",disconnect},{"bankedMainCueSet",cueSet},{"soundColorMidi",color},{"heldShiftDeckBanks",heldShift},{"modifierReleaseRetainsButtonOwnership",chordOwnership}}));if(!pass)setApplicationReturnValue(1);quit();});return;}
                 if(Time::getMillisecondCounterHiRes()-started>12000){booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}};testTimer->startTimer(10);return;
         }
         if(args.size()==2&&(args[0]=="--mixer-controls-test"||args[0]=="--unsupported-cue-test")){
