@@ -1,6 +1,7 @@
 """Verify native OneLibrary loading with SQLite and independently generated SQLCipher files."""
 import argparse
 import array
+import base64
 import hashlib
 import json
 import math
@@ -208,12 +209,25 @@ run([*adapter, 'track', unusable, track['contentId'], out / 'unusable-usb-prepar
 unusable_metadata = read('unusable-usb-preparation.json')
 assert not unusable_metadata['prepared'] and unusable_metadata['beats'] == [], unusable_metadata
 assert unusable_metadata['hotCues'][0]['timeSec'] == 1.5
+imported_bands = base64.b64decode(unusable_metadata['threeBand'], validate=True)
+assert imported_bands
+imported_hash = hashlib.sha256(imported_bands).hexdigest()
 
 run([exe, '--usb-render', out / 'unusable-grid-render.png', unusable, track['id']])
 fallback = read('unusable-grid-render.json')
 assert (fallback['status'] == 'PASS' and fallback['nativeFileRender'] and
         fallback['analysisWorkerInvoked'] and not fallback['prepared'] and
         abs(fallback['bpm'] - 120) < .01 and fallback['hotCues'] == 1), fallback
+assert fallback.get('bandsSha256') == imported_hash, 'Timing fallback replaced the imported waveform'
+assert fallback['key'] == unusable_metadata['key']
+analysis_cache = out / 'profile/SyzygyNativePreview/analysis-v1-r4'
+audio_identity = hashlib.sha256(audio.read_bytes()).hexdigest()
+timing_cache = json.loads((analysis_cache / f'{audio_identity}.timing.json').read_text(encoding='utf-8'))
+assert timing_cache['threeBand'] == '' and abs(timing_cache['bpm'] - 120) < .01
+run([exe, '--usb-capture', out / 'unusable-grid-reload.png', unusable, track['id']])
+reloaded = read('unusable-grid-reload.json')
+assert reloaded['status'] == 'PASS' and reloaded['analysisCacheHit'] and not reloaded['analysisWorkerInvoked']
+assert reloaded['bandsSha256'] == imported_hash and reloaded['key'] == fallback['key']
 assert stamp(unusable) == unusable_before
 
 collection_db = write_fixture(out / 'unusable-grid-collection', audio)
@@ -224,7 +238,8 @@ collection_preparation = read('unusable-collection-preparation.json')
 assert not collection_preparation['prepared'] and collection_preparation['beats'] == [], collection_preparation
 assert len(collection_preparation['hotCues']) == 2 and stamp(collection_db.parent) == collection_stamp
 checks['unusable-grid-native-fallback'] = dict(bpm=fallback['bpm'], hotCues=fallback['hotCues'],
-                                               nativeFileRender=True, collectionReadOnly=True, usbReadOnly=True)
+                                               nativeFileRender=True, collectionReadOnly=True, usbReadOnly=True,
+                                               waveformSha256=imported_hash, usedTimingCache=True)
 
 if args.collection:
     database = write_fixture(out / 'desktop-collection', root / 'Contents/tone.wav')

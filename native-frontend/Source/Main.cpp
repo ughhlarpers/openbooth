@@ -86,10 +86,14 @@ var usbPreparationForFile(const File& file,const File& temporary,const std::shar
     if(hasUsbExport(volume))try{return libraryRead("track-file",volume,0,temporary,file,cancelled);}catch(...) {}
     return {};
 }
-std::vector<unsigned char> binaryField(const var& record,const Identifier& name){
+std::vector<unsigned char> importedWaveform(const var& record,const Identifier& name,size_t stride){
+    const auto field=record[name];
+    if(!field.isString()||field.toString().length()>44*1024*1024)return {};
     MemoryBlock bytes;MemoryOutputStream stream(bytes,false);
-    if(!Base64::convertFromBase64(stream,record[name].toString()))throw std::runtime_error("Invalid waveform encoding");stream.flush();
-    const auto* p=static_cast<const unsigned char*>(bytes.getData());return bytes.isEmpty()?std::vector<unsigned char>{}:std::vector<unsigned char>(p,p+bytes.getSize());
+    if(!Base64::convertFromBase64(stream,field.toString()))return {};
+    stream.flush();
+    if(bytes.isEmpty()||bytes.getSize()>32*1024*1024||bytes.getSize()%stride!=0)return {};
+    const auto* p=static_cast<const unsigned char*>(bytes.getData());return {p,p+bytes.getSize()};
 }
 File engineFile() {
    #if JUCE_WINDOWS
@@ -121,7 +125,7 @@ struct Track {
 };
 struct LocalAnalysis {double bpm=0,origin=0,confidence=0;String key;std::vector<unsigned char> bands;};
 bool isM4aSource(const File& file){return file.getFileExtension().equalsIgnoreCase(".m4a");}
-LocalAnalysis readLocalAnalysis(const File& file,const Track& track){
+LocalAnalysis readLocalAnalysis(const File& file,const Track& track,bool waveRequired=true){
     const auto require=[](bool okay,const char* why){if(!okay)throw std::runtime_error(why);};
     require(file.existsAsFile()&&file.getSize()>0&&file.getSize()<=48*1024*1024,"Invalid native analysis file size");
     const auto record=syzygy::readJson(file);
@@ -133,6 +137,7 @@ LocalAnalysis readLocalAnalysis(const File& file,const Track& track){
     require((result.bpm==0||(result.bpm>=20&&result.bpm<=400))&&result.origin>=-86400&&result.origin<=86400&&result.confidence>=0&&result.confidence<=1&&(result.confidence<.25||result.bpm>0),"Invalid native analysis timing range");
     require(record["key"].isString()&&record["key"].toString().length()<=32,"Invalid native analysis key");result.key=record["key"].toString();
     require(record["threeBand"].isString()&&record["threeBand"].toString().length()<=44*1024*1024,"Invalid native waveform encoding size");
+    if(!waveRequired&&record["threeBand"].toString().isEmpty())return result;
     MemoryBlock bytes;MemoryOutputStream decoded(bytes,false);const bool valid=Base64::convertFromBase64(decoded,record["threeBand"].toString());decoded.flush();
     require(valid&&bytes.getSize()>0&&bytes.getSize()<=32*1024*1024&&bytes.getSize()%3==0,"Invalid native waveform data");
     const auto* begin=static_cast<const unsigned char*>(bytes.getData());result.bands.assign(begin,begin+bytes.getSize());return result;
@@ -148,6 +153,11 @@ std::shared_ptr<Track> decodeTrack(const File& source, const File& tempRoot, con
     if(authoritative&&result->identity!=authoritative->identity)throw std::runtime_error("Received audio identity changed before decoding");
     result->title=prepared["title"].toString();result->artist=prepared["artist"].toString();result->prepared=static_cast<bool>(prepared["prepared"]);
     result->hotCues=prepared["hotCues"];
+    if(!authoritative){
+        result->key=prepared["key"].toString();
+        result->bands=importedWaveform(prepared,"threeBand",3);
+        result->rgb=importedWaveform(prepared,"rgb",2);
+    }
 #if JUCE_WINDOWS
     if(syzygy::isM4aFile(source)){
         auto decoded=syzygy::decodeM4a(source,tempRoot,cancelled,
@@ -199,19 +209,22 @@ bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,con
         result->grid={result->bpm,result->firstBeat,std::move(authoritative->beats),authoritative->variable};result->hotCues=authoritative->hotCues;
         result->bands=std::move(authoritative->bands);result->rgb=std::move(authoritative->rgb);check();return true;
     }
+    const bool hasWave=!result->bands.empty()||!result->rgb.empty();
     if(result->prepared){
-        result->bpm=prepared["bpm"];result->firstBeat=prepared["firstBeatSec"];result->key=prepared["key"].toString();
+        result->bpm=prepared["bpm"];result->firstBeat=prepared["firstBeatSec"];
         result->grid={result->bpm,result->firstBeat,{},static_cast<bool>(prepared["variable"])};
         if(result->grid.variable)if(auto* beats=prepared["beats"].getArray())for(const auto& b:*beats)result->grid.beats.push_back(b["timeSec"]);
-        result->bands=binaryField(prepared,"threeBand");result->rgb=binaryField(prepared,"rgb");
-        if(!result->bands.empty()||!result->rgb.empty()){check();return true;}
+        if(hasWave){check();return true;}
     }
     const auto cacheHome=SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","");
     const auto cache = (cacheHome.isEmpty()?File::getSpecialLocation(File::userApplicationDataDirectory):File(cacheHome))
         .getChildFile("SyzygyNativePreview/analysis-v1-r4");
-    const auto jsonFile = cache.getChildFile(result->identity + (result->prepared?".wave.json":".json"));
+    const auto fullFile=cache.getChildFile(result->identity+".json");
+    const auto jsonFile=hasWave?cache.getChildFile(result->identity+".timing.json"):
+        result->prepared?cache.getChildFile(result->identity+".wave.json"):fullFile;
     std::optional<LocalAnalysis> analysis;
-    if(jsonFile.existsAsFile())try{analysis=readLocalAnalysis(jsonFile,*result);}catch(const std::exception&){}
+    if(jsonFile.existsAsFile())try{analysis=readLocalAnalysis(jsonFile,*result,!hasWave);}catch(const std::exception&){}
+    if(hasWave&&!analysis&&fullFile.existsAsFile())try{analysis=readLocalAnalysis(fullFile,*result);}catch(const std::exception&){}
     const bool cacheValid=analysis.has_value();
     if (!cacheValid) {
         if(!allowWorker)return false;
@@ -222,7 +235,8 @@ bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,con
         const auto node = nodeFile();
         if (!process.start(StringArray{node.getFullPathName(), resources().getChildFile("analyze.cjs").getFullPathName(),
                 result->pcm.getFullPathName(), String(result->sampleRate), String(result->frames),
-                String(result->channels), result->identity, temporary.getFullPathName(),result->prepared?"wave-only":"full"}, 0))
+                String(result->channels), result->identity, temporary.getFullPathName(),
+                hasWave?"timing-only":result->prepared?"wave-only":"full"}, 0))
             throw std::runtime_error("Cannot start existing analysis worker");
         const auto start=Time::getMillisecondCounterHiRes();
         while(!process.waitForProcessToFinish(50)) {
@@ -231,7 +245,7 @@ bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,con
             }
         }
         if (process.getExitCode() != 0 || !temporary.existsAsFile()) throw std::runtime_error("Analysis worker failed");
-        auto generated=readLocalAnalysis(temporary,*result);check();
+        auto generated=readLocalAnalysis(temporary,*result,!hasWave);check();
         analysis=std::move(generated);
         // Stage beside the cache entry so publishing never copies directly into a visible JSON file.
         // Cache persistence is optional once the worker output has been validated.
@@ -244,9 +258,12 @@ bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,con
         }
     }
     result->analysisCacheHit=cacheValid;
-    result->bands=std::move(analysis->bands);
+    if(!hasWave)result->bands=std::move(analysis->bands);
     if(!result->prepared&&analysis->confidence>=.25){result->bpm=analysis->bpm;result->firstBeat=analysis->origin;}
-    if(!result->prepared){result->key=analysis->key;result->grid={result->bpm,result->firstBeat,{},false};}
+    if(!result->prepared){
+        if(result->key.isEmpty())result->key=analysis->key;
+        result->grid={result->bpm,result->firstBeat,{},false};
+    }
     // Bounded, preview-owned metadata cache. Decoded PCM is never cached here.
     auto files=cache.findChildFiles(File::findFiles,false,"*.json");
     std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()<b.getLastModificationTime();});
@@ -1164,7 +1181,10 @@ public:
                         d.activeAnalysisCancellation.reset();
                         if(track){
                             d.pendingAnalysis=track;
-                            d.wave.setWaveData(track->bands,track->rgb,track->duration);d.overview.setWaveData(track->bands,track->rgb,track->duration);
+                            if(d.track->bands.empty()&&d.track->rgb.empty()){
+                                d.wave.setWaveData(track->bands,track->rgb,track->duration);
+                                d.overview.setWaveData(track->bands,track->rgb,track->duration);
+                            }
                             d.wave.status="Analysis ready - pause to apply timing";
                             safe->installPendingAnalysis(index);
                         }else{
@@ -3415,7 +3435,8 @@ public:
                 int cues=0;for(const auto& c:deck.wave.hotCues)if(c)++cues;
                 const double savedBpm=deck.grid.value.bpm+.125;deck.grid.bpm.setText(String(savedBpm,6),false);deck.grid.bpm.onTextChange();
                 syzygy::writeJson(output.withFileExtension("json"),syzygy::object({{"status",immediate&&undone&&bpmLive&&playlistOrder&&searchWorks?"PASS":"FAIL"},{"prepared",deck.track->prepared},
-                    {"analysisWorkerInvoked",deck.track->analysisWorkerInvoked},
+                    {"analysisWorkerInvoked",deck.track->analysisWorkerInvoked},{"analysisCacheHit",deck.track->analysisCacheHit},
+                    {"key",deck.track->key},{"bandsSha256",deck.track->bands.empty()?String{}:SHA256(deck.track->bands.data(),deck.track->bands.size()).toHexString()},
                     {"bpm",deck.track->bpm},{"firstBeatSec",deck.track->firstBeat},{"bandBytes",static_cast<int>(deck.track->bands.size())},
                     {"hotCues",cues},{"tracks",booth->library.getNumRows()},{"gridImmediate",immediate},{"gridUndo",undone},{"gridBpmLive",bpmLive},{"playlistOrder",playlistOrder},{"searchWorks",searchWorks},
                     {"savedGridBpm",savedBpm},{"temporaryDirectory",booth->tempRoot.getFullPathName()},
