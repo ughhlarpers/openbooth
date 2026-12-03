@@ -69,8 +69,9 @@ class ProgrammeRecorder {
         juce::int64 highWaterMark = 0;
     };
 
-    static constexpr int capacity=262144;
-    juce::AbstractFifo fifo{capacity};
+    static constexpr int minimumQueueFrames=262144;
+    static constexpr int queueSeconds=16;
+    juce::AbstractFifo fifo{minimumQueueFrames};
     juce::AudioBuffer<float> samples;
     juce::WaitableEvent wake;
     std::thread disk;
@@ -159,7 +160,15 @@ private:
     void startWriterWithStatus(std::unique_ptr<juce::AudioFormatWriter> writer, std::shared_ptr<bool> outputFailed) {
         stop();
         if(!writer||writer->getNumChannels()!=2)throw std::runtime_error("Recording requires a stereo writer");
-        samples.setSize(2,capacity);fifo.reset();accepted=0;written=0;dropped=0;rejected=0;fault=0;stopping=false;++epoch;active=true;
+        const auto rate=writer->getSampleRate();
+        if(!std::isfinite(rate)||rate<8000||rate>384000)throw std::runtime_error("Invalid recording sample rate");
+        // Allocate and touch the buffer before opening sample admission.
+        // AbstractFifo reserves one slot to distinguish full from empty.
+        const auto slots=std::max(minimumQueueFrames,static_cast<int>(std::ceil(rate*queueSeconds))+1);
+        samples.setSize(2,slots);
+        samples.clear();
+        fifo.setTotalSize(slots);
+        accepted=0;written=0;dropped=0;rejected=0;fault=0;stopping=false;++epoch;active=true;
         try{disk=std::thread([this,writer=std::move(writer),outputFailed=std::move(outputFailed)]()mutable{juce::int64 flushed=0;try{
             while(!stopping||producers.load()!=0||fifo.getNumReady()>0){int a=0,n=0,b=0,m=0;fifo.prepareToRead(8192,a,n,b,m);
                 if(!n&&!m){wake.wait(20);continue;}
@@ -178,7 +187,7 @@ public:
     void push(const float* left,const float* right,int count,bool signalConsumer=true){if(count<=0)return;const auto generation=epoch.load();if(!active)return;++producers;
         struct Release {std::atomic<unsigned>& value;~Release(){--value;}} release{producers};
         if(!active||epoch.load()!=generation)return;
-        if(count>capacity-1||fifo.getFreeSpace()<count){rejectInput(1,count,signalConsumer);return;}
+        if(fifo.getFreeSpace()<count){rejectInput(1,count,signalConsumer);return;}
         for(int i=0;i<count;++i)if(!std::isfinite(left[i])||!std::isfinite(right[i])){rejectInput(3,count,signalConsumer);return;}
         int a=0,n=0,b=0,m=0;fifo.prepareToWrite(count,a,n,b,m);
         if(n+m!=count){rejectInput(1,count,signalConsumer);return;}
