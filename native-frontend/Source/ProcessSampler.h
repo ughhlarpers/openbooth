@@ -58,7 +58,7 @@ class ProcessSampler {
 #endif
         }}
 public:
-    ProcessSampler():worker([this]{loop();}){}
+    ProcessSampler(){worker=std::thread([this]{loop();});}
     ~ProcessSampler(){{std::scoped_lock lock(mutex);quit=true;active=false;}wake.notify_all();if(worker.joinable())worker.join();}
     void setActive(bool on){{std::scoped_lock lock(mutex);if(active==on)return;active=on;if(on)latest=juce::var{};++generation;}wake.notify_all();}
     juce::var report(){std::scoped_lock lock(mutex);auto r=latest.isObject()?latest.clone():object({{"supported",true},{"status","Collecting first sample"}});r.getDynamicObject()->setProperty("sampling",active);r.getDynamicObject()->setProperty("samples",static_cast<juce::int64>(samples));return r;}

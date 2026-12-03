@@ -184,6 +184,11 @@ jobs:
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           python native-frontend/tools/mixed-room-acceptance.py delayed-relay --exe "$exe" --out ci-evidence/delayed-relay
           exit $LASTEXITCODE
+      - name: Verify Performance panel counters during native room playback
+        run: |
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          python native-frontend/tools/performance-acceptance.py --exe "$exe" --out ci-evidence/performance-direct --source-software --direct
+          exit $LASTEXITCODE
       - name: Verify quantized hot-cue timing over delayed relay
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
@@ -287,6 +292,7 @@ jobs:
             ci-evidence/pcm-retirement/*.json
             ci-evidence/wav-recovery/result.json
             ci-evidence/shared-direct/result.json
+            ci-evidence/performance-direct/result.json
             ci-evidence/shared-direct/a.json
             ci-evidence/shared-direct/b.json
             ci-evidence/delayed-relay/result.json
