@@ -155,6 +155,11 @@ jobs:
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           python native-frontend/tools/shared-track-playback-acceptance.py --exe "$exe" --out ci-evidence/shared-direct --source-software --direct --retry-transfer
           exit $LASTEXITCODE
+      - name: Verify recorded shared mixer EQ, faders and Echo
+        run: |
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          python native-frontend/tools/shared-mixer-acceptance.py --exe "$exe" --out ci-evidence/shared-mixer --source-software
+          exit $LASTEXITCODE
       - name: Verify shared cue holds, edit ordering and succession
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
@@ -225,6 +230,7 @@ jobs:
             ci-evidence/shared-direct/a.json
             ci-evidence/shared-direct/b.json
             ci-evidence/shared-cues/result.json
+            ci-evidence/shared-mixer/result.json
             ci-evidence/shared-replacement/result.json
             ci-evidence/receiver-admission/result.json
             ci-evidence/library-input/result.json

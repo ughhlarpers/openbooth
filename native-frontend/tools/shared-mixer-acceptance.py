@@ -1,10 +1,12 @@
 """Exercise actual native shared mixer and silent-gated programme recordings.
 
-Tracks are local generated fixtures; this does not test transfer or shared
-transport/timeline alignment. Run from the native worktree root.
+The source-software run loads a shared synthetic track and measures EQ and Echo
+from both finished recordings. The legacy run uses independent generated tracks.
 """
-import argparse,array,ctypes,json,math,os,pathlib,shutil,struct,subprocess,tempfile,time
-p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path.cwd()
+import argparse,array,ctypes,hashlib,importlib,json,math,os,pathlib,shutil,struct,subprocess,tempfile,time
+p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path)
+p.add_argument('--source-software',action='store_true',help='Use native source audio without opening a device')
+a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
 service=subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW)
 clients={};commands={};marks={};evidence={}
 def wait(f,seconds=12):
@@ -37,10 +39,64 @@ def ui(name,path,value):command(name,{'t':'ui-control','path':path,'value':value
 def same(expected,names=('a','b')):return all(all(abs(values(name).get(k,-1)-v)<1e-9 for k,v in expected.items()) for name in names)
 def frames(name):return report(name)['recordingReport']['acceptedFrames']
 def launch(name,mode,code=None):
- config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'name':name,'peer':name*4,'durationMs':30000 if name!='c' else 25000}));commands[name]=[]
+ config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'name':name,'peer':name*4,'durationMs':30000 if name!='c' else 25000,'sourceSoftware':a.source_software,'sharedTracks':a.source_software}));commands[name]=[]
  env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))};clients[name]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(name+'.json'))],env=env,creationflags=subprocess.CREATE_NO_WINDOW)
- wait(lambda:report(name).get('ready') and report(name).get('recording') and state(name)['phase']=='joined');print('ready',name,flush=True)
+ ready_key='audioReady' if a.source_software else 'ready'
+ wait(lambda:report(name).get(ready_key) and report(name).get('recording') and state(name)['phase']=='joined')
+ if a.source_software:
+  current=report(name)
+  assert current['sourceSoftware'] and not current['audioDeviceOpened'] and not current['engineSimulation'],current
+ print('ready',name,flush=True)
 def window(name,label,start,end):marks.setdefault(name,{})[label]=(start,end)
+
+def programme_window(label):
+    starts={name:frames(name)+9600 for name in ('a','b')}
+    wait(lambda:all(frames(name)>=start+19200 for name,start in starts.items()))
+    for name,start in starts.items():
+        window(name,label,start,start+19200)
+
+def start_source_tracks():
+    make_track=importlib.import_module("mixed-analysis-playback-acceptance").make_track
+    prepared=importlib.import_module("shared-track-replacement-acceptance").prepared
+    path=make_track(out/'shared-tone.wav',24000,45,220)
+    identity=hashlib.sha256(path.read_bytes()).hexdigest()
+    command('a',{'t':'load','deck':0,'source':str(path),'preparation':prepared('Shared mixer tone',120)})
+    wait(lambda:all(report(n)['decks'][0]['ready'] and report(n)['decks'][0]['identity']==identity
+                    for n in ('a','b')))
+    assert report('b')['decks'][0]['sharedAnalysis']
+    command('a',{'t':'play','deck':0})
+    wait(lambda:all(report(n)['decks'][0]['nativePlaying'] for n in ('a','b')))
+
+def check_source_dsp():
+    levels={f'ch{i}.fader': .7 if i==0 else 0 for i in range(4)}
+    for key,value in levels.items():
+        ui('a',key,value)
+    wait(lambda:same(levels))
+    programme_window('source-dry')
+
+    ui('b','ch0.eqLo',0)
+    wait(lambda:same({'ch0.eqLo':0}))
+    programme_window('source-low-cut')
+    ui('b','ch0.eqLo',.5)
+    wait(lambda:same({'ch0.eqLo':.5}))
+
+    # The 220 Hz left pilot tone is in phase with its 500 ms echo.
+    echo={'fx.select':1,'fx.beats':1,'fx.time':.5,'fx.depth':.65,'fx.on':1}
+    command('a',{'t':'fx-assign','index':4,'on':True})
+    for key,value in echo.items():
+        command('a',{'t':'fx-control','path':key,'value':value})
+    def echo_converged():
+        controls=[report(name)['fxControls'] for name in ('a','b')]
+        return all(all(abs(row[key]-value)<1e-8 for key,value in echo.items()) for row in controls)
+    wait(echo_converged)
+    time.sleep(1.1)
+    programme_window('source-master-echo')
+    command('b',{'t':'fx-control','path':'fx.on','value':0})
+    wait(lambda:all(report(name)['fxControls']['fx.on']==0 for name in ('a','b')))
+    programme_window('source-echo-tail')
+    time.sleep(4)
+    programme_window('source-echo-off')
+
 kernel=ctypes.WinDLL('kernel32',use_last_error=True);kernel.OpenProcess.argtypes=[ctypes.c_uint,ctypes.c_bool,ctypes.c_uint];kernel.OpenProcess.restype=ctypes.c_void_p;kernel.WaitForSingleObject.argtypes=[ctypes.c_void_p,ctypes.c_uint];kernel.CloseHandle.argtypes=[ctypes.c_void_p]
 def leave(name):
  handle=kernel.OpenProcess(0x100000,False,state(name)['networkProcessId']);assert handle,'Cannot observe owned networking helper'
@@ -49,19 +105,26 @@ def leave(name):
  wait(lambda:not state(name)['networkWorkerRunning'])
 try:
  url=json.loads(service.stdout.readline())['url'];launch('a','host');code=state('a')['room'];launch('b','join',code)
- wait(lambda:state('a')['compatiblePeers']==state('b')['compatiblePeers']==1 and state('b')['clockSynced']);assert len(values('a'))==len(values('b'))==24
+ wait(lambda:state('a')['compatiblePeers']==state('b')['compatiblePeers']==1 and state('b')['clockSynced'])
+ strip_paths={f'ch{i}.{name}' for i in range(4) for name in ('trim','eqHi','eqMidHi','eqLo','color','fader')}
+ assert all(strip_paths<=values(n).keys() for n in ('a','b'))
+ if a.source_software:start_source_tracks()
  base={n:frames(n) for n in ('a','b')};time.sleep(.7)
  for n in base:window(n,'baseline',base[n]+9600,frames(n))
  zero={f'ch{i}.fader':0 for i in range(4)}
  for path,v in zero.items():ui('a',path,v)
  wait(lambda:same(zero));start={n:frames(n) for n in base};time.sleep(.8)
  for n in base:window(n,'closed-faders',start[n]+9600,frames(n))
+ if a.source_software:
+  command('b',{'t':'monitor','field':'master','value':.8})
+  wait(lambda:abs(report('b')['master']-.8)<1e-9)
  command('a',{'t':'monitor','field':'master','value':0});command('a',{'t':'monitor','field':'phones','value':.2});command('a',{'t':'monitor','field':'mix','value':.8});command('a',{'t':'monitor','field':'cue','deck':0,'on':True})
  restored={f'ch{i}.fader':.7 for i in range(4)}
  for path,v in restored.items():ui('b',path,v)
  wait(lambda:same(restored));wait(lambda:report('a')['master']==0 and abs(report('a')['phonesLevel']-.2)<1e-9 and abs(report('a')['phonesMix']-.8)<1e-9);start={n:frames(n) for n in base};time.sleep(.8)
  for n in base:window(n,'restored-master-local-zero',start[n]+9600,frames(n))
  assert abs(report('b')['master']-.8)<1e-9 and not any(report('b')['privateCue']) and abs(report('b')['phonesLevel']-.7)<1e-9 and report('b')['phonesMix']==0
+ if a.source_software:check_source_dsp()
  expected={}
  for i in range(4):
   for field,value in [('trim',.6),('eqHi',.25),('eqMidHi',.35),('eqLo',.45),('color',.55),('fader',.4)]:expected[f'ch{i}.{field}']=value;ui('a',f'ch{i}.{field}',value)
@@ -78,21 +141,39 @@ try:
  for name,proc in clients.items():assert proc.wait(timeout=40)==0,(name,proc.returncode)
  audioRows={}
  for name in clients:
-  r=report(name);assert r['status']=='CAPTURED' and not r['errors'] and r['mainsPeak']<1e-8,r
+  r=report(name);assert r['status']=='CAPTURED' and not r['errors'],r
+  if a.source_software:assert r['sourceSoftware'] and not r['audioDeviceOpened'],r
+  else:assert r['mainsPeak']<1e-8,r
   raw=(out/(name+'.wav')).read_bytes();assert raw[:4]==b'RIFF';at=12;chunks={}
   while at+8<=len(raw):key,size=struct.unpack_from('<4sI',raw,at);chunks[key]=raw[at+8:at+8+size];at+=8+size+(size&1)
   fmt,channels,rate,_,_,bits=struct.unpack_from('<HHIIHH',chunks[b'fmt ']);assert fmt in (3,65534) and channels==2 and rate==48000 and bits==32
   samples=array.array('f');samples.frombytes(chunks[b'data']);assert all(math.isfinite(v) for v in samples);n=len(samples)//2;rr=r['recordingReport'];assert rr['status']=='PASS' and rr['acceptedFrames']==rr['writtenFrames']==n and rr['droppedFrames']==0
-  measurements={}
+  measurements={};left_channel={}
   for label,(start,end) in marks.get(name,{}).items():
-   assert end-start>10000;(measurements[label])=math.sqrt(sum(x*x for x in samples[start*2:end*2])/(2*(end-start)))
+   assert end-start>10000
+   measurements[label]=math.sqrt(sum(x*x for x in samples[start*2:end*2])/(2*(end-start)))
+   if label.startswith('source-'):
+    left_channel[label]=math.sqrt(sum(x*x for x in samples[start*2:end*2:2])/(end-start))
   if measurements:
    assert measurements['baseline']>1e-4 and measurements['closed-faders']<measurements['baseline']*.001,measurements
    assert .94<measurements['restored-master-local-zero']/measurements['baseline']<1.06,measurements
-  audioRows[name]={'frames':n,'droppedFrames':0,'rms':measurements}
+  if left_channel:
+   assert left_channel['source-low-cut'] < left_channel['source-dry']*.95,left_channel
+   assert left_channel['source-master-echo'] > left_channel['source-dry']*1.1,left_channel
+   assert left_channel['source-echo-tail'] > left_channel['source-dry']*1.1,left_channel
+   assert .9 < left_channel['source-echo-off']/left_channel['source-dry'] < 1.1,left_channel
+  audioRows[name]={'frames':n,'droppedFrames':0,'rms':measurements,'sourceLeftRms':left_channel}
  result={'status':'PASS','nativeClients':3,'clockPolicy':'Differentially tested separately; four-timestamp sampling and native scheduled mixer controls active here','checks':['24 shared mixer controls across four decks','simultaneous edits / tie-break','clock-step ordering conflict','reconnect fact repair','host handoff retains offset and stamps','new join restores all controls','host succession preserves winning metadata','private monitor state stays local; stereo CUE guard retained','independent actual programme WAVs track shared faders','leaving stops the network worker while native audio continues'],
          'audio':audioRows,'scope':'Same Windows PC, isolated application relay, locally generated tracks playing independently, native speaker gates hold=0/mainOut=0; no audible playback','musicalTimelineShared':False,'trackTransferTested':False,'WANTested':False}
+ if a.source_software:
+  result['scope']='Same Windows PC, isolated relay and source-engine software output. No audio or MIDI device opened.'
+  result['musicalTimelineShared']=True
+  result['trackTransferTested']=True
+  result['checks']+=['Remote low EQ changes recorded programme','Shared master Echo changes recorded programme']
  (out/'result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
+except Exception as error:
+ (out/'result.json').write_text(json.dumps({'status':'FAIL','error':repr(error)},indent=2),encoding='utf-8')
+ raise
 finally:
  for proc in clients.values():
   if proc.poll() is None:proc.kill();proc.wait(timeout=5)
