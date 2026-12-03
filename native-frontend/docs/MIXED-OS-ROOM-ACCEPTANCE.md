@@ -16,7 +16,7 @@ For a local rehearsal with two packaged source-only runtimes, run the host and t
 
 On one workstation, the `pair` command starts both roles from one packaged executable. For a smoke test through the public service, use `pair --exe <executable> --out <new output folder> --path relay --recover`. Both programme files and each role's report stay in the output folder. The rendezvous file is temporary. A same-workstation result checks the service and the selected carrier from that workstation. Separate-network acceptance still requires the host and guest commands on separate endpoints.
 
-## Delayed loopback
+## Delayed loopback from a source checkout
 
 Run `delayed-relay --exe <executable> --out <new output folder>` for a controlled loopback rehearsal. It starts and stops its own relay, adds 75 ms with deterministic variation of up to 20 ms in each direction to relayed peer messages and bulk packets, and captures relay counters alongside the playback checks. Room creation and the operating system network path keep their ordinary loopback behavior. For a control, run `pair --service <local service URL> --exe <executable> --out <new output folder> --path relay --recover` against an ordinary `room-test-service.mjs` instance. The reports include sampled RTT, jitter, control lateness, load-to-ready time, outbound bulk bytes and playhead alignment. Keep these results separate from measurements across two networks.
 
@@ -26,22 +26,22 @@ Run `shared-mixer-acceptance.py --source-software --delayed-relay --exe <executa
 
 ## Two Windows PCs on separate networks
 
-Extract the same Windows source-engine preview on each PC. Place a copy of `mixed-room-acceptance.py` beside the executable and open PowerShell in each extraction folder. The script needs Python 3. It makes a fresh test profile and uses synthetic audio with software output.
+Extract the same Windows source-engine preview on each PC and open PowerShell in each extraction folder. The script is included under `tools` and needs Python 3. It makes a fresh test profile and uses synthetic audio with software output.
 
 Prepare both commands before starting. Exchange the printed room code privately and start the guest promptly. The host waits up to 30 seconds for the peer clock and the probe runs for at most 60 seconds. These commands use the configured public service by default.
 
 ```powershell
 # Host PC
-python .\mixed-room-acceptance.py host --exe '.\Syzygy Native Preview.exe' --out .\test-host-relay --path relay --recover
+python .\tools\mixed-room-acceptance.py host --exe '.\Syzygy Native Preview.exe' --out .\test-host-relay --path relay --recover
 
 # Guest PC, substituting the code printed by the host
-python .\mixed-room-acceptance.py guest --exe '.\Syzygy Native Preview.exe' --out .\test-guest-relay --path relay --recover --room-code ABCDEFGHJK
+python .\tools\mixed-room-acceptance.py guest --exe '.\Syzygy Native Preview.exe' --out .\test-guest-relay --path relay --recover --room-code ABCDEFGHJK
 ```
 
 Copy only `test-guest-relay/result.json` to the host's extraction folder, as `guest-relay.json`, and compare the reports.
 
 ```powershell
-python .\mixed-room-acceptance.py compare --host .\test-host-relay\result.json --guest .\guest-relay.json --out .\relay-result.json --expect-recovery
+python .\tools\mixed-room-acceptance.py compare --host .\test-host-relay\result.json --guest .\guest-relay.json --out .\relay-result.json --expect-recovery --expect-exe '.\Syzygy Native Preview.exe'
 ```
 
-Repeat with fresh output folders and `--path direct` on both PCs to qualify direct transfer. The direct check fails if audio bytes used the relay. Use `--path relay` to qualify relay-only operation. Use `--path auto` to exercise the usual direct-preferred connection and report which routes carried bulk bytes. Report the two network types and the ZIP hash alongside the result. Share each role's result JSON and the combined result JSON. Keep profile and capture files local because they can contain the room code or device details. Use a separate attended run for physical routing, listening, and controller checks.
+The comparison checks that both reports came from the executable in this ZIP. Use fresh output folders and `--path direct` on both PCs for the direct-transfer check. The direct check fails if audio bytes used the relay. Use `--path relay` to qualify relay-only operation. Use `--path auto` to exercise the usual direct-preferred connection and report which routes carried bulk bytes. Report the two network types and the ZIP hash alongside the result. Share each role's result JSON and the combined result JSON. Keep profile and capture files local because they can contain the room code or device details. Use a separate attended run for physical routing, listening, and controller checks.

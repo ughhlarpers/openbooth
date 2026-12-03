@@ -363,10 +363,15 @@ def alignment_differences(host_samples, guest_samples):
     return differences
 
 
-def compare(host_path, guest_path, out, expect_recovery=False, expect_succession=False):
+def compare(host_path, guest_path, out, expect_recovery=False, expect_succession=False, expect_exe=None):
     host, guest = read(host_path), read(guest_path)
     assert host["status"] == guest["status"] == "PASS"
     assert (host["role"], guest["role"]) == ("host", "guest")
+    expected_digest = hashlib.sha256(expect_exe.read_bytes()).hexdigest() if expect_exe else None
+    if expected_digest is not None:
+        for role, report in (("host", host), ("guest", guest)):
+            if report.get("exeSha256") != expected_digest:
+                raise SystemExit(f"The {role} report does not match the specified Syzygy executable.")
     for key in ("track", "analysisHash", "gridBpm", "gridOrigin", "path"):
         assert host[key] == guest[key], key
     differences = alignment_differences(host["samples"], guest["samples"])
@@ -408,6 +413,8 @@ def compare(host_path, guest_path, out, expect_recovery=False, expect_succession
         "recovery": recovery,
         "succession": succession,
     }
+    if expected_digest is not None:
+        result["expectedExecutableSha256"] = expected_digest
     write(out, result)
     assert result["status"] == "PASS", result
 
@@ -501,9 +508,11 @@ def main():
         summary.add_argument(f"--{arg}", type=Path, required=True)
     summary.add_argument("--expect-recovery", action="store_true")
     summary.add_argument("--expect-succession", action="store_true")
+    summary.add_argument("--expect-exe", type=Path, help="Require both reports to match this Windows executable")
     args = parser.parse_args()
     if args.role == "compare":
-        compare(args.host, args.guest, args.out, args.expect_recovery or args.expect_succession, args.expect_succession)
+        compare(args.host, args.guest, args.out, args.expect_recovery or args.expect_succession,
+                args.expect_succession, expect_exe=args.expect_exe)
     elif args.role == "delayed-relay":
         print(json.dumps(delayed_relay_rehearsal(args), indent=2))
     else:
