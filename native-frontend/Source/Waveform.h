@@ -48,7 +48,8 @@ public:
     float gestureStartX=0;
     Waveform(){setWantsKeyboardFocus(true);setTooltip("Drag to scratch; Shift-drag for fine movement. Overview seeks. GRID mode drags the beatgrid.");}
     double duration = 0, position = 0, bpm = 0, firstBeat = 0;
-    juce::String status = "Drop an audio file here";
+    static constexpr auto dropHint = "Drop audio here or open FILE or USB";
+    juce::String status = dropHint;
     // Invalidate through these methods when replacing analysis data. Overlays
     // remain live and are deliberately outside the cached waveform layer.
     bool rasterEnabled=true;
@@ -88,8 +89,11 @@ public:
         g.fillAll(juce::Colour(0xff080a0c));
         const int width = getWidth();
         if ((bands.empty()&&rgb.empty()) || duration <= 0 || width <= 0) {
-            g.setColour(juce::Colour(0xff92989e));
-            g.drawText(status, getLocalBounds(), juce::Justification::centred); return;
+            if (!overview && status.isNotEmpty()) {
+                g.setColour(juce::Colour(0xff92989e));
+                g.drawFittedText(status, getLocalBounds().reduced(4, 0), juce::Justification::centred, 1);
+            }
+            return;
         }
         const double span = overview ? duration : 8.0;
         const double start = overview ? 0 : position - span * .4;
