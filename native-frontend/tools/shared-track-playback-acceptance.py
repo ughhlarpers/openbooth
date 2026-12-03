@@ -9,6 +9,7 @@ p.add_argument('--exe',required=True,type=pathlib.Path)
 p.add_argument('--out',required=True,type=pathlib.Path)
 p.add_argument('--source-software',action='store_true')
 p.add_argument('--direct',action='store_true',help='Require direct peers in the source software test, with loopback signaling and no STUN')
+p.add_argument('--mp3-encoder',type=pathlib.Path,help='Use this FFmpeg executable to encode the synthetic first track for a compressed-audio run')
 a=p.parse_args()
 if a.direct and not a.source_software:p.error('--direct requires --source-software')
 exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
@@ -17,6 +18,11 @@ for i in range(24000*24):
  t=i/24000;phase=t%.5;kick=.6*math.exp(-phase*35)*math.sin(2*math.pi*100*t)
  data.extend((int(25000*(kick+.06*math.sin(2*math.pi*440*t))),int(25000*(kick+.06*math.sin(2*math.pi*660*t)))))
 with wave.open(str(source),'wb') as f:f.setnchannels(2);f.setsampwidth(2);f.setframerate(24000);f.writeframes(data.tobytes())
+reference=source
+if a.mp3_encoder:
+ source=reference.with_suffix('.mp3')
+ subprocess.run([str(a.mp3_encoder.resolve(strict=True)),'-nostdin','-v','error','-i',str(reference),
+                 '-c:a','libmp3lame','-b:a','128k',str(source)],check=True,timeout=30)
 source_software,direct=a.source_software,a.direct
 windows=os.name=='nt'
 process_flags=subprocess.CREATE_NO_WINDOW if windows else 0
@@ -178,7 +184,7 @@ try:
  shared_stamp=state('a')['deckFacts'];bank_before={n:deck(n) for n in clients};assert all(deck(n)['cueA']==1.25 and deck(n)['cueLabelA']=='Intro' and deck(n)['cueColorA']==0xff0c2238 for n in clients)
  personal={**prepared,'bpm':90.,'firstBeatSec':.75,'hotCues':[]};command('b',{'t':'load','deck':0,'source':str(source),'preparation':personal});time.sleep(.3);wait(lambda:deck('b')['ready'] and deck('b')['gridBpm']==128 and deck('b')['cueA']==1.25);assert state('a')['deckFacts']==shared_stamp
  command('b',{'t':'hot','deck':0,'slot':0});wait(lambda:all(deck(n)['nativePlaying'] for n in clients));time.sleep(.4);difference=max(difference,sample_alignment('preparedCue',.7));command('a',{'t':'play','deck':0});wait(lambda:all(not deck(n)['nativePlaying'] for n in clients))
- changed=out/'second-track.wav';payload=bytearray(source.read_bytes());payload[-1]^=1;changed.write_bytes(payload);second_identity=hashlib.sha256(payload).hexdigest()
+ changed=out/'second-track.wav';payload=bytearray(reference.read_bytes());payload[-1]^=1;changed.write_bytes(payload);second_identity=hashlib.sha256(payload).hexdigest()
  command('a',{'t':'load','deck':1,'source':str(source),'preparation':{**prepared,'bpm':132.}});command('a',{'t':'load','deck':1,'source':str(changed),'preparation':{**prepared,'bpm':134.}})
  wait(lambda:all(deck(n,1)['ready'] and deck(n,1)['identity']==second_identity and deck(n,1)['gridBpm']==134 for n in clients));evidence['preparedCueBank']=bank_before;evidence['rapidReplacement']={n:deck(n,1) for n in clients};assert difference<25
  command('a',{'t':'play','deck':1});wait(lambda:all(deck(n,1)['nativePlaying'] for n in clients));before={n:deck(n,1)['position'] for n in clients}
@@ -256,6 +262,9 @@ try:
   result['checks'].extend(['first automatic track transfer sends no binary data through the relay',
                            'direct path returns after reconnect and survives local audio restart and authority handoff',
                            'private CUE remains local across reconnect and handoff'])
+ if source!=reference:
+  result['firstTrackFormat']='MP3'
+  result['firstTrackSHA256']=identity
  (out/'events.json').write_text(json.dumps(evidence,indent=2))
  (out/'result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
 except Exception as e:
