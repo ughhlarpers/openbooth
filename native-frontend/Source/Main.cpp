@@ -126,8 +126,8 @@ struct Track {
     const String& soloIdentity()const{return originalIdentity.isEmpty()?identity:originalIdentity;}
     ~Track() { if (!pcmOwner&&pcm.existsAsFile()) pcm.deleteFile();if(!pcmOwner&&ownsSource&&source.existsAsFile())source.deleteFile();if(sharedRecordFile.existsAsFile())sharedRecordFile.deleteFile(); }
 };
-struct LocalAnalysis {double bpm=0,origin=0,confidence=0;String key;std::vector<unsigned char> bands;};
-constexpr int localAnalysisRevision=5;
+struct LocalAnalysis {double bpm=0,origin=0,confidence=0;String key;std::vector<unsigned char> bands;std::vector<double> beats;};
+constexpr int localAnalysisRevision=6;
 bool isM4aSource(const File& file){return file.getFileExtension().equalsIgnoreCase(".m4a");}
 LocalAnalysis readLocalAnalysis(const File& file,const Track& track,bool waveRequired=true){
     const auto require=[](bool okay,const char* why){if(!okay)throw std::runtime_error(why);};
@@ -139,6 +139,21 @@ LocalAnalysis readLocalAnalysis(const File& file,const Track& track,bool waveReq
     require(number(record["bpm"])&&number(record["firstBeatSec"])&&number(record["confidence"]),"Invalid native analysis timing fields");
     LocalAnalysis result;result.bpm=record["bpm"];result.origin=record["firstBeatSec"];result.confidence=record["confidence"];
     require((result.bpm==0||(result.bpm>=20&&result.bpm<=400))&&result.origin>=-86400&&result.origin<=86400&&result.confidence>=0&&result.confidence<=1&&(result.confidence<.25||result.bpm>0),"Invalid native analysis timing range");
+    const auto* beats=record["beats"].getArray();
+    require(record["variable"].isBool()&&beats&&beats->size()<=500000,"Invalid native beat array");
+    if(static_cast<bool>(record["variable"])){
+        require(result.bpm>0&&result.confidence>=.25&&beats->size()>=2,"Invalid variable native beatgrid");
+        result.beats.reserve(static_cast<size_t>(beats->size()));
+        for(const auto& item:*beats){
+            const double beat=item;
+            const double step=result.beats.empty()?0:beat-result.beats.back();
+            require(number(item)&&beat>=-.10&&beat<=track.duration
+                &&(result.beats.empty()?std::abs(beat-result.origin)<1e-6:step>=.15&&step<=3.)
+                &&(result.beats.size()!=1||std::abs(60./step-result.bpm)<.25),
+                "Invalid native beat position");
+            result.beats.push_back(beat);
+        }
+    }else require(beats->isEmpty(),"Fixed native grid cannot contain variable beats");
     require(record["key"].isString()&&record["key"].toString().length()<=32,"Invalid native analysis key");result.key=record["key"].toString();
     require(record["threeBand"].isString()&&record["threeBand"].toString().length()<=44*1024*1024,"Invalid native waveform encoding size");
     if(!waveRequired&&record["threeBand"].toString().isEmpty())return result;
@@ -266,7 +281,8 @@ bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,con
     if(!result->prepared&&analysis->confidence>=.25){result->bpm=analysis->bpm;result->firstBeat=analysis->origin;}
     if(!result->prepared){
         if(result->key.isEmpty())result->key=analysis->key;
-        result->grid={result->bpm,result->firstBeat,{},false};
+        const bool variable=!analysis->beats.empty();
+        result->grid={result->bpm,result->firstBeat,std::move(analysis->beats),variable};
     }
     // Bounded, preview-owned metadata cache. Decoded PCM is never cached here.
     auto files=cache.findChildFiles(File::findFiles,false,"*.json");
@@ -4068,6 +4084,8 @@ public:
                     {"prepared",booth->decks[0].track?booth->decks[0].track->prepared:false},
                     {"analysisWorkerInvoked",booth->decks[0].track?booth->decks[0].track->analysisWorkerInvoked:false},
                     {"gridBpm",booth->decks[0].grid.value.bpm},
+                    {"gridVariable",booth->decks[0].grid.value.variable},
+                    {"gridBeatCount",static_cast<int>(booth->decks[0].grid.value.beats.size())},
                     {"temporaryDirectory",booth->tempRoot.getFullPathName()},
                     {"loadedDecks",static_cast<int>(std::count_if(booth->decks.begin(),booth->decks.end(),[](const Deck& d){return d.track!=nullptr;}))},
                     {"messageLoop",probe->report()}}));
