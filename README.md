@@ -9,6 +9,8 @@ Load tracks from local audio files, a rekordbox collection, or a USB export—th
 
 ---
 
+**Trying a Windows preview?** Start with the [native user guide](native-frontend/README.md).
+
 ## Key Features
 
 * **Four-Deck Performance** — Full transport controls, beatgrids, hot cues, loops, tempo controls, mixer EQ, and effects.
