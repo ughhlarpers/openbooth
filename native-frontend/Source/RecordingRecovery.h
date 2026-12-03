@@ -87,18 +87,33 @@ inline juce::var recover(const juce::File& file, const std::atomic_bool& cancell
         throw std::runtime_error("The recording header could not be read");
     const bool rf64=std::memcmp(original.data(),"RF64",4)==0;
     const int rate=static_cast<int>(juce::ByteOrder::littleEndianInt(original.data()+(rf64?60:84)));
+    const auto riffBytes=rf64?juce::ByteOrder::littleEndianInt64(original.data()+20)
+                            :static_cast<juce::uint64>(juce::ByteOrder::littleEndianInt(original.data()+4));
     const auto bytes=rf64?juce::ByteOrder::littleEndianInt64(original.data()+28)
                          :static_cast<juce::uint64>(juce::ByteOrder::littleEndianInt(original.data()+100));
-    if(rate<8000||rate>384000||bytes>static_cast<juce::uint64>(std::numeric_limits<juce::int64>::max()-headerBytes)
-        ||bytes%frameBytes!=0)
+    if(rate<8000||rate>384000)
         throw std::runtime_error("The file does not have a supported Syzygy recording header");
-    const auto expected=header(rate,static_cast<juce::int64>(bytes),rf64);
-    if(expected.getSize()!=original.size()||std::memcmp(expected.getData(),original.data(),original.size())!=0)
+    auto expected=header(rate,0,rf64);
+    if(expected.getSize()!=original.size())
         throw std::runtime_error("The file does not have a supported Syzygy recording header");
+    auto* shape=static_cast<unsigned char*>(expected.getData());
+    // A stopped header rewrite may update only one length. Validate every
+    // other byte, including RF64 sentinels and the Float32 stereo format.
+    if(rf64)std::memcpy(shape+20,original.data()+20,16);
+    else{
+        std::memcpy(shape+4,original.data()+4,4);
+        std::memcpy(shape+100,original.data()+100,4);
+    }
+    if(std::memcmp(shape,original.data(),original.size())!=0)
+        throw std::runtime_error("The file does not have a supported Syzygy recording header");
+    constexpr auto riffOverhead=headerBytes-8;
+    const auto maxDeclaredBytes=rf64?static_cast<juce::uint64>(std::numeric_limits<juce::int64>::max()-headerBytes)
+                                    :static_cast<juce::uint64>(UINT32_MAX-riffOverhead);
+    const bool checkpointKnown=bytes<=maxDeclaredBytes&&bytes%frameBytes==0&&riffBytes==bytes+riffOverhead;
     const auto payload=originalSize-headerBytes;
     const auto usable=payload-payload%frameBytes;
     if(usable<=0)throw std::runtime_error("No complete stereo frames were found");
-    if(payload==static_cast<juce::int64>(bytes))
+    if(checkpointKnown&&payload==static_cast<juce::int64>(bytes))
         return object({{"status","UNCHANGED"},{"frames",usable/frameBytes},{"rate",rate}});
     const auto folder=file.getParentDirectory();
     const auto dest=folder.getNonexistentChildFile(file.getFileNameWithoutExtension()+"-recovered",".wav");
@@ -128,7 +143,8 @@ inline juce::var recover(const juce::File& file, const std::atomic_bool& cancell
         throw std::runtime_error("The recording changed or recovery was cancelled");
     publish(staged.getFile(),dest);
     return object({{"status","RECOVERED"},{"file",dest.getFullPathName()},{"rate",rate},
-                   {"frames",usable/frameBytes},{"checkpointFrames",static_cast<juce::int64>(bytes/frameBytes)},
+                   {"frames",usable/frameBytes},
+                   {"checkpointFrames",checkpointKnown?juce::var(static_cast<juce::int64>(bytes/frameBytes)):juce::var{}},
                    {"discardedBytes",payload-usable}});
 }
 }
