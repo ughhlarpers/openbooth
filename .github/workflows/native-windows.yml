@@ -269,7 +269,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/library-source-switch-drag-acceptance.py --exe "$exe" --out ci-evidence/library-source-switch-drag
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python native-frontend/tools/library-source-gone-acceptance.py --exe "$exe" --out ci-evidence/library-source-gone
+          python native-frontend/tools/library-source-gone-acceptance.py --exe "$exe" --out ci-evidence/library-source-gone --refresh-while-missing
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/truncated-analysis-fallback-acceptance.py --exe "$exe" --out ci-evidence/truncated-analysis-fallback
           exit $LASTEXITCODE

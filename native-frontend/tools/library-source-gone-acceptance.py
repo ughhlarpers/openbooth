@@ -8,6 +8,7 @@ import collection_fixture
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--exe", type=pathlib.Path, required=True)
 parser.add_argument("--out", type=pathlib.Path, required=True)
+parser.add_argument("--refresh-while-missing", action="store_true", help="Apply source discovery while the collection is absent")
 args = parser.parse_args()
 exe, out = args.exe.resolve(strict=True), args.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
@@ -97,6 +98,30 @@ try:
         "deck0": {k: gone["decks"][0][k] for k in original},
         "recordingFrames": gone["recordingReport"]["acceptedFrames"],
         "removalFrameStart": removal_start}
+
+    if args.refresh_while_missing:
+        gone_generation = library_gone["generation"]
+        # Exercise the normal discovery completion with an empty result. This
+        # avoids enumerating real USB exports or the user's installed libraries.
+        send(dict(t="library-ui", action="refresh-sources"))
+        after_refresh = b.report()["libraryState"]
+        evidence["sourceDiscovery"] = {"tracksAfterRefresh": after_refresh["tracks"],
+            "selectionAfterRefresh": after_refresh["drag"].get("contentId")
+                if isinstance(after_refresh["drag"], dict) else None}
+        assert after_refresh["tracks"] == 2, "Refreshing sources discarded the selected collection"
+        assert evidence["sourceDiscovery"]["selectionAfterRefresh"] == "alpha"
+
+        def missing_after_refresh():
+            row = unavailable_state()
+            if row is None:
+                return None
+            state = row["libraryState"]
+            return row if state["generation"] > gone_generation and state["watching"] and not state["reading"] else None
+
+        gone = probe.wait_for(missing_after_refresh, "watching unavailable collection after source refresh", 15)
+        library_gone = gone["libraryState"]
+        assert {k: gone["decks"][0][k] for k in original} == original
+        evidence["sourceDiscovery"]["finishedGeneration"] = library_gone["generation"]
 
     hidden.rename(source)
     gone_generation = library_gone["generation"]

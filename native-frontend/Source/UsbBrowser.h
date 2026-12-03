@@ -51,10 +51,18 @@ public:
         return index>=0&&static_cast<size_t>(index)<roots.size()?roots[static_cast<size_t>(index)]:juce::File{};
     }
     bool catalogueMatches(const juce::File& source)const{return source!=juce::File{}&&source==catalogueSource;}
-    void setRoots(std::vector<juce::File> files){const auto previous=selectedSource();setCatalog({});roots=std::move(files);drives.clear(juce::dontSendNotification);
+    void setRoots(std::vector<juce::File> files,bool preserve=false){
+        const auto previous=selectedSource();
+        preserve=preserve&&catalogueMatches(previous)&&std::find(files.begin(),files.end(),previous)!=files.end();
+        if(!preserve)setCatalog({});
+        roots=std::move(files);
+        drives.clear(juce::dontSendNotification);
         for(size_t i=0;i<roots.size();++i)drives.addItem(roots[i].hasFileExtension("db")?"Rekordbox collection ("+roots[i].getFullPathName()+")":roots[i].getVolumeLabel()+" ("+roots[i].getFullPathName()+")",static_cast<int>(i+1));
         status.setText(roots.empty()?"No collection or USB export detected. Use LOCATE or connect a USB.":"Select a library source",juce::dontSendNotification);
-        for(size_t i=0;i<roots.size();++i)if(roots[i]==previous){drives.setSelectedId(static_cast<int>(i+1));return;}
+        for(size_t i=0;i<roots.size();++i)if(roots[i]==previous){
+            drives.setSelectedId(static_cast<int>(i+1),preserve?juce::dontSendNotification:juce::sendNotificationAsync);
+            return;
+        }
         if(roots.size()==1)drives.setSelectedId(1);else{int onlyUsb=-1;for(size_t i=0;i<roots.size();++i)if(!roots[i].hasFileExtension("db")){if(onlyUsb>=0){onlyUsb=-2;break;}onlyUsb=static_cast<int>(i);}if(onlyUsb>=0)drives.setSelectedId(onlyUsb+1);}
     }
     void buildSearchIndex(){searchIndex.clear();auto* tracks=catalog["tracks"].getArray();if(!tracks){searchIndexValid=true;return;}
