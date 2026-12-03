@@ -399,7 +399,10 @@ inline M4aDecoded decodeM4a(const juce::File& source, const juce::File& tempRoot
                 decodedPosition += count;
                 buffer->Unlock();
             }
-            if (remaining > 0) writeZeros(remaining);
+            if (remaining > 0) {
+                if (remaining > 4096) throw std::runtime_error("M4A audio is truncated");
+                writeZeros(remaining);
+            }
         }
         if (written != totalFrames) throw std::runtime_error("M4A decode length mismatch");
         output.flush();

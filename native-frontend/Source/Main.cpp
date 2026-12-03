@@ -796,7 +796,7 @@ public:
             };
             mt[i].onClick=[this,i]{if(sharedTrackMode()){shared->control("deck"+String(static_cast<int>(i))+".masterTempo",mt[i].getToggleState()?1.:0.);return;}if(engine.running())engine.send(syzygy::object({{"t","mt"},{"deck",static_cast<int>(i)},{"on",mt[i].getToggleState()},{"studio",true}}));};
             decks[i].load.onClick=[this,i] {
-                chooser=std::make_unique<FileChooser>("Load audio into native preview",File{},"*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg");
+                chooser=std::make_unique<FileChooser>("Load audio into native preview",File{},"*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg;*.m4a");
                 chooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles,
                     [safe=Component::SafePointer<Booth>(this),i](const FileChooser& c){if(safe && c.getResult().existsAsFile())safe->load(i,c.getResult());});
             };
