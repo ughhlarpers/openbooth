@@ -2230,7 +2230,9 @@ public:
     void refreshRecordingStatus(){
         const auto outcome=lastRecordingReport["status"].toString();
         const bool failed=outcome=="FAIL"||outcome=="RECOVERY_FAILED";
-        takeButton.setColour(TextButton::buttonColourId,failed?Colour(0xff744426):Colour(0xff25282b));
+        const auto missingFrames=static_cast<int64>(lastRecordingReport["missingDeclaredFrames"]);
+        const bool partialRecovery=outcome=="RECOVERED"&&missingFrames>0;
+        takeButton.setColour(TextButton::buttonColourId,failed||partialRecovery?Colour(0xff744426):Colour(0xff25282b));
         if(!recordingWindow)return;
         auto& panel=*recordingWindow->panel;
         panel.updateFolder(recordingDestination(),recordingFolder!=File{},recordOpening||recording||recordFinalizing||recordRecovering);
@@ -2239,8 +2241,11 @@ public:
         }else if(outcome=="RECOVERED"){
             const auto frames=static_cast<int64>(lastRecordingReport["frames"]);
             const double seconds=frames/static_cast<double>(lastRecordingReport["rate"]);
-            panel.update("Recovered copy",String(seconds,2)+" s of stereo programme. The original is unchanged.",
-                         recordingFile,recordingResultFileAvailable,false);
+            auto detail=String(seconds,2)+" s of stereo programme. The original is unchanged.";
+            if(partialRecovery)
+                detail<<"\n"<<missingFrames<<(missingFrames==1?" frame is":" frames are")<<" missing from the declared WAV length.";
+            panel.update(partialRecovery?"Recovered partial WAV":"Recovered copy",detail,
+                         recordingFile,recordingResultFileAvailable,partialRecovery);
         }else if(outcome=="UNCHANGED"){
             panel.update("WAV header is current","The WAV already declares the complete frames on disk.",
                          recordingFile,recordingResultFileAvailable,false);
@@ -3737,7 +3742,7 @@ public:
                 const auto report=booth->lastRecordingReport;
                 const auto outcome=report["status"].toString();
                 auto& panel=*booth->recordingWindow->panel;
-                syzygy::writeJson(out,syzygy::object({{"result",report},{"panelTitle",panel.status.getText()},
+                syzygy::writeJson(out,syzygy::object({{"result",report},{"panelTitle",panel.status.getText()},{"panelDetail",panel.detail.getText()},
                     {"revealEnabled",panel.reveal.isEnabled()},{"audioDeviceOpened",false}}));
                 testTimer->stopTimer();
                 if(outcome!="RECOVERED"&&outcome!="UNCHANGED")setApplicationReturnValue(1);
