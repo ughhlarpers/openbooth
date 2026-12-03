@@ -3,7 +3,7 @@
 Three real applications (two connected at a time), no WAN/hardware claim.
 """
 import argparse,array,base64,hashlib,json,math,os,pathlib,shutil,struct,subprocess,tempfile,time,wave
-p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);p.add_argument('--source-software',action='store_true');a=p.parse_args()
 exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
 source=out/'prepared.wav';data=array.array('h')
 for i in range(24000*24):
@@ -39,9 +39,13 @@ def command(n,c):
    if time.monotonic()>until:raise
    time.sleep(.025)
 def launch(n,mode,code=None):
- config=out/(n+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':n*4,'name':n,'sharedTracks':True,'durationMs':55000 if n!='c' else 20000,**({'seedSolo':{'deck':2,'source':str(source),'preparation':prepared,'cuePoint':9.25}} if n=='a' else {})}));commands[n]=[]
+ config=out/(n+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':n*4,'name':n,'sourceSoftware':a.source_software,'sharedTracks':True,'durationMs':55000 if n!='c' else 20000,**({'seedSolo':{'deck':2,'source':str(source),'preparation':prepared,'cuePoint':9.25}} if n=='a' else {})}));commands[n]=[]
  clients[n]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(n+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(n+'-profile'))},creationflags=subprocess.CREATE_NO_WINDOW)
- wait(lambda:report(n)['audioReady'] and report(n)['recording'] and state(n)['phase']=='joined')
+ def ready():
+  snapshot=report(n)
+  if snapshot['status']=='FAIL':raise AssertionError(snapshot)
+  return snapshot['audioReady'] and snapshot['recording'] and snapshot['session']['phase']=='joined'
+ wait(ready)
 def payload(pos,label='Edited',loop=None):
  c={'timeSec':pos,'comment':label,'color':{'r':210,'g':65,'b':170}}
  if loop is not None:c['loopTimeSec']=loop
@@ -52,6 +56,10 @@ def both_point(pos):return all(abs(deck(n)['mainCuePoint']-pos)<1e-6 for n in ('
 def difference(a,b):
  x,y=deck(a),deck(b);at=max(x['sessionAtPosition'],y['sessionAtPosition']);return (x['position']+(at-x['sessionAtPosition'])*x['rate']/1000-y['position']-(at-y['sessionAtPosition'])*y['rate']/1000)*1000
 try:
+ guest_slot=out/'b-profile'/'SyzygyNativePreview'/'solo-cues-v1'/hashlib.sha256(source.read_bytes()).hexdigest()/'1.json'
+ guest_slot.parent.mkdir(parents=True)
+ guest_record=json.dumps({'cue':payload(19,'Private guest cue')}).encode()
+ guest_slot.write_bytes(guest_record)
  url=json.loads(service.stdout.readline())['url'];launch('a','host');code=state('a')['room'];launch('b','join',code);wait(lambda:state('b')['clockSynced'] and state('a')['compatiblePeers']==1)
  wait(lambda:all(deck(n,2)['ready'] and deck(n,2)['mainCuePoint']==9.25 for n in ('a','b')));evidence['soloCueSeed']={n:deck(n,2) for n in ('a','b')}
  command('a',{'t':'load','deck':0,'source':str(source),'preparation':prepared});wait(lambda:all(deck(n)['ready'] for n in ('a','b')) and both_cue(1.25))
@@ -114,11 +122,16 @@ try:
  recordings={}
  for n in clients:
   r=report(n);assert r['status']=='CAPTURED' and not r['errors'] and r['mainsPeak']==0 and r['nativeServoDropped']==0,r
+  if a.source_software:assert r['sourceSoftware'] and not r['audioDeviceOpened'] and not r['engineSimulation']
   raw=(out/(n+'.wav')).read_bytes();at=12;chunks={}
   while at+8<=len(raw):key,size=struct.unpack_from('<4sI',raw,at);chunks[key]=raw[at+8:at+8+size];at+=8+size+(size&1)
   samples=array.array('f');samples.frombytes(chunks[b'data']);assert samples and all(math.isfinite(v) for v in samples);rms=math.sqrt(sum(v*v for v in samples)/len(samples));assert rms>1e-4
   assert r['recordingReport']['droppedFrames']==0 and r['recordingReport']['acceptedFrames']==r['recordingReport']['writtenFrames']==len(samples)//2;recordings[n]={'frames':len(samples)//2,'rms':rms}
  result={'status':'PASS','checks':['GUI create/replace/delete shared immediately','offline Solo cue survives room hosting and shared asset reuse','shared Shift-CUE point, momentary audition and playing CUE stop','simultaneous main cue edits independent of hot slots','main cue edit leaves playing transport unchanged','held cue release cannot affect a replacement track','main cue stale/reconnect/succession recovery','labels/colors/loop metadata','prepared zero-color slot default and slot H generation isolation','simultaneous same-slot editing','delete versus replacement','stale and duplicated retransmissions','resolved trigger survives later metadata edit','same-audio personal bank protection','deck/load generation isolation','snapshot/reconnect','host succession after original uploader departure','new native peer transfers audio and restores edited bank/tombstone','successor shared trigger','three nonzero programme recordings'],'recordings':recordings,'nativeTriggerDifferenceMs':alignment,'successorTriggerDifferenceMs':successor_alignment,'scope':'Three actual native apps on one Windows PC, isolated authenticated application relay, hold=0/mainOut=0','WANTested':False,'physicalListeningTested':False}
+ assert guest_slot.read_bytes()==guest_record and sorted(guest_slot.parent.parent.rglob('*.json'))==[guest_slot]
+ for n in ('a','c'):assert not (out/(n+'-profile')/'SyzygyNativePreview'/'solo-cues-v1').exists()
+ result['checks'].append('Guest personal cue file stays isolated from the shared bank and remains byte-identical')
+ if a.source_software:result['scope']='Three source-only native apps on one Windows PC, isolated authenticated relay, software audio output'
  (out/'result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
 except Exception as e:
  (out/'result.json').write_text(json.dumps({'status':'FAIL','error':str(e)},indent=2));(out/'events.json').write_text(json.dumps(evidence,indent=2));raise
