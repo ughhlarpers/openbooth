@@ -58,4 +58,4 @@ A self-hosted room endpoint can be set under **Self-hosted service**. Use the [s
 
 **PERF** shows process CPU and memory, audio buffers, room clock and transfer information, and waveform paint timing. Paint timing measures the waveform work. **Reduce moving waveform detail** lightens the scrolling display while keeping the overview, beatgrid and cue markers. **Export 8s deck preview** in **PERF** writes a raw stereo Float32 diagnostic. Use **REC** for an ordinary WAV.
 
-Read the preview notes bundled with your exact ZIP for its test results. For attended equipment and listening checks, follow the [booth acceptance guide](docs/BOOTH-ACCEPTANCE.md). Windows software tests, physical devices, listening, separate-network sessions, and macOS each have distinct acceptance results. Syzygy is in pre-1.0 development.
+Read the bundled preview notes for this ZIP's validation status. Follow the [booth acceptance guide](docs/BOOTH-ACCEPTANCE.md) for physical devices and listening, and use the [room rehearsal guide](docs/MIXED-OS-ROOM-ACCEPTANCE.md) from two endpoints to verify separate networks. Current macOS acceptance is pending. Syzygy is in pre-1.0 development.
