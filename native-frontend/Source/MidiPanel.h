@@ -227,6 +227,13 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
         if(!temp.overwriteTargetFileWithTemporary())throw std::runtime_error("Could not save controller profile");
     }
     void persist(){try{saveProfile(router.save());}catch(const std::exception& e){status.setText(e.what(),juce::dontSendNotification);}}
+    MidiRouter profileDraft() const {
+        MidiRouter draft;
+        draft.bindings=router.bindings;
+        draft.name=router.name;
+        draft.layered=router.layered;
+        return draft;
+    }
     void addStarterProfile(bool club){
         const auto selected=selectedPort();
         const auto input=findPort(selected)?selected:juce::String{};
@@ -317,7 +324,22 @@ public:
         profileFile=profileDirectory().getChildFile("midi-v1.json");
         readRememberedInputs();
         if(profileFile.existsAsFile())try{router.load(readJson(profileFile));}catch(const std::exception& e){status.setText("Saved MIDI profile not loaded: "+juce::String(e.what()),juce::dontSendNotification);}
-        name.setInputRestrictions(80);name.setText(router.name,false);name.setTextToShowWhenEmpty("Controller profile name",juce::Colours::grey);name.onReturnKey=[this]{const auto text=name.getText().trim();if(!text.isEmpty()&&text.length()<=80){router.name=text;persist();}};
+        name.setInputRestrictions(80);
+        name.setText(router.name,false);
+        name.setTextToShowWhenEmpty("Controller profile name",juce::Colours::grey);
+        name.onReturnKey=[this]{
+            const auto proposed=name.getText().trim();
+            if(proposed.isNotEmpty()&&proposed.length()<=80&&proposed!=router.name){
+                try{
+                    auto draft=profileDraft();
+                    draft.name=proposed;
+                    saveProfile(draft.save());
+                    router.name=std::move(draft.name);
+                    status.setText("Controller profile renamed",juce::dontSendNotification);
+                }catch(const std::exception& e){status.setText(e.what(),juce::dontSendNotification);}
+            }
+            name.setText(router.name,false);
+        };
         name.onFocusLost=name.onReturnKey;sensitivity.setRange(.05,8,.05);sensitivity.setValue(1,juce::dontSendNotification);sensitivity.setTextBoxStyle(juce::Slider::TextBoxRight,false,50,24);sensitivityLabel.setText("ENCODER SCALE",juce::dontSendNotification);
         int id=1;for(const auto& t:targets)target.addItem(t.label,id++);target.setSelectedId(1,juce::dontSendNotification);
         mode.addItemList({"button","trigger","absolute","cc14","relative-2c","relative-offset","relative-signed","jog-speed","jog-2c","jog-offset","jog-signed","jog-position14","center-7bit","state"},1);mode.setSelectedId(1,juce::dontSendNotification);
@@ -327,7 +349,26 @@ public:
             persist();
             refreshTable();
         };
-        table.setModel(this);layered.setToggleState(router.layered,juce::dontSendNotification);layered.onClick=[this]{router.releaseAll();router.layered=layered.getToggleState();router.layers={0,1};persist();refreshTable();};
+        table.setModel(this);
+        layered.setToggleState(router.layered,juce::dontSendNotification);
+        layered.onClick=[this]{
+            const bool proposed=layered.getToggleState();
+            if(proposed==router.layered)return;
+            try{
+                auto draft=profileDraft();
+                draft.layered=proposed;
+                saveProfile(draft.save());
+            }catch(const std::exception& e){
+                layered.setToggleState(router.layered,juce::dontSendNotification);
+                status.setText(e.what(),juce::dontSendNotification);
+                return;
+            }
+            router.releaseAll();
+            router.layered=proposed;
+            router.layers={0,1};
+            refreshTable();
+            status.setText(proposed?"Deck banks enabled":"Deck banks disabled",juce::dontSendNotification);
+        };
         inpulse.setTooltip("Add starter mappings for the Hercules DJControl Inpulse 500. Existing assignments are kept.");
         inpulse.onClick=[this]{addStarterProfile(false);};
         clubProfile.addItemList({"CDJ-3000 / Deck A","CDJ-3000 / Deck B","CDJ-3000 / Deck C","CDJ-3000 / Deck D","DJM-A9"},1);
@@ -377,11 +418,20 @@ public:
         learn.onClick=[arm]{arm(1);};learnModifier.onClick=[arm]{arm(2);};clearModifier.onClick=[this]{modifier.reset();modifierPort.clear();learnModifier.setButtonText("LEARN SHIFT");};cancel.onClick=[this]{learning=0;status.setText("Learn cancelled",juce::dontSendNotification);};
         pick.onClick=[this]{learning=0;if(pickControl)pickControl();};
         remove.onClick=[this]{
-            const auto row=table.getSelectedRow();
-            if(row>=0&&router.removeBinding(static_cast<size_t>(row))){
-                persist();
-                refreshTable();
+            const int row=table.getSelectedRow();
+            if(row<0||row>=getNumRows())return;
+            const auto index=static_cast<size_t>(row);
+            try{
+                auto draft=profileDraft();
+                draft.removeBinding(index);
+                saveProfile(draft.save());
+            }catch(const std::exception& e){
+                status.setText(e.what(),juce::dontSendNotification);
+                return;
             }
+            router.removeBinding(index);
+            refreshTable();
+            status.setText("MIDI mapping removed",juce::dontSendNotification);
         };
         importButton.onClick=[this]{choose(false);};exportButton.onClick=[this]{choose(true);};
         device.setTooltip("Select each device and Connect. Old unassigned mappings use the first connected device.");learn.setTooltip("Select a target and input mode, then Learn. Learn SHIFT first for a chord. 14-bit CC learns MSB 0-31 with LSB +32.");
@@ -500,10 +550,7 @@ public:
                     if(p.number>31)throw std::runtime_error("Learn the MSB controller (0-31) for 14-bit CC");
                     binding.lsb=p.number+32;
                 }
-                MidiRouter candidate;
-                candidate.bindings=router.bindings;
-                candidate.name=router.name;
-                candidate.layered=router.layered;
+                auto candidate=profileDraft();
                 candidate.bind(binding);
                 // A failed write returns the input to normal routing with its old mapping.
                 learning=0;
