@@ -266,9 +266,33 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
             status.setText("Added "+juce::String(added)+" "+label+" mappings."+hint,juce::dontSendNotification);
         }catch(const std::exception& e){status.setText(e.what(),juce::dontSendNotification);}
     }
-    void choose(bool save){chooser=std::make_unique<juce::FileChooser>(save?"Export MIDI profile":"Import MIDI profile",juce::File{},"*.json");
-        chooser->launchAsync(save?(juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::warnAboutOverwriting):juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,
-            [safe=juce::Component::SafePointer<MidiPanel>(this),save](const juce::FileChooser& c){if(!safe||c.getResult()==juce::File{})return;try{if(save)writeJson(c.getResult(),safe->router.save());else {if(c.getResult().getSize()>1000000)throw std::runtime_error("MIDI profile exceeds 1 MB");safe->router.load(readJson(c.getResult()));safe->layered.setToggleState(safe->router.layered,juce::dontSendNotification);safe->name.setText(safe->router.name,false);safe->persist();safe->refreshTable();}safe->status.setText(save?"Profile exported":"Profile imported; select and connect its MIDI input",juce::dontSendNotification);}catch(const std::exception& e){safe->status.setText(e.what(),juce::dontSendNotification);}});}
+    void importProfile(const juce::File& file){
+        if(file.getSize()>1000000)throw std::runtime_error("MIDI profile exceeds 1 MB");
+        const auto profile=readJson(file);
+        MidiRouter candidate;
+        candidate.load(profile);
+        // A failed save must leave the active mappings and held controls alone.
+        saveProfile(candidate.save());
+        router.load(profile);
+        layered.setToggleState(router.layered,juce::dontSendNotification);
+        name.setText(router.name,false);
+        refreshTable();
+        status.setText("Profile imported; select and connect its MIDI input",juce::dontSendNotification);
+    }
+    void choose(bool save){
+        chooser=std::make_unique<juce::FileChooser>(save?"Export MIDI profile":"Import MIDI profile",juce::File{},"*.json");
+        const auto flags=save?(juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::warnAboutOverwriting)
+                             :(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles);
+        chooser->launchAsync(flags,[safe=juce::Component::SafePointer<MidiPanel>(this),save](const juce::FileChooser& chooser){
+            if(!safe||chooser.getResult()==juce::File{})return;
+            try{
+                if(save){
+                    writeJson(chooser.getResult(),safe->router.save());
+                    safe->status.setText("Profile exported",juce::dontSendNotification);
+                }else safe->importProfile(chooser.getResult());
+            }catch(const std::exception& e){safe->status.setText(e.what(),juce::dontSendNotification);}
+        });
+    }
 public:
     static juce::File profileDirectory(){
         const auto home=juce::SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","");

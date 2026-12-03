@@ -286,6 +286,47 @@ struct MidiInputTests {
         check("Physical FX channel selector replaces previous assignment",!booth.fx.assign[1].getToggleState()&&booth.fx.assign[2].getToggleState()&&!booth.fx.assign[4].getToggleState());
         note("mixer",0,8);
         check("Physical FX selector can switch to master",!booth.fx.assign[2].getToggleState()&&booth.fx.assign[4].getToggleState());
+
+        MidiRouter replacement;
+        replacement.name="Imported test controller";
+        auto newCue=own;
+        newCue.source={0,1,101,0};
+        newCue.target="d0@cdj-3000x:cue";
+        newCue.inputId="right";
+        replacement.bind(newCue);
+        const auto importFile=profile.getSiblingFile("test-import.json");
+        writeJson(importFile,replacement.save());
+        const auto previous=juce::JSON::toString(panel.router.save());
+        const auto previousFile=profile.loadFileAsString();
+        const auto previousName=panel.name.getText();
+        send("right",{0,1,0x01,127});
+        const bool cueHeldBeforeImport=a.cueHeld&&a.playing;
+        const auto import=[&]{
+            try{panel.importProfile(importFile);return juce::String{};}
+            catch(const std::exception& e){return juce::String(e.what());}
+        };
+        panel.profileFile=profile.getChildFile("cannot-write-beneath-profile.json");
+        const auto saveError=import();
+        panel.profileFile=profile;
+        check("Failed import reports the save error and preserves active mappings and held CUE",
+              cueHeldBeforeImport&&saveError=="Could not create MIDI profile folder"&&a.cueHeld&&a.playing
+              &&juce::JSON::toString(panel.router.save())==previous&&panel.name.getText()==previousName
+              &&profile.loadFileAsString()==previousFile);
+        send("right",{0,1,0x01,0});
+        check("Original CUE still releases after failed import",!a.cueHeld&&!a.playing);
+
+        send("right",{0,1,0x01,127});
+        const bool previousCueHeld=a.cueHeld&&a.playing;
+        const auto retryError=import();
+        check("Successful import commits and releases the old CUE",
+              previousCueHeld&&retryError.isEmpty()&&!a.cueHeld&&!a.playing
+              &&panel.name.getText()==replacement.name
+              &&juce::JSON::toString(panel.router.save())==juce::JSON::toString(replacement.save()));
+        {MidiPanel reloaded;check("Imported profile survives reopening the panel",
+                                 juce::JSON::toString(reloaded.router.save())==juce::JSON::toString(replacement.save()));}
+        send("right",{0,1,101,127});
+        check("Imported binding works on the same connected MIDI input",a.cueHeld&&a.playing);
+        send("right",{0,1,101,0});
     }
 
     template<class Booth>
