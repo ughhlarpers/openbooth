@@ -41,6 +41,14 @@ replacement, replacement_id = tone('replacement', 330)
 missing = out / 'missing.wav'
 corrupt = out / 'corrupt.wav'
 corrupt.write_bytes(b'truncated audio file')
+unsupported_rate = out / 'unsupported-rate.wav'
+with wave.open(str(unsupported_rate), 'wb') as wav:
+    wav.setparams((2, 2, 4000, 0, 'NONE', 'not compressed'))
+    wav.writeframes(struct.pack('<hh', 1000, -1000) * 4000)
+too_short = out / 'three-samples.wav'
+with wave.open(str(too_short), 'wb') as wav:
+    wav.setparams((2, 2, 48000, 0, 'NONE', 'not compressed'))
+    wav.writeframes(struct.pack('<hhhhhh', 1000, -1000, 500, -500, 300, -300))
 state = out / 'probe.json'
 config = out / 'probe-config.json'
 config.write_text(json.dumps(dict(service='http://127.0.0.1:1', offlineSolo=True,
@@ -111,6 +119,16 @@ try:
             'nativeTrackId':after['nativeTrackId'],'expectedIdentity':original_id,
             'expectedNativeTrackId':saved['nativeTrackId']}
         checks[file.stem + 'RetainsDeck'] = True
+
+    for file, problem in ((unsupported_rate, 'sample rate'), (too_short, 'four audio frames')):
+        issue(load(file, preparation(file.stem, 125., 0.)))
+        rejected = wait('The deck either rejects the format or reaches upload',
+                        lambda r: 'Cannot load track' in r['message'] or 'Deck buffering stopped' in r['message'])
+        after = deck(rejected)
+        checks[file.stem] = dict(error=rejected['message'], identity=after['identity'],
+                                ready=after['ready'], nativeTrackId=after['nativeTrackId'])
+        assert problem in rejected['message'] and after['ready'] and all(
+            after[field] == saved[field] for field in fields), checks[file.stem]
 
     issue(dict(t='play'))
     wait('Retained track still plays', lambda r:deck(r)['nativePlaying'] and deck(r)['identity']==original_id)

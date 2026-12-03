@@ -182,7 +182,12 @@ std::shared_ptr<Track> decodeTrack(const File& source, const File& tempRoot, con
         auto decoded=syzygy::decodeM4a(source,tempRoot,cancelled,
             observation?&observation->reads:nullptr,observation?&observation->milliseconds:nullptr);
         result->frames=decoded.frames;result->sampleRate=decoded.rate;result->channels=decoded.channels;
-        result->duration=decoded.seconds;result->pcm=decoded.pcm;check();return result;
+        result->duration=decoded.seconds;result->pcm=decoded.pcm;
+       #if defined(SYZYGY_SOURCE_ONLY)
+        if(const auto* error=syzygy::LiveEngine::sourceFormatError(result->frames,result->sampleRate,result->channels))
+            throw std::runtime_error(error);
+       #endif
+        check();return result;
     }
 #endif
     AudioFormatManager formats; formats.registerBasicFormats();
@@ -191,6 +196,10 @@ std::shared_ptr<Track> decodeTrack(const File& source, const File& tempRoot, con
         || reader->lengthInSamples > 100000000) throw std::runtime_error("Unsupported or oversized audio file");
     result->frames = reader->lengthInSamples; result->sampleRate = reader->sampleRate;
     result->channels = jlimit(1, 2, static_cast<int>(reader->numChannels));
+   #if defined(SYZYGY_SOURCE_ONLY)
+    if(const auto* error=syzygy::LiveEngine::sourceFormatError(result->frames,result->sampleRate,result->channels))
+        throw std::runtime_error(error);
+   #endif
     result->duration = static_cast<double>(result->frames) / result->sampleRate;
     result->pcm = tempRoot.getNonexistentChildFile("decoded", ".f32");
     FileOutputStream output(result->pcm);

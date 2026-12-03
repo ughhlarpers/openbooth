@@ -95,6 +95,15 @@ public:
         startSourceGraph("Source engine / software output",4,48000,driver);
     }
 
+    static const char* sourceFormatError(juce::int64 frames,double rate,int channels) noexcept {
+        if(frames<4)return "Track needs at least four audio frames";
+        if(channels<1||channels>2)return "Native decks require mono or stereo audio";
+        if(!std::isfinite(rate)||rate<8000||rate>192000)return "Native deck sample rate must be 8–192 kHz";
+        if(frames>static_cast<juce::int64>(sourcePcmBudget/(sizeof(float)*channels)))
+            return "Decoded track exceeds the 512 MiB native audio limit";
+        return nullptr;
+    }
+
     juce::int64 sourcePcmResidentBytes() const noexcept {
         return static_cast<juce::int64>(sourcePcmBytes.load(std::memory_order_relaxed));
     }
@@ -354,9 +363,7 @@ private:
         if(!currentSourceLoad(upload))return {};
         const auto frames = upload.frames;
         const auto channels = upload.channels;
-        if(frames<4 || channels<1 || channels>2 ||
-           !std::isfinite(upload.rate) || upload.rate<8000 || upload.rate>192000 ||
-           frames > static_cast<juce::int64>(sourcePcmBudget / (sizeof(float) * channels)) ||
+        if(sourceFormatError(frames,upload.rate,channels) ||
            upload.pcm.getSize() != frames * channels * static_cast<juce::int64>(sizeof(float)))return {};
         juce::FileInputStream input(upload.pcm);
         if(!input.openedOk())return {};

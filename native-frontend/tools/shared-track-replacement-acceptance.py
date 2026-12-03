@@ -6,8 +6,10 @@ import hashlib
 import importlib
 import json
 from pathlib import Path
+import struct
 import subprocess
 import time
+import wave
 
 room_probe = importlib.import_module("mixed-analysis-playback-acceptance")
 Booth, make_track = room_probe.Booth, room_probe.make_track
@@ -35,6 +37,10 @@ def main():
     exit_candidate = make_track(out / "unprepared-on-exit.wav", 48000, 180, 550)
     corrupt = out / "corrupt.wav"
     corrupt.write_bytes(b"invalid WAV")
+    unsupported_rate = out / "unsupported-rate.wav"
+    with wave.open(str(unsupported_rate), "wb") as wav:
+        wav.setparams((2, 2, 4000, 0, "NONE", "not compressed"))
+        wav.writeframes(struct.pack("<hh", 1000, -1000) * 4000)
     original_id = hashlib.sha256(original.read_bytes()).hexdigest()
     valid_id = hashlib.sha256(valid.read_bytes()).hexdigest()
     library_id = hashlib.sha256(library_track.read_bytes()).hexdigest()
@@ -89,7 +95,7 @@ def main():
                 return {name: {key: row[key] for key in fields} for name, row in rows.items()}
 
             before = snapshot()
-            for source in (out / "missing.wav", corrupt):
+            for source in (out / "missing.wav", corrupt, unsupported_rate):
                 previous_error = deck(guest)["metadataTooltip"]
                 guest.command(t="load", deck=0, source=str(source))
                 wait_for(lambda: guest.report()["commandId"] == len(guest.commands), "failed load acknowledged")
@@ -97,6 +103,8 @@ def main():
                          row["metadataTooltip"] and row["metadataTooltip"] != previous_error and
                          all(deck(booth)["ready"] for booth in booths), "failed replacement reported")
                 after = snapshot()
+                if source == unsupported_rate:
+                    assert "sample rate" in deck(guest)["metadataTooltip"]
                 checks[source.stem] = {"before": before, "after": after}
                 assert before == after, f"{source.stem}: failed replacement changed the live deck"
                 assert all(abs(deck(booth)["position"] - 4.25) < .001 for booth in booths)
