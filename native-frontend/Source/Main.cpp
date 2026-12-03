@@ -16,6 +16,7 @@
 #include "RemoteCursors.h"
 #include "RoomPanel.h"
 #include "AudioPanel.h"
+#include "AudioPreferences.h"
 #include "ProgrammeOutputPanel.h"
 #include "RecordingPanel.h"
 #include "PerformancePanel.h"
@@ -659,6 +660,9 @@ public:
     void adoptSoloJogAnchor(const syzygy::NativeAnchorSample&);
     void cancelSoloSyncForJog(size_t);
     ComboBox outputDevice,routing;
+    syzygy::AudioPreferences audioPreferences;
+    StringArray outputNames;
+    bool outputChoiceAvailable=true;
     TextButton refreshDevice{"SCAN"};
     Slider master,phonesLevel,phonesMix;
     Label masterLabel,phonesLabel,mixLabel;
@@ -906,10 +910,27 @@ public:
         library.chooseRequested=[this]{libraryChooser=std::make_unique<FileChooser>("Locate Rekordbox collection",File{},"*.db");libraryChooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles,[safe=Component::SafePointer<Booth>(this)](const FileChooser& picker){if(!safe)return;const auto file=picker.getResult();if(!file.existsAsFile())return;auto roots=safe->library.roots;const auto found=std::find(roots.begin(),roots.end(),file);const auto id=found==roots.end()?static_cast<int>(roots.size()+1):static_cast<int>(found-roots.begin()+1);if(found==roots.end())roots.push_back(file);safe->library.setRoots(std::move(roots));safe->library.drives.setSelectedId(id);});};
         for(auto* c:std::initializer_list<Component*>{&master,&phonesLevel,&phonesMix,&masterLabel,&phonesLabel,&mixLabel,&masterMeter})addAndMakeVisible(c);
         addChildComponent(outputDevice);addChildComponent(routing);addChildComponent(refreshDevice);
-        outputDevice.addItem("Default system output",1);outputDevice.setSelectedId(1,dontSendNotification);
-        routing.addItem("Stereo output",1);routing.addItem("Speakers 1-2 / headphones 3-4",2);routing.setSelectedId(1,dontSendNotification);
+        audioPreferences=syzygy::readAudioPreferences();
+        routing.addItem("Stereo output",1);routing.addItem("Speakers 1-2 / headphones 3-4",2);
+        routing.setSelectedId(audioPreferences.privateCue?2:1,dontSendNotification);
+        updateOutputChoices();
+        outputDevice.onChange=[this]{
+            const int id=outputDevice.getSelectedId();
+            if(id==1)audioPreferences.device.clear();
+            else if(id>=2&&id-2<outputNames.size())audioPreferences.device=outputNames[id-2];
+            else return;
+            updateOutputChoices();
+            queueAudioPreferences();
+            refreshAudioSummary();
+        };
         routing.setTooltip("Private headphone CUE needs an output exposing at least four channels");
-        refreshDevice.onClick=[this]{scanOutputs();};routing.onChange=[this]{applyMonitoring();};
+        refreshDevice.onClick=[this]{scanOutputs();};
+        routing.onChange=[this]{
+            audioPreferences.privateCue=routing.getSelectedId()==2;
+            queueAudioPreferences();
+            applyMonitoring();
+            refreshAudioSummary();
+        };
         syzygy::rotary(master,.8);syzygy::rotary(phonesLevel,.7);syzygy::rotary(phonesMix,0);
         masterLabel.setText("MASTER",dontSendNotification);phonesLabel.setText("CUE LEVEL",dontSendNotification);mixLabel.setText("CUE / MIX",dontSendNotification);
         master.onValueChange=phonesLevel.onValueChange=phonesMix.onValueChange=[this]{applyMonitoring();};
@@ -1106,16 +1127,23 @@ public:
             else if(now-a.at<700000000)return expected;
             else {a.valid=false;status.setText("Deck timing report differs from the last action",dontSendNotification);}}
         return p.hostNs>0&&(p.playing||gesture)?actual:decks[i].wave.position;}
-    var audioState(){const auto state=engine.snapshot();return syzygy::object({{"running",engine.running()},{"ready",audioReady},{"device",state.device},{"rate",state.rate},{"channels",state.channels}});}
+    String outputChoiceProblem()const{
+        if(outputChoiceAvailable)return {};
+        if(scanningOutputs)return "Checking saved output...";
+        return "Saved output unavailable. Connect it and refresh, or choose a different output.";
+    }
+    var audioState(){const auto state=engine.snapshot();return syzygy::object({{"running",engine.running()},{"ready",audioReady},{"device",state.device},{"rate",state.rate},{"channels",state.channels},{"outputProblem",outputChoiceProblem()}});}
     void refreshAudioSummary(){
         const bool running=engine.running();const auto state=engine.snapshot();audioButton.setButtonText(audioReady?"Disable audio":running?"Cancel opening":"Enable audio");
         outputDevice.setEnabled(!running);routing.setEnabled(!running);refreshDevice.setEnabled(!running&&!scanningOutputs);
-        const String text=audioReady?"Output: "+state.device:running?"Opening output...":"Audio off / PLAY to start";audioSummary.setText(text,dontSendNotification);audioSummary.setTooltip(text);
+        const auto problem=outputChoiceProblem();
+        const String text=audioReady?"Output: "+state.device:running?"Opening output...":problem.isNotEmpty()?problem:"Audio off / PLAY to start";
+        audioSummary.setText(text,dontSendNotification);audioSummary.setTooltip(text);
         if(audioWindow)audioWindow->panel->refresh();
     }
     void showAudio(){
         if(!audioWindow){audioWindow=std::make_unique<syzygy::AudioWindow>(outputDevice,routing,refreshDevice,audioButton);audioWindow->setLookAndFeel(&skin);audioWindow->panel->readState=[this]{return audioState();};}
-        refreshAudioSummary();audioWindow->setVisible(true);audioWindow->toFront(true);audioWindow->panel->begin();if(!engine.running()&&outputDevice.getNumItems()==1)scanOutputs();
+        refreshAudioSummary();audioWindow->setVisible(true);audioWindow->toFront(true);audioWindow->panel->begin();if(!engine.running()&&(outputNames.isEmpty()||!outputChoiceAvailable))scanOutputs();
     }
     void setProgrammeOutput(bool on){
         try{if(on){if(!audioReady)throw std::runtime_error("Start audio before enabling the programme feed");engine.programmeOutput.start(engine.snapshot().rate);}
@@ -1133,9 +1161,10 @@ public:
     void cancelAudioPlay(size_t i){pendingAudioPlays[i].reset();decks[i].setAudioPending(false);}
     bool openAudio(){
         if(engine.running())return true;
+        if(!outputChoiceAvailable){status.setText(outputChoiceProblem(),dontSendNotification);return false;}
         try{if(audioStarter){if(audioStarter()){refreshAudioSummary();return true;}status.setText("Audio could not be opened. Check the selected output and press PLAY to retry.",dontSendNotification);return false;}
             ++audioEpoch;
-            const auto selected=outputDevice.getSelectedId()>1?outputDevice.getText():String{};
+            const auto selected=audioPreferences.device;
            #if defined(SYZYGY_SOURCE_ONLY)
             engine.startSourceDevice(selected,routing.getSelectedId()==2?4:2);
            #else
@@ -1345,15 +1374,38 @@ public:
         }
         else if(down){if(key=="fx.onoff")toggle(fx.on);else if(key=="fx.beatl")fx.earlier.onClick();else if(key=="fx.beatr")fx.later.onClick();else if(key=="fx.tap")fx.tap.onClick();else if(key=="fx.autotap")toggle(fx.automatic);else if(key.startsWith("fx.ch")){const int i=key.substring(5).getIntValue();if(i>=0&&i<4)toggle(fx.assign[static_cast<size_t>(i)]);}else if(key=="fx.mst")toggle(fx.assign[4]);}
     }
-    void scanOutputs(){if(scanningOutputs)return;scanningOutputs=true;refreshDevice.setEnabled(false);refreshDevice.setButtonText("Refreshing...");jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this)]{
+    void queueAudioPreferences(){
+        saves.addJob(new Job([choice=audioPreferences,safe=Component::SafePointer<Booth>(this)]{
+            try{syzygy::saveAudioPreferences(choice);}
+            catch(const std::exception& e){
+                const String error=e.what();
+                MessageManager::callAsync([safe,error]{if(safe&&!safe->closing->load())safe->status.setText(error,dontSendNotification);});
+            }
+        }),true);
+    }
+    void updateOutputChoices(){
+        outputDevice.clear(dontSendNotification);
+        outputDevice.addItem("Default system output",1);
+        for(int i=0;i<outputNames.size();++i)outputDevice.addItem(outputNames[i],i+2);
+        const int savedIndex=outputNames.indexOf(audioPreferences.device);
+        outputChoiceAvailable=audioPreferences.device.isEmpty()||savedIndex>=0;
+        if(outputChoiceAvailable){
+            outputDevice.setSelectedId(audioPreferences.device.isEmpty()?1:savedIndex+2,dontSendNotification);
+        }else{
+            const int unavailableId=outputNames.size()+2;
+            outputDevice.addItem("Unavailable: "+audioPreferences.device,unavailableId);
+            outputDevice.setSelectedId(unavailableId,dontSendNotification);
+        }
+    }
+    void scanOutputs(){if(scanningOutputs)return;scanningOutputs=true;refreshDevice.setButtonText("Refreshing...");refreshAudioSummary();jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this)]{
       #if defined(SYZYGY_SOURCE_ONLY)
         const auto names=syzygy::LiveEngine::sourceDeviceNames();
       #else
         const auto names=syzygy::outputDevices();
       #endif
         MessageManager::callAsync([safe,names]{if(!safe)return;
-        const auto selected=safe->outputDevice.getText();safe->outputDevice.clear(dontSendNotification);safe->outputDevice.addItem("Default system output",1);int id=2,selectedId=1;
-        for(const auto& name:names){safe->outputDevice.addItem(name,id);if(name==selected)selectedId=id;++id;}safe->outputDevice.setSelectedId(selectedId,dontSendNotification);safe->scanningOutputs=false;safe->refreshDevice.setButtonText("Refresh devices");safe->refreshAudioSummary();});}),true);}
+        safe->outputNames=names;safe->updateOutputChoices();safe->scanningOutputs=false;
+        safe->refreshDevice.setButtonText("Refresh devices");safe->refreshAudioSummary();});}),true);}
    #if defined(SYZYGY_SOURCE_ONLY)
     bool startSourceSoftware(bool testRoom=false,bool measuredCallback=false){
         ++audioEpoch;
@@ -1561,7 +1613,7 @@ public:
         StringArray args;args.addTokens(commandLine,true);args.trim();for(auto& a:args)a=a.unquoted();
         // Explicit acceptance modes never fall through to the user's profile.
         const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--wave-columns","--wave-raster-tests","--wave-window-profile","--library-window-profile","--library-source-profile"};
-        if(!args.isEmpty()&&(acceptanceModes.contains(args[0])||args[0]=="--solo-cue-test")&&SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","").isEmpty()){
+        if(!args.isEmpty()&&(acceptanceModes.contains(args[0])||args[0]=="--solo-cue-test"||args[0]=="--audio-preferences-test")&&SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","").isEmpty()){
             temporaryTestProfile=File::getSpecialLocation(File::tempDirectory).getChildFile("SyzygyNative-acceptance-"+Uuid().toString());
             if(temporaryTestProfile.createDirectory().failed()){setApplicationReturnValue(1);quit();return;}
 #if JUCE_WINDOWS
@@ -1634,6 +1686,42 @@ public:
             syzygy::writeJson(File(args[1]),syzygy::object({{"status",names.isEmpty()?"FAIL":"PASS"},{"audioDeviceOpened",false},{"outputs",names}}));if(names.isEmpty())setApplicationReturnValue(1);quit();return;
         }
         window=std::make_unique<Window>(!(args.size()==3&&args[0]=="--shared-mixer-probe"));
+        if(args.size()==3&&args[0]=="--audio-preferences-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());
+            const File out(args[1]);
+            const String action=args[2],wanted="Fixture USB Interface",other="Fixture Laptop Speakers";
+            bool pass=false,missingBlocked=false,reconnected=false,defaultAllowed=false;
+            if(action=="set"){
+                booth->outputNames={other,wanted};booth->updateOutputChoices();
+                booth->outputDevice.setSelectedId(3,dontSendNotification);booth->outputDevice.onChange();
+                booth->routing.setSelectedId(2,dontSendNotification);booth->routing.onChange();
+                pass=booth->audioPreferences.device==wanted&&booth->audioPreferences.privateCue;
+            }else if(action=="reopen"){
+                int starts=0;
+                booth->audioStarter=[&starts]{++starts;return true;};
+                booth->outputNames={other};booth->updateOutputChoices();booth->refreshAudioSummary();
+                missingBlocked=!booth->openAudio()&&starts==0&&!booth->outputChoiceAvailable
+                    &&booth->outputDevice.getText().contains(wanted)&&booth->status.getText().containsIgnoreCase("unavailable");
+                booth->outputNames={wanted,other};booth->updateOutputChoices();booth->refreshAudioSummary();
+                reconnected=booth->openAudio()&&starts==1&&booth->outputDevice.getText()==wanted
+                    &&booth->outputDevice.getSelectedId()==2&&booth->routing.getSelectedId()==2;
+                booth->outputNames={other};booth->updateOutputChoices();
+                booth->outputDevice.setSelectedId(1,dontSendNotification);booth->outputDevice.onChange();
+                defaultAllowed=booth->openAudio()&&starts==2&&booth->audioPreferences.device.isEmpty();
+                booth->audioStarter={};
+                pass=missingBlocked&&reconnected&&defaultAllowed;
+            }else if(action=="default"){
+                pass=booth->outputChoiceAvailable&&booth->outputDevice.getSelectedId()==1
+                    &&booth->audioPreferences.device.isEmpty()&&booth->routing.getSelectedId()==2;
+            }else if(action=="invalid"){
+                pass=booth->outputChoiceAvailable&&booth->outputDevice.getSelectedId()==1
+                    &&booth->audioPreferences.device.isEmpty()&&booth->routing.getSelectedId()==1;
+            }
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"missingBlocked",missingBlocked},
+                {"reconnected",reconnected},{"defaultAllowed",defaultAllowed},{"audioDeviceOpened",false}}));
+            if(!pass)setApplicationReturnValue(1);
+            quit();return;
+        }
         if(args.size()==4&&args[0]=="--solo-cue-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());
             const File out(args[1]),source(args[2]);

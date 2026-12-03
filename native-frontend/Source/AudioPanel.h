@@ -25,6 +25,8 @@ public:
     void refresh(){
         if(!readState)return;const auto s=readState();const bool running=s["running"],ready=s["ready"];
         juce::String text=ready?"Audio ready / "+s["device"].toString():running?"Opening output...":"Audio off / press PLAY to start";
+        const auto problem=s["outputProblem"].toString();
+        if(!running&&problem.isNotEmpty())text=problem;
         if(ready)text+="\n"+juce::String(static_cast<double>(s["rate"])/1000.,1)+" kHz / "+juce::String(static_cast<int>(s["channels"]))+" output channels";
         status.setText(text,juce::dontSendNotification);
     }
