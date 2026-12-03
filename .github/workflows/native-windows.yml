@@ -289,7 +289,7 @@ jobs:
           python native-frontend/tools/room-track-provider-acceptance.py --exe "$exe" --out ci-evidence/room-track-provider
           exit $LASTEXITCODE
       - name: Check native peer setup and reconnect ordering
-        run: node --test native-frontend/Network/direct-room.test.mjs
+        run: node --test --test-concurrency=1 native-frontend/Network/native-peer.test.mjs native-frontend/Network/direct-room.test.mjs native-frontend/Network/direct-room-process.test.mjs
       - name: Measure native WAV and MP3 decoding
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
