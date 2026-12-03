@@ -48,6 +48,17 @@ public:
     float gestureStartX=0;
     Waveform(){setWantsKeyboardFocus(true);setTooltip("Drag to scratch; Shift-drag for fine movement. Overview seeks. GRID mode drags the beatgrid.");}
     double duration = 0, position = 0, bpm = 0, firstBeat = 0;
+    struct Section {double startSample=0,endSample=0;juce::String label;};
+    std::vector<Section> sections;
+    double sectionSampleRate=48000;
+    bool sectionsEnabled=true;
+    void setSections(std::vector<Section> value,double sampleRate=48000){
+        sections=std::move(value);
+        sectionSampleRate=sampleRate>0?sampleRate:48000;
+        repaint();
+    }
+    void setSectionsEnabled(bool enabled){if(sectionsEnabled==enabled)return;sectionsEnabled=enabled;repaint();}
+    size_t sectionBytes()const{return sections.capacity()*sizeof(Section);}
     static constexpr auto dropHint = "Drop audio here or open FILE or USB";
     juce::String status = dropHint;
     // Invalidate through these methods when replacing analysis data. Overlays
@@ -98,6 +109,25 @@ public:
         const double span = overview ? duration : 8.0;
         const double start = overview ? 0 : position - span * .4;
         paintWaveLayer(g,span,start,width);
+        if(sectionsEnabled&&sectionSampleRate>0){
+            // Same time-to-pixel mapping as the loop, cue, beatgrid and playhead overlays.
+            const auto xFor=[&](double time){return static_cast<float>((time-start)/span*width);};
+            for(const auto& section:sections){
+                const auto left=juce::jmax(0.f,xFor(section.startSample/sectionSampleRate));
+                const auto right=juce::jmin(static_cast<float>(width),xFor(section.endSample/sectionSampleRate));
+                if(right<=left)continue;
+                g.setColour(juce::Colour(0x3035a3ff));
+                g.fillRect(left,0.f,right-left,static_cast<float>(getHeight()));
+                g.setColour(juce::Colour(0x8035a3ff));
+                g.drawVerticalLine(static_cast<int>(left),0,static_cast<float>(getHeight()));
+                g.drawVerticalLine(static_cast<int>(right),0,static_cast<float>(getHeight()));
+                if(right-left>=24.f){
+                    g.setColour(juce::Colours::white.withAlpha(.8f));
+                    g.setFont(10.f);
+                    g.drawFittedText(section.label,static_cast<int>(left)+2,1,static_cast<int>(right-left)-4,12,juce::Justification::centredLeft,1);
+                }
+            }
+        }
         if(loopActive){g.setColour(juce::Colour(0x30ff8b28));const auto left=static_cast<float>((loopStart-start)/span*width),right=static_cast<float>((loopEnd-start)/span*width);
             g.fillRect(left,0.f,right-left,static_cast<float>(getHeight()));}
         if(loopInMark){const auto x=static_cast<int>((*loopInMark-start)/span*width);g.setColour(juce::Colour(0xffffa300));g.drawVerticalLine(x,0,static_cast<float>(getHeight()));}
