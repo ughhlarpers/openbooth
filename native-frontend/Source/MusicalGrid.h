@@ -10,7 +10,19 @@ struct Grid {
     double bpm=0, origin=0;
     std::vector<double> beats;
     bool variable=false;
-    double beatAt(double time)const{if(variable&&beats.size()>1){auto it=std::upper_bound(beats.begin(),beats.end(),time);const auto i=it==beats.begin()?size_t{0}:std::min(beats.size()-2,static_cast<size_t>(it-beats.begin()-1));const auto period=beats[i+1]-beats[i];return period>0?static_cast<double>(i)+(time-beats[i])/period:0;}return bpm>0?(time-origin)*bpm/60:0;}
+    size_t intervalAt(double time)const{
+        const auto it=std::upper_bound(beats.begin(),beats.end(),time);
+        return it==beats.begin()?size_t{0}:std::min(beats.size()-2,static_cast<size_t>(it-beats.begin()-1));
+    }
+    double beatAt(double time)const{if(variable&&beats.size()>1){const auto i=intervalAt(time);const auto period=beats[i+1]-beats[i];return period>0?static_cast<double>(i)+(time-beats[i])/period:0;}return bpm>0?(time-origin)*bpm/60:0;}
+    double tempoAt(double time)const{
+        if(variable&&beats.size()>1){
+            const auto i=intervalAt(time);
+            const auto period=beats[i+1]-beats[i];
+            if(period>=.15&&period<=3.)return 60./period;
+        }
+        return bpm;
+    }
     double timeAt(double beat)const{if(variable&&beats.size()>1){const auto i=static_cast<size_t>(std::clamp(std::floor(beat),0.,static_cast<double>(beats.size()-2)));return beats[i]+(beat-i)*(beats[i+1]-beats[i]);}return bpm>0?origin+beat*60/bpm:origin;}
     double next(double position)const{
         if(variable&&!beats.empty()){auto at=std::lower_bound(beats.begin(),beats.end(),position-1e-6);if(at!=beats.end())return *at;}
