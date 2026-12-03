@@ -19,7 +19,9 @@ class SharedSession final : private juce::Timer {
     juce::var memberNames;
     juce::var transportEvidence;
     std::map<juce::String,juce::String> boots;
-    std::set<juce::String> peers,compatible,jogModePeers,crossfaderPeers;
+    std::set<juce::String> peers,compatible,jogModePeers,crossfaderPeers,handoffPeers;
+    std::array<juce::var,4> handoffStates;
+    std::map<juce::String,std::pair<double,double>> handoffPongs;
     bool enabled=false,connected=false,seeded=false;
     juce::int64 sequence=0;
     double lastSlew=0,nextPing=0,nextRepair=0,joinedAt=0;
@@ -77,6 +79,11 @@ public:
     bool active()const;
     bool hasLegacyJogPeer()const{return connected&&jogModePeers.size()<compatible.size();}
     bool crossfaderReady()const{return connected&&crossfaderPeers.size()==peers.size();}
+    bool handoffReady()const{return connected&&!peers.empty()&&handoffPeers.size()==peers.size();}
+    bool handoffNetworkFresh()const;
+    bool ownsHandoffDeck(int deck)const;
+    bool publishHandoff(int deck,const juce::var& track,const juce::var& entry,bool ready,bool armed,double bpm,juce::int64 downbeat);
+    juce::var handoffState(int deck)const;
     bool isAuthority()const{return connected&&authority==self;}
     bool hasPeer(const juce::String& peer)const{return peers.contains(peer);}
     juce::String peerId()const;
