@@ -105,6 +105,28 @@ with (out / "service.log").open("w") as log:
         valid = [deck(booth)["loop"] for booth in booths]
         assert valid[0] == valid[1] and abs(valid[0]["end"] - 99.625) < .02 and valid[0]["beats"] == 4, valid
         rejected_tail_command(t="loop-resize", factor=2)
+
+        guest.command(t="auto-loop", deck=0)
+        probe.wait_for(lambda: all(not deck(booth)["loop"]["active"] for booth in booths), "exit tail loop")
+        analysis = next(e for e in guest.report()["transferEvents"] if e["t"] == "track-ready"
+                        and e["analysisHash"] == original[1]["analysisHash"])
+        beats = json.loads(Path(analysis["analysis"]).read_text(encoding="utf-8"))["beats"]
+        interval_start, interval_end = beats[130:132]
+        assert abs(60 / (interval_end - interval_start) - 128) < .2
+        interval_start += edited[1]["gridOrigin"] - original[1]["gridOrigin"]
+        period = beats[131] - beats[130]
+        playhead = interval_start + period * .10
+        host.command(t="seek", deck=0, position=playhead)
+        probe.wait_for(lambda: all(abs(deck(booth)["position"] - playhead) < .002 for booth in booths),
+                       "seek between the sixteenth and eighth subdivisions")
+        host.command(t="quantize", deck=0, on=True)
+        probe.wait_for(lambda: all(deck(booth)["quantization"] <= 6 for booth in booths), "enable quantization")
+        guest.command(t="midi-button", target="d0@cdj-3000x:screen/loop=0.0625")
+        probe.wait_for(lambda: all(deck(booth)["loop"]["active"] for booth in booths), "shared fixed sixteenth")
+        sixteenths = [deck(booth)["loop"] for booth in booths]
+        assert sixteenths[0] == sixteenths[1] and sixteenths[0]["beats"] == 1/16, sixteenths
+        assert abs(sixteenths[0]["start"] - (interval_start + period/16)) < .00001, sixteenths
+        assert abs(sixteenths[0]["end"] - (interval_start + period/8)) < .00001, sixteenths
         for booth in booths:
             booth.command(t="finish-probe")
         programme = {}
@@ -124,7 +146,8 @@ with (out / "service.log").open("w") as log:
         result.update(status="PASS", beatCount=original[0]["gridBeatCount"], guestReusedMetadata=True,
                       direct=True, beforeTempo=before_tempo, afterTempo=after_tempo,
                       liveEditWithoutReload=True, sharedFullLengthLoop=valid[0],
-                      rejectedShortenedStartAndResize=True, programme=programme, audioDeviceOpened=False)
+                      rejectedShortenedStartAndResize=True, sharedQuantizedSixteenth=sixteenths[0],
+                      programme=programme, audioDeviceOpened=False)
     finally:
         for booth in booths:
             if booth.process.poll() is None:

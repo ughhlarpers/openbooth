@@ -593,8 +593,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             if(!fixed)position=nearest(position);
             else{
                 const auto beat=grid.value.beatAt(position);
-                const auto subdivision=std::max(.125,beats);
-                const auto aligned=beats>=1.?std::floor(beat+.5):std::floor(beat/subdivision+1e-9)*subdivision;
+                const auto aligned=beats>=1.?std::floor(beat+.5):std::floor(beat/beats+1e-9)*beats;
                 position=grid.value.timeAt(aligned);
             }
         }
@@ -3045,14 +3044,31 @@ public:
             deck.setPosition(6.8);
             deck.startBeatLoop(1);
             const bool fixedEndsExactly=deck.wave.loopActive&&closeEnough(deck.wave.loopEnd,7.3)&&closeEnough(deck.loopBeats,1);
+            deck.reloop();
+            deck.quantize.setToggleState(true,dontSendNotification);
+            deck.setPosition(2.049);
+            deck.chooseBeatLoop(1./16);
+            const auto quantizedSixteenthStart=deck.wave.loopStart;
+            const bool quantizedSixteenth=deck.wave.loopActive&&closeEnough(quantizedSixteenthStart,2.03125)&&
+                closeEnough(deck.wave.loopEnd,2.0625)&&closeEnough(deck.loopBeats,1./16);
+            deck.reloop();
+            deck.grid.setGrid({120,0,{0,.5,1.2,1.9},true});
+            deck.setPosition(.57);
+            deck.chooseBeatLoop(1./16);
+            const auto variableSixteenthStart=deck.wave.loopStart;
+            const bool variableSixteenth=deck.wave.loopActive&&closeEnough(variableSixteenthStart,.54375)&&
+                closeEnough(deck.wave.loopEnd,.5875)&&closeEnough(deck.loopBeats,1./16);
             const bool pass=recalled&&half&&doubled&&snappedTailBar&&snappedIntro&&noEligibleBarKeepsPosition
-                &&inGridFraction&&refusedTruncated&&validLoop&&refusedTruncatedResize&&fixedTooLong&&fixedEndsExactly;
+                &&inGridFraction&&refusedTruncated&&validLoop&&refusedTruncatedResize&&fixedTooLong&&fixedEndsExactly
+                &&quantizedSixteenth&&variableSixteenth;
             syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},
                 {"recalledBeats",recalledBeats},{"variableHotLoop",recalled},{"half",half},{"double",doubled},
                 {"tailBarSec",tailBar},{"tailBar",snappedTailBar},{"introBeatSec",introBeat},{"introBeat",snappedIntro},
                 {"noEligibleBarKeepsPosition",noEligibleBarKeepsPosition},{"refusedTruncatedLoop",refusedTruncated},
                 {"inGridFraction",inGridFraction},{"validLoop",validLoop},{"refusedTruncatedResize",refusedTruncatedResize},
-                {"fixedRefusesTruncated",fixedTooLong},{"fixedEndsExactly",fixedEndsExactly}}));
+                {"fixedRefusesTruncated",fixedTooLong},{"fixedEndsExactly",fixedEndsExactly},
+                {"quantizedSixteenth",quantizedSixteenth},{"quantizedSixteenthStart",quantizedSixteenthStart},
+                {"variableSixteenth",variableSixteenth},{"variableSixteenthStart",variableSixteenthStart}}));
             if(!pass)setApplicationReturnValue(1);
             quit();return;
         }
