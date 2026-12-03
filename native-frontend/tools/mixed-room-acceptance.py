@@ -29,6 +29,12 @@ def room_code(value):
     return code
 
 
+def executable_digest(value):
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", value):
+        raise argparse.ArgumentTypeError("Enter a 64-character hexadecimal SHA-256 digest")
+    return value.lower()
+
+
 def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -363,14 +369,18 @@ def alignment_differences(host_samples, guest_samples):
     return differences
 
 
-def compare(host_path, guest_path, out, expect_recovery=False, expect_succession=False, expect_exe=None):
+def compare(host_path, guest_path, out, expect_recovery=False, expect_succession=False, expect_exe=None,
+            expected_endpoint_sha256=None):
     host, guest = read(host_path), read(guest_path)
     assert host["status"] == guest["status"] == "PASS"
     assert (host["role"], guest["role"]) == ("host", "guest")
     expected_digest = hashlib.sha256(expect_exe.read_bytes()).hexdigest() if expect_exe else None
+    expected_by_role = expected_endpoint_sha256
     if expected_digest is not None:
+        expected_by_role = dict(host=expected_digest, guest=expected_digest)
+    if expected_by_role is not None:
         for role, report in (("host", host), ("guest", guest)):
-            if report.get("exeSha256") != expected_digest:
+            if report.get("exeSha256") != expected_by_role[role]:
                 raise SystemExit(f"The {role} report does not match the specified Syzygy executable.")
     for key in ("track", "analysisHash", "gridBpm", "gridOrigin", "path"):
         assert host[key] == guest[key], key
@@ -415,6 +425,8 @@ def compare(host_path, guest_path, out, expect_recovery=False, expect_succession
     }
     if expected_digest is not None:
         result["expectedExecutableSha256"] = expected_digest
+    if expected_by_role is not None:
+        result["expectedEndpointExecutableSha256"] = expected_by_role
     write(out, result)
     assert result["status"] == "PASS", result
 
@@ -442,7 +454,8 @@ def paired_rehearsal(args):
             hosting.result()
 
     combined = args.out / "result.json"
-    compare(host / "result.json", guest / "result.json", combined, args.recover, args.succession)
+    compare(host / "result.json", guest / "result.json", combined, args.recover, args.succession,
+            expect_exe=args.exe)
     result = read(combined)
     result["scope"] = "Two actual native applications on one workstation, using software audio."
     result["publicService"] = args.service == PUBLIC_SERVICE
@@ -508,11 +521,19 @@ def main():
         summary.add_argument(f"--{arg}", type=Path, required=True)
     summary.add_argument("--expect-recovery", action="store_true")
     summary.add_argument("--expect-succession", action="store_true")
-    summary.add_argument("--expect-exe", type=Path, help="Require both reports to match this Windows executable")
+    summary.add_argument("--expect-exe", type=Path, help="Require both reports to match the same executable")
+    for role in ("host", "guest"):
+        summary.add_argument(f"--expect-{role}-sha256", type=executable_digest,
+                             help=f"Require the {role} report to match this executable SHA-256")
     args = parser.parse_args()
     if args.role == "compare":
+        endpoint_digests = None
+        if args.expect_host_sha256 or args.expect_guest_sha256:
+            if args.expect_exe or not (args.expect_host_sha256 and args.expect_guest_sha256):
+                summary.error("Pass both endpoint SHA-256 values together and omit --expect-exe")
+            endpoint_digests = dict(host=args.expect_host_sha256, guest=args.expect_guest_sha256)
         compare(args.host, args.guest, args.out, args.expect_recovery or args.expect_succession,
-                args.expect_succession, expect_exe=args.expect_exe)
+                args.expect_succession, expect_exe=args.expect_exe, expected_endpoint_sha256=endpoint_digests)
     elif args.role == "delayed-relay":
         print(json.dumps(delayed_relay_rehearsal(args), indent=2))
     else:
