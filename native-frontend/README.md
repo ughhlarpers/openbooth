@@ -135,7 +135,11 @@ Network development beyond the r9 delivery: the explicit --shared-mixer-probe in
 
 Policy checks: add --policy-tests to the build command for the separate non-shipping SyzygyPolicyTests target. Run its executable through native-frontend/tools/check-session-policy.cjs and --journal-tests. The actual clock/servo/journal implementations remain release-optimized; only policy-test JSON marshalling has an MSVC compiler workaround. See the report for exact paths and executed counts.
 
-Portable packaging: after committing native sources and building, run native-frontend/tools/package.py with --app BUILD/SyzygyNative_artefacts/Release --output NEW.zip --report docs/NATIVE-1.0-PROGRESS.md --juce-license PATH/TO/JUCE/LICENSE.md. The tool refuses source/runtime mismatches and existing outputs, includes nested runtime dependencies and verifies archive contents.
+For a portable Windows preview, commit the native sources and build the app first. Use the license files from the JUCE checkout and the exact Node.js distribution used for that build.
+
+    python native-frontend/tools/package.py --app BUILD/SyzygyNative_artefacts/Release --output NEW.zip --report PREVIEW-NOTES.md --juce-license PATH/TO/JUCE/LICENSE.md --node-license PATH/TO/NODE-DISTRIBUTION/LICENSE
+
+The archive includes the Node.js license as `NODE-LICENSE.txt`. The packager refuses source or runtime mismatches and existing outputs, and verifies every archived file against its hash.
 
 Explicit acceptance CLI modes automatically create an isolated temporary profile when SYZYGY_NATIVE_PREVIEW_HOME is unset, then remove that owned folder at shutdown. A caller-provided test directory is respected. Ordinary startup keeps its normal profile.
 
