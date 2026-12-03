@@ -6,6 +6,8 @@ Open **PERF** and enable **Reduce moving waveform detail** to lighten the scroll
 
 For a two-PC network rehearsal, follow the [included room acceptance guide](docs/MIXED-OS-ROOM-ACCEPTANCE.md). The Windows source-engine ZIP includes the probe script used in that guide.
 
+In the source-engine preview, **PERF** also offers **Export 8s deck preview**, which writes a raw stereo Float32 file to Documents/Syzygy Native Renders. Use **REC** for a live programme recording and **TAKE** to find the saved WAV.
+
 ## Deck controls
 
 Play, Cue, Loop, File, Browse and Grid stay in the main control row. The deck control selector switches the row below between Hot cues, Loops, Beat jump and Options. Eject and quantization are in Options. The selector also works while choosing a MIDI Learn target.

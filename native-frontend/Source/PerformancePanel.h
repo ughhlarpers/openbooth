@@ -7,6 +7,7 @@ class PerformancePanel final : public juce::Component, private juce::Timer {
     juce::Label title,summary,note;
     juce::TextEditor detail;
     juce::TextButton copy{"Have a bug? Copy report"};
+    juce::TextButton* deckPreview;
     double lastTick=0,nextRefresh=0;
     RecentNumbers intervals;
     uint64_t stalls=0;
@@ -23,8 +24,9 @@ public:
     std::function<juce::var()> state;
     std::function<void(double)> observe;
     std::function<void(bool)> activeChanged;
-    PerformancePanel(){
+    explicit PerformancePanel(juce::TextButton* preview):deckPreview(preview){
         for(auto* c:std::initializer_list<juce::Component*>{&title,&summary,&note,&copy,&detail,&reducedWaveforms})addAndMakeVisible(c);
+        if(deckPreview)addAndMakeVisible(*deckPreview);
         title.setText("Performance",juce::dontSendNotification);title.setFont(juce::Font(juce::FontOptions(20.f)));
         summary.setJustificationType(juce::Justification::topLeft);summary.setFont(juce::Font(juce::FontOptions(15.f)));
         detail.setMultiLine(true);detail.setReadOnly(true);detail.setScrollbarsShown(true);detail.setFont(juce::Font(juce::FontOptions(12.f)));
@@ -58,12 +60,12 @@ public:
         summary.setText(text,juce::dontSendNotification);if(!detail.hasKeyboardFocus(true))detail.setText(juce::JSON::toString(r,false),false);
     }
     void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff17191b));}
-    void resized()override{auto a=getLocalBounds().reduced(18);title.setBounds(a.removeFromTop(30));a.removeFromTop(8);summary.setBounds(a.removeFromTop(195));reducedWaveforms.setBounds(a.removeFromTop(28));copy.setBounds(a.removeFromTop(32).removeFromLeft(220));a.removeFromTop(6);note.setBounds(a.removeFromTop(34));a.removeFromTop(6);detail.setBounds(a);}
+    void resized()override{auto a=getLocalBounds().reduced(18);title.setBounds(a.removeFromTop(30));a.removeFromTop(8);summary.setBounds(a.removeFromTop(195));reducedWaveforms.setBounds(a.removeFromTop(28));auto actions=a.removeFromTop(32);copy.setBounds(actions.removeFromLeft(220));if(deckPreview)deckPreview->setBounds(actions.removeFromRight(180));a.removeFromTop(6);note.setBounds(a.removeFromTop(34));a.removeFromTop(6);detail.setBounds(a);}
 };
 class PerformanceWindow final : public juce::DocumentWindow {
 public:
     PerformancePanel* panel=nullptr;
-    PerformanceWindow():DocumentWindow("Syzygy performance",juce::Colour(0xff17191b),DocumentWindow::closeButton){setUsingNativeTitleBar(true);panel=new PerformancePanel;setContentOwned(panel,true);setResizable(true,false);setResizeLimits(680,550,1000,1000);centreWithSize(700,655);}
+    explicit PerformanceWindow(juce::TextButton* preview):DocumentWindow("Syzygy performance",juce::Colour(0xff17191b),DocumentWindow::closeButton){setUsingNativeTitleBar(true);panel=new PerformancePanel(preview);setContentOwned(panel,true);setResizable(true,false);setResizeLimits(680,550,1000,1000);centreWithSize(700,655);}
     void closeButtonPressed()override{panel->end();setVisible(false);}
 };
 }
