@@ -52,18 +52,30 @@ struct Box {
     char type[5]{};
 };
 
+inline bool fits(size_t offset, size_t length, size_t end) {
+    return offset <= end && length <= end - offset;
+}
+
+struct ScratchPcm {
+    juce::File file;
+    bool keep = false;
+    ~ScratchPcm() {
+        if (!keep && file.existsAsFile()) file.deleteFile();
+    }
+};
+
 inline bool nextBox(const juce::uint8* data, size_t end, size_t offset, Box& box) {
-    if (offset + 8 > end) return false;
+    if (!fits(offset, 8, end)) return false;
     const auto size32 = be32(data + offset);
     size_t total = size32, header = 8;
     if (size32 == 1) {
-        if (offset + 16 > end) return false;
+        if (!fits(offset, 16, end)) return false;
         total = static_cast<size_t>(be64(data + offset + 8));
         header = 16;
     } else if (size32 == 0) {
         total = end - offset;
     }
-    if (total < header || offset + total > end) return false;
+    if (total < header || !fits(offset, total, end)) return false;
     box.start = offset;
     box.size = total;
     std::memcpy(box.type, data + offset + 4, 4);
@@ -80,8 +92,25 @@ struct RawEdit {
 struct RawEdits {
     juce::uint32 movieTimescale = 0;
     juce::uint32 mediaTimescale = 0;
+    juce::uint64 declaredAudioBytes = 0;
+    juce::uint64 mdatBytes = 0;
     std::vector<RawEdit> edits;
 };
+
+inline bool findBox(const juce::uint8* data, size_t start, size_t end, const char* type, Box& found, int depth = 0) {
+    for (size_t offset = start; offset < end;) {
+        Box box;
+        if (!nextBox(data, end, offset, box)) return false;
+        if (std::memcmp(box.type, type, 4) == 0) {
+            found = box;
+            return true;
+        }
+        if (depth < 6 && findBox(data, box.start + 8, box.start + box.size, type, found, depth + 1))
+            return true;
+        offset += box.size;
+    }
+    return false;
+}
 
 inline RawEdits readEdits(const juce::File& file) {
     RawEdits result;
@@ -90,7 +119,7 @@ inline RawEdits readEdits(const juce::File& file) {
     const auto fileSize = input.getTotalLength();
     juce::MemoryBlock moov;
     juce::int64 position = 0;
-    while (position + 8 <= fileSize) {
+    while (position <= fileSize - 8) {
         input.setPosition(position);
         juce::uint8 header[16]{};
         if (input.read(header, 8) != 8) break;
@@ -103,14 +132,15 @@ inline RawEdits readEdits(const juce::File& file) {
         } else if (size == 0) {
             total = static_cast<size_t>(fileSize - position);
         }
-        if (total < headerSize || position + static_cast<juce::int64>(total) > fileSize) return result;
+        if (total < headerSize || static_cast<juce::int64>(total) > fileSize - position) return result;
+        if (std::memcmp(header + 4, "mdat", 4) == 0)
+            result.mdatBytes += static_cast<juce::uint64>(total - headerSize);
         if (std::memcmp(header + 4, "moov", 4) == 0) {
             if (total > 64u * 1024u * 1024u) return result;
             moov.setSize(total - headerSize);
             input.setPosition(position + headerSize);
             if (input.read(moov.getData(), static_cast<int>(moov.getSize())) != static_cast<int>(moov.getSize()))
                 return result;
-            break;
         }
         position += static_cast<juce::int64>(total);
     }
@@ -143,20 +173,21 @@ inline RawEdits readEdits(const juce::File& file) {
                     for (size_t e = child.start + 8; e < child.start + child.size;) {
                         Box elst;
                         if (!nextBox(data, child.start + child.size, e, elst)) break;
-                        if (std::memcmp(elst.type, "elst", 4) == 0 && elst.start + 16 <= elst.start + elst.size) {
+                        if (std::memcmp(elst.type, "elst", 4) == 0 && elst.size >= 16) {
                             const auto* p = data + elst.start + 8;
                             const auto version = p[0];
                             const auto count = be32(p + 4);
+                            const auto elstEnd = elst.start + elst.size;
                             size_t q = elst.start + 16;
-                            for (juce::uint32 i = 0; i < count && q < elst.start + elst.size; ++i) {
+                            for (juce::uint32 i = 0; i < count && q < elstEnd; ++i) {
                                 RawEdit edit;
                                 if (version == 1) {
-                                    if (q + 20 > elst.start + elst.size) break;
+                                    if (!fits(q, 20, elstEnd)) break;
                                     edit.segmentDuration = be64s(data + q);
                                     edit.mediaTime = be64s(data + q + 8);
                                     q += 20;
                                 } else {
-                                    if (q + 8 > elst.start + elst.size) break;
+                                    if (!fits(q, 12, elstEnd)) break;
                                     edit.segmentDuration = be32(data + q);
                                     edit.mediaTime = be32s(data + q + 4);
                                     q += 12;
@@ -174,14 +205,13 @@ inline RawEdits readEdits(const juce::File& file) {
             for (size_t o = mdiaStart; o < mdiaEnd;) {
                 Box child;
                 if (!nextBox(data, mdiaEnd, o, child)) break;
-                if (std::memcmp(child.type, "hdlr", 4) == 0 && child.start + 20 <= child.start + child.size
+                if (std::memcmp(child.type, "hdlr", 4) == 0 && child.size >= 20
                     && std::memcmp(data + child.start + 16, "soun", 4) == 0) audio = true;
                 if (std::memcmp(child.type, "mdhd", 4) == 0) {
                     const auto* p = data + child.start + 8;
-                    const auto limit = child.start + child.size;
-                    if (child.start + 8 < limit) {
-                        if (*p == 1 && child.start + 28 <= limit) mediaTimescale = be32(p + 20);
-                        else if (*p == 0 && child.start + 20 <= limit) mediaTimescale = be32(p + 12);
+                    if (child.size > 8) {
+                        if (*p == 1 && child.size >= 28) mediaTimescale = be32(p + 20);
+                        else if (*p == 0 && child.size >= 20) mediaTimescale = be32(p + 12);
                     }
                 }
                 o += child.size;
@@ -189,6 +219,26 @@ inline RawEdits readEdits(const juce::File& file) {
             if (audio && hasEdits) {
                 result.mediaTimescale = mediaTimescale;
                 result.edits = std::move(edits);
+                Box stbl, stsz;
+                if (findBox(data, mdiaStart, mdiaEnd, "stbl", stbl, 0)
+                    && findBox(data, stbl.start + 8, stbl.start + stbl.size, "stsz", stsz, 0)
+                    && stsz.size >= 20) {
+                    const auto* p = data + stsz.start + 8;
+                    const auto sampleSize = be32(p + 4);
+                    const auto sampleCount = be32(p + 8);
+                    juce::uint64 bytes = 0;
+                    if (sampleSize != 0) {
+                        bytes = static_cast<juce::uint64>(sampleSize) * sampleCount;
+                    } else {
+                        const auto tableEnd = stsz.start + stsz.size;
+                        for (juce::uint32 i = 0; i < sampleCount; ++i) {
+                            const auto entry = stsz.start + 20 + static_cast<size_t>(i) * 4;
+                            if (!fits(entry, 4, tableEnd)) break;
+                            bytes += be32(data + entry);
+                        }
+                    }
+                    result.declaredAudioBytes = bytes;
+                }
                 return result;
             }
         }
@@ -284,6 +334,13 @@ inline M4aDecoded decodeM4a(const juce::File& source, const juce::File& tempRoot
         current->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels);
         current->GetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, &bits);
         current->GetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, &block);
+        GUID subtype{};
+        if (FAILED(current->GetGUID(MF_MT_SUBTYPE, &subtype))
+            || !IsEqualGUID(subtype, floating ? MFAudioFormat_Float : MFAudioFormat_PCM)
+            || rate != nativeRate || channels != nativeChannels
+            || bits != (floating ? 32u : 16u)
+            || block != channels * (floating ? 4u : 2u))
+            throw std::runtime_error("Media Foundation negotiated an unsupported M4A output type");
         if (rate == 0 || channels == 0 || channels > 2 || block == 0)
             throw std::runtime_error("Unsupported M4A output layout");
         if (!floating && bits != 16) throw std::runtime_error("Unsupported Media Foundation PCM depth");
@@ -301,6 +358,9 @@ inline M4aDecoded decodeM4a(const juce::File& source, const juce::File& tempRoot
             throw std::runtime_error("Unsupported M4A duration");
 
         const auto rawEdits = m4a_detail::readEdits(source);
+        if (rawEdits.declaredAudioBytes > 0 && rawEdits.mdatBytes > 0
+            && rawEdits.declaredAudioBytes > rawEdits.mdatBytes)
+            throw std::runtime_error("M4A media data is truncated");
         struct Segment { bool empty; juce::int64 mediaStart; juce::int64 frames; };
         std::vector<Segment> plan;
         if (!rawEdits.edits.empty()) {
@@ -324,12 +384,16 @@ inline M4aDecoded decodeM4a(const juce::File& source, const juce::File& tempRoot
         }
         if (plan.empty()) plan.push_back({false, 0, containerFrames});
         juce::int64 totalFrames = 0;
-        for (const auto& segment : plan) totalFrames += segment.frames;
+        for (const auto& segment : plan) {
+            if (segment.frames > 100000000 - totalFrames)
+                throw std::runtime_error("Unsupported M4A duration");
+            totalFrames += segment.frames;
+        }
         if (totalFrames <= 0 || totalFrames > 100000000)
             throw std::runtime_error("Unsupported M4A duration");
 
-        decoded.pcm = tempRoot.getNonexistentChildFile("decoded", ".f32");
-        juce::FileOutputStream output(decoded.pcm);
+        m4a_detail::ScratchPcm scratch{tempRoot.getNonexistentChildFile("decoded", ".f32")};
+        juce::FileOutputStream output(scratch.file);
         if (!output.openedOk()) throw std::runtime_error("Cannot create private PCM file");
         juce::int64 written = 0;
         const auto writeZeros = [&](juce::int64 count) {
@@ -399,13 +463,14 @@ inline M4aDecoded decodeM4a(const juce::File& source, const juce::File& tempRoot
                 decodedPosition += count;
                 buffer->Unlock();
             }
-            if (remaining > 0) {
-                if (remaining > 4096) throw std::runtime_error("M4A audio is truncated");
-                writeZeros(remaining);
-            }
+            if (remaining > 0) throw std::runtime_error("M4A audio is truncated");
         }
         if (written != totalFrames) throw std::runtime_error("M4A decode length mismatch");
         output.flush();
+        if (scratch.file.getSize() != totalFrames * channels * static_cast<juce::int64>(sizeof(float)))
+            throw std::runtime_error("M4A decoded length mismatch");
+        scratch.keep = true;
+        decoded.pcm = scratch.file;
         decoded.frames = totalFrames;
         decoded.rate = rate;
         decoded.channels = static_cast<int>(channels);

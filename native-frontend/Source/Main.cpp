@@ -853,6 +853,7 @@ public:
     void load(size_t index,const File& file,var preparation={},File usbRoot={},int usbId=0,String contentId={}) {
         cancelAudioPlay(index);
         if(decks[index].playing||decks[index].jog.active()){status.setText("Pause this deck before loading another track",dontSendNotification);return;}
+        if(sharedTrackMode()&&file.getFileExtension().equalsIgnoreCase(".m4a")){status.setText("M4A is local-only; room transfer is not enabled yet",dontSendNotification);return;}
         if(sharedTrackMode()&&!shared->clock.synced()){status.setText("Wait for the shared clock before loading",dontSendNotification);return;}
         localPreparing[index]=sharedTrackMode();localLoadAt[index]=sharedTrackMode()?shared->now():0;installedAsset[index].clear();
         displayAnchors[index].valid=false;
@@ -1352,7 +1353,7 @@ public:
     void initialise(const String& commandLine) override {
         StringArray args;args.addTokens(commandLine,true);args.trim();for(auto& a:args)a=a.unquoted();
         // Explicit acceptance modes never fall through to the user's profile.
-        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--wave-columns","--wave-raster-tests","--file-picker-test","--wave-window-profile","--library-window-profile","--library-source-profile"};
+        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--wave-columns","--wave-raster-tests","--file-picker-test","--m4a-reject-retry-test","--wave-window-profile","--library-window-profile","--library-source-profile"};
         if(!args.isEmpty()&&acceptanceModes.contains(args[0])&&SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","").isEmpty()){
             temporaryTestProfile=File::getSpecialLocation(File::tempDirectory).getChildFile("SyzygyNative-acceptance-"+Uuid().toString());
             if(temporaryTestProfile.createDirectory().failed()){setApplicationReturnValue(1);quit();return;}
@@ -2443,6 +2444,51 @@ public:
         booth->afterLoad=[booth,finish]{finish(booth->decks[0].track?"PASS":"FAIL");};
         Timer::callAfterDelay(20000,[finish]{finish("FAIL");});
         Timer::callAfterDelay(1000,[booth]{booth->decks[0].load.onClick();});return;
+    }
+    if(args.size()==6 && args[0]=="--m4a-reject-retry-test"){
+        auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);
+        auto index=std::make_shared<int>(0);auto rejections=std::make_shared<Array<var>>();
+        auto rejectedPcm=std::make_shared<Array<var>>();auto rejectedPcmCount=std::make_shared<int>(-1);
+        auto retried=std::make_shared<bool>(false);
+        auto next=std::make_shared<std::function<void()>>();
+        *next=[this,booth,out,index,rejections,rejectedPcm,rejectedPcmCount,retried,next,args]{
+            if(*index<3){
+                const auto slot=(*index)++;
+                const File file(args[2+slot]);
+                booth->load(0,file);
+                return;
+            }
+            if(!*retried){
+                Array<File> pcm;booth->tempRoot.findChildFiles(pcm,File::findFiles,true,"*.f32");
+                *rejectedPcmCount=pcm.size();for(const auto& file:pcm)rejectedPcm->add(file.getFullPathName());
+                if(*rejectedPcmCount!=0||booth->decks[0].track!=nullptr){
+                    syzygy::writeJson(out,syzygy::object({{"status","FAIL"},{"stage","rejections"},{"loads",3},
+                        {"loaded",booth->decks[0].track!=nullptr},{"pcmFiles",*rejectedPcm},{"pcmFileCount",*rejectedPcmCount},
+                        {"rejections",*rejections}}));
+                    setApplicationReturnValue(1);quit();return;
+                }
+                *retried=true;booth->load(0,File(args[5]));return;
+            }
+            const auto& retry=booth->decks[0];
+            const bool pass=retry.track!=nullptr;
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"stage","retry"},{"loads",4},
+                {"rejectedLoads",3},{"retryLoaded",pass},{"retryFrames",retry.track?retry.track->frames:0},
+                {"retryDuration",retry.track?retry.track->duration:0.0},{"retrySampleRate",retry.track?retry.track->sampleRate:0.0},
+                {"retryChannels",retry.track?retry.track->channels:0},{"pcmFiles",*rejectedPcm},{"pcmFileCount",*rejectedPcmCount},
+                {"rejections",*rejections}}));
+            if(!pass)setApplicationReturnValue(1);quit();
+        };
+        booth->afterLoad=[booth,index,rejections,retried,next]{
+            if(!*retried&&*index<=3){
+                Array<File> pcm;booth->tempRoot.findChildFiles(pcm,File::findFiles,true,"*.f32");
+                rejections->add(syzygy::object({{"load",*index},{"loaded",booth->decks[0].track!=nullptr},
+                    {"pcmFileCount",pcm.size()},
+                    {"message",booth->decks[0].analysisError.isEmpty()?booth->decks[0].wave.status:booth->decks[0].analysisError}}));
+            }
+            (*next)();
+        };
+        (*next)();
+        return;
     }
     if(args.size()>=2 && (args[0]=="--capture" || args[0]=="--capture-render" || args[0]=="--capture-four")) {
             probe=std::make_unique<EventLoopProbe>();
