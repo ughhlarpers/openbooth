@@ -380,7 +380,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     bool analysisInFlight=false;
     String analysisError;
     uint64_t generation=0;
-    bool stagingSoloReplacement=false;
+    bool stagingReplacement=false;
     std::shared_ptr<std::atomic_bool> activeAnalysisCancellation;
     void cancelActiveAnalysis(){
         if(activeAnalysisCancellation)activeAnalysisCancellation->store(true);
@@ -937,7 +937,7 @@ public:
             decks[i].onUsbDrop=[this,i](File root,int id,String contentId){loadUsb(i,root,id,contentId);};
             decks[i].positionNow=[this,i]{return position(i);};
             decks[i].onJog=[this,i](bool active,bool scratch,double hand,bool deadStop){if(applyingShared){localJog[i].active=false;return;}if(sharedTrackMode()){publishSharedJog(i,active,scratch,hand,deadStop);return;}if(!audioReady||!decks[i].engineReady)return;if(active)cancelSoloSyncForJog(i);displayAnchors[i].valid=false;if(getTimerInterval()!=16)startTimerHz(60);engine.send(syzygy::object({{"t","jog"},{"deck",static_cast<int>(i)},{"active",active},{"scratch",scratch},{"hand",hand},{"deadStop",deadStop}}));};
-            decks[i].onUnload=[this,i]{++deckUnloadCalls[i];cancelLoadPreflight(i);decks[i].stagingSoloReplacement=false;decks[i].cancelActiveAnalysis();cancelAudioPlay(i);soloImported[i]=false;soloLoopStages[i].clear();if(cancelled[i])cancelled[i]->store(true);if(engine.running())engine.unload(static_cast<int>(i));if(sharedTrackMode()&&!applyingShared){shared->loadTrack(static_cast<int>(i),"",0);MessageManager::callAsync([safe=Component::SafePointer<Booth>(this),i]{if(safe)safe->reconcileSharedDeck(i);});}};
+            decks[i].onUnload=[this,i]{++deckUnloadCalls[i];cancelLoadPreflight(i);decks[i].stagingReplacement=false;decks[i].cancelActiveAnalysis();cancelAudioPlay(i);soloImported[i]=false;soloLoopStages[i].clear();if(cancelled[i])cancelled[i]->store(true);if(engine.running())engine.unload(static_cast<int>(i));if(sharedTrackMode()&&!applyingShared){shared->loadTrack(static_cast<int>(i),"",0);MessageManager::callAsync([safe=Component::SafePointer<Booth>(this),i]{if(safe)safe->reconcileSharedDeck(i);});}};
             decks[i].vinyl.onClick=[this,i]{
                 decks[i].jog.end(Time::getMillisecondCounterHiRes(),true);
                 const bool vinyl=decks[i].vinyl.getToggleState();
@@ -1101,7 +1101,7 @@ public:
     }
     void beginDeckLoad(size_t index){
         auto& d=decks[index];
-        d.stagingSoloReplacement=false;
+        d.stagingReplacement=false;
         d.cancelActiveAnalysis();
         localPreparing[index]=sharedTrackMode();localLoadAt[index]=sharedTrackMode()?shared->now():0;installedAsset[index].clear();
         displayAnchors[index].valid=false;
@@ -1111,18 +1111,30 @@ public:
         d.pendingAnalysis.reset();d.analysisInFlight=true;d.analysisError.clear();d.showTransferRetry(false);d.grid.setEnabled(false);d.autoLoop.setEnabled(false);
         d.wave.status="Preparing track in background...";d.wave.clearWaveData();d.overview.clearWaveData();d.wave.hotCues={};d.overview.hotCues={};d.hotLoopEnds={};d.wave.duration=d.overview.duration=0;d.track.reset();d.refreshHot();d.setPosition(0);d.repaint();
     }
-    bool commitSoloReplacement(size_t index){
+    bool commitStagedReplacement(size_t index,double requestedAt){
         auto& d=decks[index];
-        if(!d.stagingSoloReplacement)return true;
-        d.stagingSoloReplacement=false;
-        if(d.playing||d.queuedStart||d.cueHeld||d.jog.active()||pendingAudioPlays[index]||
-           soloTimeline.pending(static_cast<int>(index),engine.nowNs()*1e-6)||
-           (engine.running()&&engine.snapshot().decks[index].playing)){
+        if(!d.stagingReplacement)return true;
+        d.stagingReplacement=false;
+        const auto deck=static_cast<int>(index);
+        const bool inRoom=sharedTrackMode();
+        bool committedPlay=false;
+        if(inRoom){
+            if(!shared->clock.synced()){
+                d.loadSource=File{};
+                status.setText("Replacement cancelled because the room clock is unavailable",dontSendNotification);
+                return false;
+            }
+            for(const auto& action:shared->timelines.transportPlan(deck,shared->now()))
+                committedPlay|=static_cast<bool>(action["playing"]);
+        }else committedPlay=soloTimeline.pending(deck,engine.nowNs()*1e-6).has_value();
+        if(d.playing||d.queuedStart||d.cueHeld||d.jog.active()||sharedJogBusy(index)||pendingAudioPlays[index]||
+           committedPlay||(engine.running()&&engine.snapshot().decks[index].playing)){
             d.loadSource=File{};
             status.setText("Replacement cancelled because the deck is in use",dontSendNotification);
             return false;
         }
         beginDeckLoad(index);
+        if(inRoom)localLoadAt[index]=requestedAt;
         return true;
     }
     void acceptSharedTrack(size_t index,const std::shared_ptr<Track>& track) {
@@ -1149,38 +1161,46 @@ public:
         auto& d=decks[index];
         if(d.playing||d.jog.active()){status.setText("Pause this deck before loading another track",dontSendNotification);return;}
         if(sharedLoad&&!shared->clock.synced()){status.setText("Wait for the shared clock before loading",dontSendNotification);return;}
-        const bool keepCurrent=!sharedLoad&&d.track;
+        const auto activeLoad=sharedLoad?shared->timelines.load(static_cast<int>(index)):var{};
+        const bool keepCurrent=d.track&&(!sharedLoad||(!localPreparing[index]&&installedAsset[index]==assetKey(activeLoad)));
+        const double requestedAt=sharedLoad?shared->now():0.;
+        const auto roomEpoch=sharedEpoch;
+        const auto roomLoad=loadStamp(activeLoad);
         d.loadSource=file;
         if(cancelled[index]&&(!keepCurrent||cancelled[index]!=d.activeAnalysisCancellation))
             cancelled[index]->store(true);
         const auto cancellation=cancelled[index]=std::make_shared<std::atomic_bool>(false);
         if(keepCurrent){
-            d.stagingSoloReplacement=true;
+            d.stagingReplacement=true;
             status.setText("Preparing replacement track in background",dontSendNotification);
         }else beginDeckLoad(index);
         const auto token=d.generation+(keepCurrent?1:0);
         const auto pendingReplacement=[safe=Component::SafePointer<Booth>(this),index,token,keepCurrent]{
             if(!safe||!keepCurrent)return false;
             const auto& deck=safe->decks[index];
-            return deck.stagingSoloReplacement&&deck.generation+1==token;
+            return deck.stagingReplacement&&deck.generation+1==token;
         };
-        const auto currentRequest=[safe=Component::SafePointer<Booth>(this),index,token,cancellation,pendingReplacement]{
-            return safe&&!cancellation->load()&&(safe->decks[index].generation==token||pendingReplacement());
+        const auto currentRequest=[safe=Component::SafePointer<Booth>(this),index,token,cancellation,pendingReplacement,
+                                   sharedLoad,keepCurrent,roomEpoch,roomLoad]{
+            if(!safe||cancellation->load())return false;
+            if(sharedLoad&&(!safe->sharedTrackMode()||safe->sharedEpoch!=roomEpoch||
+                           (keepCurrent&&loadStamp(safe->shared->timelines.load(static_cast<int>(index)))!=roomLoad)))return false;
+            return safe->decks[index].generation==token||pendingReplacement();
         };
         const auto root=tempRoot;
-        preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),index,file,root,cancellation,preparation,usbRoot,usbId,contentId,currentRequest,pendingReplacement]()mutable {
-            const auto completed=[safe,index,currentRequest,pendingReplacement](std::shared_ptr<Track> track,String error,bool workerInvoked=false){
-                MessageManager::callAsync([safe,index,currentRequest,pendingReplacement,track,error,workerInvoked]{
+        preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),index,file,root,cancellation,preparation,usbRoot,usbId,contentId,currentRequest,pendingReplacement,sharedLoad,requestedAt]()mutable {
+            const auto completed=[safe,index,currentRequest,pendingReplacement,requestedAt](std::shared_ptr<Track> track,String error,bool workerInvoked=false){
+                MessageManager::callAsync([safe,index,currentRequest,pendingReplacement,track,error,workerInvoked,requestedAt]{
                     if(!currentRequest())return;
                     auto& d=safe->decks[index];
                     if(pendingReplacement()){
                         if(!track){
-                            d.stagingSoloReplacement=false;
+                            d.stagingReplacement=false;
                             safe->reportDeckLoadError(index,error);
                             if(safe->afterLoad)safe->afterLoad();
                             return;
                         }
-                        if(!safe->commitSoloReplacement(index))return;
+                        if(!safe->commitStagedReplacement(index,requestedAt))return;
                     }
                     if(d.analysisInFlight&&d.track){
                         d.analysisInFlight=false;
@@ -1212,8 +1232,10 @@ public:
                 auto track=decodeTrack(usbId?File(preparation["audio"].toString()):file,root,cancellation,preparation);
                 track->savedSoloCues=syzygy::readSoloCues(syzygy::soloCueFolder(track->identity),track->duration);
                 if(completeTrack(track,root,cancellation,preparation,{},false)){completed(track,{});return;}
-                MessageManager::callAsync([safe,index,track,root,cancellation,preparation,completed,currentRequest,pendingReplacement]{
-                    if(!currentRequest()||(pendingReplacement()&&!safe->commitSoloReplacement(index)))return;
+                MessageManager::callAsync([safe,index,track,root,cancellation,preparation,completed,currentRequest,pendingReplacement,sharedLoad,requestedAt]{
+                    // A room needs a complete analysis before it can publish a
+                    // replacement. Keep the existing deck through that work.
+                    if(!currentRequest()||(!sharedLoad&&pendingReplacement()&&!safe->commitStagedReplacement(index,requestedAt)))return;
                     // The renderer sees its own metadata snapshot, never the
                     // object still being mutated by the analysis worker.
                     if(!safe->sharedTrackMode()){

@@ -29,7 +29,16 @@ bool Booth::leaveShared(){
     const auto bpmFact=shared->journal.winner("fx.bpm"),autoFact=shared->journal.winner("fx.automatic");if(bpmFact.isObject()&&autoFact.isObject()){const double origin=std::max(static_cast<double>(bpmFact["at"]),static_cast<double>(autoFact["at"]));manualFxOrigin=static_cast<int64>(std::llround((native+shared->clock.toLocal(origin)-local)*1e6));if(!manualFxOrigin)manualFxOrigin=1;}
     for(size_t i=0;i<4;++i){const auto syncFact=shared->journal.winner("deck"+String(static_cast<int>(i))+".syncOn");if(syncFact.isObject())soloSyncOn[i]=static_cast<double>(syncFact["value"])==1;const auto active=shared->timelines.loopAt(static_cast<int>(i),session);if(active.isObject())decks[i].applyLoopState(active);}
     ++sharedEpoch;for(auto& [key,asset]:sharedAssets)if(asset.cancel)asset.cancel->store(true);
-    for(size_t i=0;i<4;++i){soloImported[i]=true;soloImportAfter[i]=native;}
+    for(size_t i=0;i<4;++i){
+        auto& d=decks[i];
+        if(d.stagingReplacement||localPreparing[i]){
+            if(cancelled[i])cancelled[i]->store(true);
+            d.stagingReplacement=false;
+            d.analysisInFlight=false;
+            d.loadSource=File{};
+        }
+        soloImported[i]=true;soloImportAfter[i]=native;
+    }
     sharedTracks=false;soloTimeline=std::move(imported);soloLoopStages=std::move(loops);soloProjectedAt={};
     shared->disconnect();sharedAssets.clear();publications.clear();requestedAssets.clear();localPreparing={};pendingSharedGrids={};sharedJog={};localJog={};
     {ScopedValueSetter<bool> suppress(applyingShared,true);for(auto& d:decks)if(!d.track)d.unload.onClick();}
@@ -39,7 +48,7 @@ bool Booth::leaveShared(){
 bool Booth::roomEntryAllowed(){
     if(shared&&shared->active()){status.setText("Leave the current room before opening another",dontSendNotification);return false;}
     for(const auto& d:decks)if(!d.analysisError.isEmpty()){status.setText("Track analysis failed - reload or unload that track before opening a room",dontSendNotification);return false;}
-    for(const auto& d:decks)if(d.stagingSoloReplacement){status.setText("Wait for the replacement track before opening a room",dontSendNotification);return false;}
+    for(const auto& d:decks)if(d.stagingReplacement){status.setText("Wait for the replacement track before opening a room",dontSendNotification);return false;}
     for(const auto& d:decks)if(d.analysisInFlight||d.pendingAnalysis){status.setText("Wait for analysis and pause to apply timing before opening a room",dontSendNotification);return false;}
     const double now=engine.nowNs()*1e-6;
     for(size_t i=0;i<4;++i)if(decks[i].playing||decks[i].queuedStart||pendingAudioPlays[i]||decks[i].jog.active()||decks[i].cueHeld||soloTimeline.pending(static_cast<int>(i),now)||!soloLoopStages[i].empty()){
