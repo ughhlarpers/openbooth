@@ -1,10 +1,10 @@
 Native peer runtime
 ===================
 
-Unmodified node-datachannel 0.33.2 and its Windows x64 prebuilt binding provide
+Unmodified node-datachannel 0.33.4 and its Windows x64 prebuilt binding provide
 encrypted native data channels inside the supervised networking helper. This is
 a third-party binary dependency, not recovered application or audio-engine code.
-Source: https://github.com/murat-dogan/node-datachannel/tree/v0.33.2
+Source: https://github.com/murat-dogan/node-datachannel/tree/v0.33.4
 
 The MPL 2.0 license is retained at node_modules/node-datachannel/LICENSE.
 detect-libc 2.1.2 and its Apache 2.0 license are retained in its package directory.
