@@ -89,3 +89,51 @@ test('native-capable client does not start a connection for a relay-only peer',a
     a.relay('bbbb',{t:'legacy-carrier'});await wait(()=>events.some(e=>e.data?.t==='legacy-carrier'));
   }finally{a.stop(false);b.stop(false);await service.close();}
 });
+
+test('rejoining guest can receive an offer before its direct peer is ready',async()=>{
+  const service=await startPrivateService();
+  const a=new RoomClient(()=>{}),b=new RoomClient(()=>{});
+  let resume;
+  const pause=new Promise(resolve=>{resume=resolve;});
+  try{
+    await a.start({...config,service:service.url,mode:'host',peer:'aaaa'});
+    await wait(()=>a.phase==='joined');
+    await b.start({...config,service:service.url,mode:'join',code:a.room,peer:'bbbb'});
+    await wait(()=>a.directPath()==='direct'&&b.directPath()==='direct');
+    const oldConnection=b.directPeers.get('aaaa').pc.id;
+    const library=b.rtcPromise;
+    let guestAnnounced=false,arrival=false,sendHeldHello;
+    const sendAsHost=a.sendSocket.bind(a),sendAsGuest=b.sendSocket.bind(b);
+    const isHello=data=>data?.t==='relay'&&data.data?.t==='syzygy-direct-hello';
+    a.sendSocket=(ws,data,binary)=>{
+      // Let the guest announce its new generation before delivering the host's hello.
+      if(isHello(data)&&!guestAnnounced){sendHeldHello=()=>sendAsHost(ws,data,binary);return;}
+      return sendAsHost(ws,data,binary);
+    };
+    b.sendSocket=(ws,data,binary)=>{
+      const result=sendAsGuest(ws,data,binary);
+      if(isHello(data)&&!guestAnnounced){
+        guestAnnounced=true;
+        // The signaling socket can deliver messages while direct setup is pending.
+        b.rtcPromise=pause.then(()=>library);
+        sendHeldHello?.();
+      }
+      return result;
+    };
+    const socket=b.socket.bind(b);
+    b.socket=()=>{
+      const ws=socket();
+      ws.on('message',(raw,binary)=>{
+        if(!binary){const m=JSON.parse(raw.toString());if(m.t==='offer'&&m.from==='aaaa')arrival=true;}
+      });
+      return ws;
+    };
+    b.reconnect();
+    await wait(()=>arrival);
+    assert.equal(b.directPeers.get('aaaa')?.pc,undefined,'offer arrived before setup');
+    assert.equal(b.directPeers.get('aaaa')?.earlyDescription?.type,'offer','early offer retained for this generation');
+    resume();
+    await wait(()=>a.directPath()==='direct'&&b.directPath()==='direct');
+    assert.notEqual(b.directPeers.get('aaaa').pc.id,oldConnection);
+  }finally{resume();a.stop(false);b.stop(false);await service.close();}
+});

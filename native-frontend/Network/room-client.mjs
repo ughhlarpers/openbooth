@@ -1,6 +1,6 @@
 import {TrackTransfers} from './track-transfers.mjs';
 import {ReliableLane,laneIdentity} from './reliable-lane.mjs';
-import {NativePeer,loadNativePeer} from './native-peer.mjs';
+import {NativePeer,loadNativePeer,validNativeSignal} from './native-peer.mjs';
 import {randomBytes} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import WebSocket from './vendor/ws/wrapper.mjs';
@@ -67,7 +67,7 @@ export class RoomClient {
         }
         this.emit({t:'relay',from:m.from,data:m.data});
       }
-      if(['offer','answer','ice'].includes(m.t)&&this.peers.has(m.from))this.directPeers.get(m.from)?.pc?.accept(m.t,m.t==='ice'?m.candidate:m.sdp);
+      if(['offer','answer','ice'].includes(m.t))this.acceptDirectSignal(m.from,m.t,m.t==='ice'?m.candidate:m.sdp);
     });
     ws.on('close',()=>{if(ws!==this.ws||this.closed||epoch!==this.epoch)return;clearTimeout(this.bulkRetry);this.bulk?.terminate();this.bulk=null;this.clearDirect();this.state('reconnecting');this.retry=setTimeout(()=>this.connect(epoch),this.delay);this.delay=Math.min(10000,this.delay*2);});
   }
@@ -101,6 +101,23 @@ export class RoomClient {
   }
   removeDirect(peer){const r=this.directPeers.get(peer);if(!r)return;this.directPeers.delete(peer);const bulk=r.lanes?.[1];if(bulk){this.retiredBulk.directBytes+=bulk.directBytes;this.retiredBulk.relayBytes+=bulk.relayBytes;}r.lanes?.forEach(l=>l.close());r.pc?.close();}
   clearDirect(){for(const peer of [...this.directPeers.keys()])this.removeDirect(peer);}
+  acceptDirectSignal(peer,type,data){
+    const member=this.peers.get(peer);
+    if(!this.roomDirect||this.phase!=='joined'||!member?.directNonce)return;
+    let record=this.directPeers.get(peer);
+    if(record?.pc){record.pc.accept(type,data);return;}
+
+    // Signaling can deliver the offer and first candidates in the same read as
+    // the hello, before configureDirect resumes from awaiting the native module.
+    const id=laneIdentity(this.peer,this.directBoot,peer,member.directNonce).toString('hex');
+    if(!validNativeSignal(type,data,id))return;
+    if(type!=='ice'&&type!==(this.peer<peer?'answer':'offer'))return;
+    if(!record){record={boot:member.boot};this.directPeers.set(peer,record);}
+    if(type==='ice'){
+      const candidates=record.earlyCandidates??=[];
+      if(candidates.length<64)candidates.push({id,candidate:data.candidate,mid:data.mid});
+    }else record.earlyDescription??={type,data:{id,sdp:data.sdp}};
+  }
   async configureDirect(epoch){
     if(!this.roomDirect||this.closed||epoch!==this.epoch||this.phase!=='joined'||!this.peers.size)return;
     try{
@@ -121,6 +138,11 @@ export class RoomClient {
           if(r.pc?.closed)for(const lane of r.lanes)lane.replay();
           if(!this.closed&&this.phase==='joined')this.state('joined');
         }});
+        const {earlyDescription,earlyCandidates}=r;
+        delete r.earlyDescription;
+        delete r.earlyCandidates;
+        if(earlyDescription)r.pc.accept(earlyDescription.type,earlyDescription.data);
+        for(const candidate of earlyCandidates??[])r.pc.accept('ice',candidate);
       }
     }catch{ /* Optional native transport failure keeps the authenticated relay. */ }
   }

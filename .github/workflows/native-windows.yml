@@ -99,6 +99,8 @@ jobs:
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           python native-frontend/tools/shared-track-playback-acceptance.py --exe "$exe" --out ci-evidence/shared-direct --source-software --direct --retry-transfer
           exit $LASTEXITCODE
+      - name: Check native peer setup and reconnect ordering
+        run: node --test native-frontend/Network/direct-room.test.mjs
       - name: Measure native WAV and MP3 decoding
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
