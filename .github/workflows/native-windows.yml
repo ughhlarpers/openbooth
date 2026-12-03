@@ -58,12 +58,12 @@ jobs:
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           python native-frontend/tools/solo-cue-persistence-acceptance.py --exe "$exe" --out ci-evidence/solo-cues
           exit $LASTEXITCODE
-      - name: Verify multiple MIDI inputs and reconnect preferences
+      - name: Verify MIDI inputs, reconnect preferences and on-screen Learn
         run: |
           New-Item -ItemType Directory -Path ci-evidence/midi | Out-Null
           $evidence = (Resolve-Path ci-evidence/midi).Path
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
-          foreach ($mode in @('--midi-inputs-test', '--club-midi-test')) {
+          foreach ($mode in @('--midi-inputs-test', '--club-midi-test', '--midi-picker-test')) {
             $name = $mode.TrimStart('-')
             $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path $evidence "$name-profile"
             $out = Join-Path $evidence "$name.json"

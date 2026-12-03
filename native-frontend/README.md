@@ -8,6 +8,8 @@ Open **PERF** and enable **Reduce moving waveform detail** to lighten the scroll
 
 Play, Cue, Loop, File, Browse and Grid stay in the main control row. The deck control selector switches the row below between Hot cues, Loops, Beat jump and Options. Eject and quantization are in Options. The selector also works while choosing a MIDI Learn target.
 
+While picking a MIDI Learn target, click **FX** to reveal its controls without leaving the picker. In the **Beat jump** row, the length selector can be mapped to a relative encoder. Turning the encoder changes the size of the next jump.
+
 Use LIBRARY to open or close the browser and make more room for the decks. At shorter window heights, opening Grid gives the edited deck more waveform space.
 
 Offline Solo grid edits take effect as you make them. Reloading the same audio uses the latest grid while Syzygy saves it in the background. These edits are stored in the Syzygy profile.
