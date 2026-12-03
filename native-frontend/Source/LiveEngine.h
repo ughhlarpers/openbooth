@@ -36,7 +36,13 @@ public:
     State snapshot(){std::scoped_lock lock(stateMutex);return state;}
     juce::int64 nowNs(){return monoNs()+offsetNs.load();}
     bool running()const{return active.load();}
-    bool renderClockReady(){std::scoped_lock lock(stateMutex);return nativeRenderClockReady(frameAnchor);}
+    bool renderClockReady(){
+        std::scoped_lock lock(stateMutex);
+       #if defined(SYZYGY_SOURCE_ONLY)
+        if(source){const auto now=monoNs();return nativeRenderClockReady(frameAnchor)&&sourceClock.at(now,now).has_value();}
+       #endif
+        return nativeRenderClockReady(frameAnchor);
+    }
     int expectedTrackId(size_t deck)const{return expectedTracks[deck].load();}
     std::deque<NativeServoSample> takeServoSamples(){std::scoped_lock lock(stateMutex);std::deque<NativeServoSample> result;result.swap(servoQueue);return result;}
     std::deque<NativeAnchorSample> takeAnchorSamples(){std::scoped_lock lock(stateMutex);std::deque<NativeAnchorSample> result;result.swap(anchorQueue);return result;}
@@ -83,9 +89,10 @@ public:
        #endif
     }
    #if defined(SYZYGY_SOURCE_ONLY)
-    void startSourceSoftware(bool testRoom=false) {
+    void startSourceSoftware(bool testRoom=false,bool measuredCallback=false) {
         stop();
-        startSourceGraph("Source engine / software output",4,48000,testRoom);
+        const auto driver=measuredCallback?SourceDriver::measuredTest:testRoom?SourceDriver::scheduledTest:SourceDriver::software;
+        startSourceGraph("Source engine / software output",4,48000,driver);
     }
 
     void startSourceDevice(juce::String name,int channels) {
@@ -108,7 +115,7 @@ public:
             const auto rate=sourceDevice->getCurrentSampleRate();
             if(sourceDevice->getActiveOutputChannels()!=mask || !std::isfinite(rate) || rate<8000 || rate>192000)
                 throw std::runtime_error("The device did not provide the requested channels and a supported sample rate");
-            startSourceGraph(name,channels,rate);
+            startSourceGraph(name,channels,rate,SourceDriver::device);
             sourceDevice->start(sourceCallback.get());
             if(!sourceDevice->isPlaying()||sourceCallback->faulted())
                 throw std::runtime_error("The selected audio device did not start");
@@ -153,7 +160,9 @@ public:
     }
 
 private:
-    void startSourceGraph(const juce::String& name,int channels,double rate,bool testRoom=false) {
+    enum class SourceDriver { software, scheduledTest, measuredTest, device };
+
+    void startSourceGraph(const juce::String& name,int channels,double rate,SourceDriver driver) {
         {
             std::scoped_lock lock(stateMutex);
             state = {};
@@ -181,7 +190,7 @@ private:
         active = true;
         try {
             writer = std::thread([this]{writeLoop();});
-            reader = std::thread([this,testRoom]{sourceLoop(sourceDevice==nullptr,testRoom);});
+            reader = std::thread([this,driver]{sourceLoop(driver);});
         } catch(...) {
             stop();
             throw;
@@ -447,14 +456,17 @@ private:
         if(!source->effect(sourceFx))throw std::runtime_error("Source FX queue rejected a control");
     }
 
-    void sourceLoop(bool software,bool testRoom) {
+    void sourceLoop(SourceDriver driver) {
         constexpr int frames = 480;
+        const bool software=driver!=SourceDriver::device;
+        const bool scheduled=driver==SourceDriver::scheduledTest;
+        const bool roomTiming=driver!=SourceDriver::software;
         std::array<std::array<float,frames>,4> lanes{};
         float* output[]{lanes[0].data(),lanes[1].data(),lanes[2].data(),lanes[3].data()};
         auto deadline = std::chrono::steady_clock::now();
         while(active){
             if(software){
-                if(testRoom)sourceCallback->renderAt(output,4,frames,
+                if(scheduled)sourceCallback->renderAt(output,4,frames,
                     std::chrono::duration_cast<std::chrono::nanoseconds>(deadline.time_since_epoch()).count());
                 else sourceCallback->audioDeviceIOCallbackWithContext(nullptr,0,output,4,frames,{});
             }
@@ -469,14 +481,14 @@ private:
                 phonesPeak = report.phones;
                 state.programmeFrames = static_cast<juce::int64>(report.frames);
                 sourceClock=report.clock;
-                if(testRoom)frameAnchor={report.clock.hostNs,static_cast<double>(report.clock.frame),state.rate,true};
+                if(roomTiming)frameAnchor={report.clock.hostNs,static_cast<double>(report.clock.frame),state.rate,true};
                 ++state.positionReports;
                 for(std::size_t i=0;i<report.positions.size();++i){
                     const auto& p=report.positions[i];
                     state.decks[i]={p.seconds,p.playing,report.stamp,static_cast<int>(p.identity)};
                     sourceClassic[i]=p.classic;
                     sourceJog[i]=p.jogging;
-                    if(testRoom&&p.identity&&p.playing){
+                    if(roomTiming&&p.identity&&p.playing){
                         NativeServoSample sample;
                         sample.deck=static_cast<int>(i);sample.trackId=static_cast<int>(p.identity);
                         sample.sequence=++state.servoSamples;sample.position=p.seconds;sample.rawPosition=p.raw;
@@ -497,7 +509,7 @@ private:
                 break;
             }
             deadline+=std::chrono::milliseconds(software?10:4);
-            if(!testRoom)deadline=std::max(deadline,std::chrono::steady_clock::now());
+            if(!scheduled)deadline=std::max(deadline,std::chrono::steady_clock::now());
             std::this_thread::sleep_until(deadline);
         }
     }

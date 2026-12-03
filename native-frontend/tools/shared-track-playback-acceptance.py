@@ -10,6 +10,7 @@ p=argparse.ArgumentParser()
 p.add_argument('--exe',required=True,type=pathlib.Path)
 p.add_argument('--out',required=True,type=pathlib.Path)
 p.add_argument('--source-software',action='store_true')
+p.add_argument('--measured-callback',action='store_true',help='Use measured callback-entry timestamps with the software audio sink')
 p.add_argument('--direct',action='store_true',help='Require direct peers in the source software test, with loopback signaling and no STUN')
 p.add_argument('--retry-transfer',action='store_true',help='Interrupt and retry the first transfer in the source software test')
 p.add_argument('--mp3-encoder',type=pathlib.Path,help='Use this FFmpeg executable to encode the synthetic first track for a compressed-audio run')
@@ -17,6 +18,9 @@ p.add_argument('--stream-decoder',type=pathlib.Path,help='Use this FFmpeg execut
 p.add_argument('--crossfader',action='store_true',help='Check shared post-fader programme routing in both recordings')
 p.add_argument('--legacy-crossfader-peer',type=pathlib.Path,help='Check bypass with an earlier source-only desktop as guest')
 a=p.parse_args()
+measured_callback=a.measured_callback
+if measured_callback and (not a.source_software or a.legacy_crossfader_peer):
+ p.error('--measured-callback requires two current source-only clients')
 if a.direct and not a.source_software:p.error('--direct requires --source-software')
 if a.retry_transfer and not a.source_software:p.error('--retry-transfer requires --source-software')
 if a.stream_decoder and not a.source_software:p.error('--stream-decoder requires --source-software')
@@ -72,7 +76,7 @@ def command(name,c):
    if time.monotonic()>end:raise
    time.sleep(.025)
 def launch(name,mode,code=None):
- config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':name*4,'name':name,'durationMs':40000,'sharedTracks':True,**({'sourceSoftware':True,'sourceDirect':direct} if source_software else {})}));commands[name]=[]
+ config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':name*4,'name':name,'durationMs':40000,'sharedTracks':True,**({'sourceSoftware':True,'sourceDirect':direct,'sourceMeasuredCallback':measured_callback} if source_software else {})}));commands[name]=[]
  runtime=legacy_guest if name=='b' and legacy_guest else exe
  clients[name]=subprocess.Popen([str(runtime),'--shared-mixer-probe',str(config),str(out/(name+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))},creationflags=process_flags)
  wait(lambda:report(name).get('audioReady') and report(name).get('recording') and state(name)['phase']=='joined')
@@ -294,6 +298,7 @@ try:
  audio={}
  for name in clients:
   r=report(name);assert not source_software or (r['sourceSoftware'] and not r['audioDeviceOpened'] and not r['engineSimulation']);assert r['status']=='CAPTURED' and not r['errors'] and r['mainsPeak']==0 and r['nativeServoDropped']==0 and sum(s['snaps'] for s in r['servo'])==0,r
+  if measured_callback: assert r['sourceMeasuredCallback'] is True and r['nativeServoSamples']>0
   issued=[row for row in r['nativeProtocol'] if row['direction']=='sent']
   assert issued and all(row['frameAnchor']>0 and row['frameAnchorHostNs']>0 for row in issued),issued
   if source_software:
@@ -367,6 +372,9 @@ try:
  assert raw_difference<25,('Raw native alignment difference',raw_difference)
  result={'maximumRawNativeDifferenceMs':raw_difference,'status':'PASS','maximumNativeDifferenceMs':difference,'audio':audio,'checks':['actual local fallback analysis','automatic encoded audio + analysis transfer','receiver bypasses analysis worker and local grid override','decoded native upload readiness','both DJs transport and paused seek','shared pitch state and native motion','shared placement waits for actual native render frames','reconnect during playback','local audio restart rejoins unchanged shared timeline','shared unload','prepared cue labels/colors and resolved trigger','same-file personal analysis cannot overwrite shared bank','rapid replacement ignores obsolete load','four shared prepared decks','same-bundle cache reuse preserves another playing deck','independent actual programme recordings'],'scope':('Two source-only desktops / isolated loopback relay / real DSP with software output; local render telemetry mapped to session time' if source_software else 'Two actual native clients on one Windows PC / isolated relay, hold=0/mainOut=0; native telemetry mapped to session time, no recording-start alignment correction'),'servoAttached':all(sum(s['samples'] for s in report(n)['servo'])>0 for n in clients),'WANTested':False,'physicalListeningTested':False}
  if source_software:
+  if measured_callback:
+   result['scope']='Two native source-only clients with measured callback-entry timing and software audio sinks on one PC'
+   result['checks'].append('Measured callback timestamps fed the shared render clock without physical outputs')
   result['checks'].append('both authors control Vinyl Brake, stereo programme stops and resumes while transport advances')
   result['checks'].append('both authors control Pitch, and both recordings contain shifted stereo tones')
   result['checks'].append('Mobius generates a mono sweep in both programme recordings with paused decks and releases to silence')
