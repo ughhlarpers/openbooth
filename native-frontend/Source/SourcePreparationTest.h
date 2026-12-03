@@ -7,6 +7,15 @@ struct SourcePreparationTest {
     static juce::var run() {
         constexpr int smallFrames = 1 << 18;
         constexpr int largeFrames = 1 << 24;
+        constexpr auto stereoLimit=static_cast<juce::int64>(LiveEngine::sourcePcmBudget/(2*sizeof(float)));
+        const bool sourceDimensions=!LiveEngine::sourceFormatError(4,8000,1)
+            &&!LiveEngine::sourceFormatError(stereoLimit,192000,2)
+            &&LiveEngine::sourceFormatError(stereoLimit+1,192000,2)
+            &&LiveEngine::sourceFormatError(3,48000,1)
+            &&LiveEngine::sourceFormatError(4,7999,1)
+            &&LiveEngine::sourceFormatError(4,192001,2)
+            &&LiveEngine::sourceFormatError(4,48000,3)
+            &&LiveEngine::sourceFormatError(4,std::numeric_limits<double>::quiet_NaN(),2);
         const juce::TemporaryFile shortPcm(".f32"), large(".f32"), invalid(".f32");
         writeFixture(shortPcm.getFile(), smallFrames, false);
         writeFixture(large.getFile(), largeFrames, false);
@@ -69,10 +78,10 @@ struct SourcePreparationTest {
         const auto restartClean = waitFor([&] { return restarted == 1 && engine.snapshot().decks[3].trackId > 0; });
         const auto controlBeforeInstall = bothCompleted && controlNs < preparedNs;
         const auto outputBeforeInstall = outputNs>0 && outputNs<preparedNs;
-        const auto pass = initialOk && played && bothCompleted && prepared == 1 && controlBeforeInstall && outputBeforeInstall
+        const auto pass = sourceDimensions && initialOk && played && bothCompleted && prepared == 1 && controlBeforeInstall && outputBeforeInstall
             && continued.decks[0].playing && continued.programmePeak > .01 && continued.error.isEmpty()
             && present && preserved && replacingInFlight && replacement && stoppingInFlight && stopClean && restartClean;
-        return object({{"status",pass?"PASS":"FAIL"},{"controlBeforeInstall",controlBeforeInstall},
+        return object({{"status",pass?"PASS":"FAIL"},{"sourceDimensions",sourceDimensions},{"controlBeforeInstall",controlBeforeInstall},
             {"controlMs",controlNs>0?(controlNs-sentNs)*1e-6:-1.0},
             {"softwareOutputMs",outputNs>0?(outputNs-sentNs)*1e-6:-1.0},{"outputBeforeInstall",outputBeforeInstall},
             {"loadMs",preparedNs>0?(preparedNs-sentNs)*1e-6:-1.0},{"fixtureMiB",128},

@@ -36,6 +36,8 @@ Windows loads AAC audio in `.m4a` files through Media Foundation. When you load 
 
 Paused M4A tracks already loaded in Offline Solo can stay on their decks when opening a room. Room entry prepares copies in the background. Use Cancel in the Room panel to stay in Solo. On Windows without Media Foundation, M4A preparation reports the missing dependency. Standard WAV, MP3, FLAC, AIFF and Ogg loads use their usual path.
 
+Source-engine decks accept sample rates from 8 to 192 kHz. A file that falls outside the renderer's format or per-track size limits is rejected before replacing the loaded track.
+
 ## Beat loops
 
 Click the beat-length button next to LOOP to choose a fixed length from 1/16 to 32 beats, including triplets and dotted lengths. Choosing a length starts a loop or resizes the active one while keeping its start. The CDJ-3000's 4 and 8 buttons start those lengths when idle, then halve or double the active loop. EXIT and RELOOP keep the last loop boundaries.
