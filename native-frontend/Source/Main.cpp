@@ -866,6 +866,8 @@ public:
     std::function<void(const var&)> observeSharedTrack;
     std::function<void(size_t,File&)> registrationSourceForTest;
     std::function<void(const var&)> receiveRequestForTest;
+    bool holdRegistrationForTest=false;
+    var heldRegistrationForTest;
     std::function<void(size_t,File&,std::shared_ptr<std::atomic_bool>&)> sharedPreparationForTest;
     std::shared_ptr<std::atomic_bool> heldSharedPreparationForTest;
     int sharedPreparationCallbacksForTest=0;
@@ -1469,6 +1471,13 @@ public:
         if(!shared->clock.synced()){status.setText("Wait for the shared clock before loading",dontSendNotification);return;}
         status.setText(id?"Resolving library selection...":"Preparing M4A for the room...",dontSendNotification);
         cancelLoadPreflight(index);
+        // This selection already supersedes any file waiting to replace the
+        // current deck. Do not let it commit while library lookup is pending.
+        if(d.stagingReplacement){
+            if(cancelled[index])cancelled[index]->store(true);
+            d.stagingReplacement=false;
+            d.loadSource=File{};
+        }
         auto cancel=std::make_shared<std::atomic_bool>(false);
         loadPreflightCancel[index]=cancel;
         ++loadPreflightStarts[index];
@@ -4295,6 +4304,12 @@ private:
                             return entry["preparation"];
                         };}
                         else if(t=="library-hold"&&deviceFree){auto gate=std::make_shared<std::atomic_bool>(false);booth->heldLibraryPreflightForTest=gate;booth->libraryPreflightGateForTest=[gate](size_t,std::shared_ptr<std::atomic_bool>& out){out=gate;};}
+                        else if(t=="hold-room-registration"&&deviceFree){booth->holdRegistrationForTest=true;booth->heldRegistrationForTest=var{};}
+                        else if(t=="release-room-registration"&&deviceFree){
+                            booth->holdRegistrationForTest=false;
+                            auto event=std::exchange(booth->heldRegistrationForTest,var{});
+                            if(event.isObject())booth->sharedTrackEvent(event);
+                        }
                         else if(t=="library-release"&&deviceFree){if(booth->heldLibraryPreflightForTest)booth->heldLibraryPreflightForTest->store(true);}
                         else if(t=="library-unhold"&&deviceFree){booth->libraryPreflightGateForTest=nullptr;}
                         else if(t=="library-load"&&deviceFree)booth->loadUsb(static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"]))),File(m["root"].toString()),static_cast<int>(m["id"]),m["contentId"].toString());

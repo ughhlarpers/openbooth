@@ -61,7 +61,11 @@ class Booth:
                         f"{self.name} probe report", seconds=2)
 
     def command(self, **action):
-        self.commands.append(dict(id=len(self.commands) + 1, command=action))
+        self.batch(action)
+
+    def batch(self, *actions):
+        for action in actions:
+            self.commands.append(dict(id=len(self.commands) + 1, command=action))
         path = self.out / f"{self.name}.commands.json"
         temp = path.with_suffix(".tmp")
         temp.write_text(json.dumps(self.commands), encoding="utf-8")
