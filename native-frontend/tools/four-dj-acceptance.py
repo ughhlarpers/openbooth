@@ -3,6 +3,7 @@
 Measures common-time native feedback, never recording start offsets or DACs.
 """
 import argparse,array,hashlib,json,math,os,pathlib,struct,subprocess,time,wave
+import four_dj_failure_diagnostics as route_diagnostics
 
 p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path)
 p.add_argument('--source-software',action='store_true',help='Use the compiled-in engine with no physical audio device')
@@ -15,6 +16,7 @@ if a.source_software and exe.with_name('syzygy-engine-x64.exe').exists():p.error
 out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
 expected_path='relay' if a.relay else 'direct'
 clients={};commands={};evidence={};alignments={};programme_windows={};service=None
+failure_diagnostics = None
 transfer_bulk = {}
 reconnect_carrier = {}
 join_carrier = {}
@@ -57,6 +59,60 @@ def command(n,data,ack=True):
    if time.monotonic()>end:raise
    time.sleep(.01)
  if ack:wait(lambda:report(n)['commandId']>=len(commands[n]),n+' input acknowledgement')
+def read_now(n):
+ try:return json.loads((out/(n+'.json')).read_text(encoding='utf-8'))
+ except (OSError,ValueError):return None
+
+def request_carrier_sample(n):
+ commands[n].append(dict(id=len(commands[n])+1,command=dict(t='transport-evidence')))
+ target=out/(n+'.commands.json');temporary=target.with_suffix('.tmp');end=time.monotonic()+.5
+ while True:
+  try:temporary.write_text(json.dumps(commands[n]));os.replace(temporary,target);return len(commands[n])
+  except PermissionError:
+   if time.monotonic()>end:raise
+   time.sleep(.01)
+
+def sample_carrier_after_timeout(names,seconds=3.0):
+ deadline=time.monotonic()+seconds
+ pending={};results={}
+ for n in names:
+  report_now=read_now(n);before=bool((report_now or {}).get('transportEvidence'))
+  pending[n]={'before':before,'requestId':None}
+  try:pending[n]['requestId']=request_carrier_sample(n)
+  except Exception as error:pending[n]['error']=repr(error)
+ while pending and time.monotonic()<deadline:
+  for n in list(pending):
+   info=pending[n]
+   if 'error' in info:
+    results[n]=route_diagnostics.unavailable('missing','request failed: '+info['error']);del pending[n];continue
+   report_now=read_now(n)
+   if report_now is None:continue
+   if report_now.get('commandId',0)<info['requestId']:continue
+   evidence=report_now.get('transportEvidence')
+   if evidence:
+    results[n]=route_diagnostics.fresh_sample(evidence,expected_path);del pending[n]
+  if pending:time.sleep(.05)
+ for n,info in pending.items():
+  report_now=read_now(n)
+  if report_now is None:
+   results[n]=route_diagnostics.unavailable('missing-report','report unreadable during bounded sample')
+  else:
+   processed=report_now.get('commandId',0)>=info['requestId']
+   results[n]=route_diagnostics.classify_sample(info['before'],processed,report_now.get('transportEvidence'),expected_path)
+ return results
+
+def collect_failure_diagnostics(names,label,reason):
+ reports={n:read_now(n) for n in names}
+ return route_diagnostics.build(reports,sample_carrier_after_timeout(names),expected_path,label,reason)
+
+def gated_wait(names,label,test,seconds=15):
+ global failure_diagnostics
+ try:return wait(test,label,seconds)
+ except AssertionError as failure:
+  try:failure_diagnostics=collect_failure_diagnostics(names,label,str(failure))
+  except Exception as diagnostic_error:
+   failure_diagnostics={'label':label,'reason':str(failure),'diagnosticsError':repr(diagnostic_error)}
+  raise
 def launch(n,mode,code=None):
  config=out/(n+'.config.json');config.write_text(json.dumps(dict(service=url,mode=mode,code=code,peer=n*4,name='Test '+n,durationMs=100000,sharedTracks=True,iceServers=[],sourceSoftware=a.source_software,sourceDirect=not a.relay)));commands[n]=[]
  clients[n]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(n+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(n+'-profile'))},creationflags=subprocess.CREATE_NO_WINDOW)
@@ -249,7 +305,7 @@ try:
  service=subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs'),'--four-dj'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW)
  url=json.loads(service.stdout.readline())['url'];launch('a','host');code=state('a')['room']
  for n in 'bcd':launch(n,'join',code)
- names=list('abcd');wait(lambda:all(state(n)['compatiblePeers']==3 and state(n)['clockSettled'] and state(n)['transportPath']==expected_path for n in names),'four native '+expected_path+' peers')
+ names=list('abcd');gated_wait(names,'four native '+expected_path+' peers',lambda:all(state(n)['compatiblePeers']==3 and state(n)['clockSettled'] and state(n)['transportPath']==expected_path for n in names))
  capture('fourNativeMembers',names)
  for i,n in enumerate(names):command(n,dict(t='load',deck=i,source=str(sources[i]),preparation={**prepared,'title':'Four-DJ track '+str(i)}),ack=False)
  wait(lambda:all(all(d['ready'] for d in report(n)['decks']) for n in names),'sixteen ready native deck instances',30)
@@ -293,7 +349,7 @@ try:
  wait(lambda:all(all(d['nativePlaying'] for d in report(n)['decks']) for n in names),'four playing decks');command('d',dict(t='hot',deck=0,slot=0));wait(lambda:all(deck(n)['rawPosition']>=6. for n in names),'fourth DJ shared hot-cue trigger');time.sleep(.8);alignment('steadyFourClients',names);programme('fourIndependentProgrammeCaptures',names)
  cue_bus=verify_private_cue(names) if a.verify_private_cue else None
  before_reconnect = programme_heads(names) if a.source_software else {}
- command('d',dict(t='reconnect'));wait(lambda:state('d')['phase']=='reconnecting','reconnect starts');wait(lambda:all(state(n)['compatiblePeers']==3 and state(n)['clockSettled'] and state(n)['transportPath']==expected_path for n in names),'four-peer recovery');time.sleep(.8);alignment('reconnectedFourClients',names)
+ command('d',dict(t='reconnect'));wait(lambda:state('d')['phase']=='reconnecting','reconnect starts');gated_wait(names,'four-peer recovery',lambda:all(state(n)['compatiblePeers']==3 and state(n)['clockSettled'] and state(n)['transportPath']==expected_path for n in names));time.sleep(.8);alignment('reconnectedFourClients',names)
  transition_window('reconnect',before_reconnect)
  capture('reconnectRetainsState',names)
  if a.source_software:
@@ -302,7 +358,7 @@ try:
  survivors=list('bcd')
  before_departure = programme_heads(survivors) if a.source_software else {}
  command('a',dict(t='disconnect'));wait(lambda:all(state(n)['authority']=='bbbb' and state(n)['compatiblePeers']==2 for n in survivors),'host succession')
- launch('e','join',code);names=list('bcde');wait(lambda:all(all(d['ready'] and d['nativePlaying'] for d in report(n)['decks']) and state(n)['compatiblePeers']==3 and state(n)['clockSettled'] and state(n)['transportPath']==expected_path for n in names),'replacement fourth DJ cached source recovery',30)
+ launch('e','join',code);names=list('bcde');gated_wait(names,'replacement fourth DJ cached source recovery',lambda:all(all(d['ready'] and d['nativePlaying'] for d in report(n)['decks']) and state(n)['compatiblePeers']==3 and state(n)['clockSettled'] and state(n)['transportPath']==expected_path for n in names),30)
  assert all(deck('e',i)['sharedAnalysis'] and deck('e',i)['identity']==digests[i] for i in range(4));assert deck('e')['cueBank'][0]['comment']=='Edited d' and report('e')['privateCue']==[False]*4
  if a.source_software:
   after_join=transport_bulk(names,'post-join bulk counters')
@@ -362,7 +418,9 @@ try:
  assert [hashlib.sha256(s.read_bytes()).hexdigest() for s in sources]==digests
  (out/'result.json').write_text(json.dumps(dict(status='PASS',checks=list(evidence),alignmentMaxMs={k:max(max(r['differenceMs']) for r in rows) for k,rows in alignments.items()},recordings=len(clients), recordingFrames=recording_frames, transferBulkBytes=transfer_bulk, transferAfterReconnect=reconnect_carrier, transferAfterJoin=join_carrier, carrierFallback=carrier_fallback, continuityNegativeControl=negative_control, programmeContinuity=continuity, programmeWindowRms=window_rms,privateCueBus=cue_bus,privateCueProgrammeTones=cue_tones,transport=expected_path,sourceSoftware=a.source_software,scope='Four simultaneous native Windows booths on one PC; four-deck transfer/playback, common-time native feedback, independent recordings, host succession and replacement. Software audio without physical devices.' if a.source_software else 'Four simultaneous native Windows booths on one PC; native test output with muted mains. No listening or hardware acceptance.'),indent=2));print('ALL PASS',flush=True)
 except Exception as error:
- (out/'result.json').write_text(json.dumps(dict(status='FAIL',error=str(error),checks=list(evidence)),indent=2));raise
+ failure=dict(status='FAIL',error=str(error),checks=list(evidence))
+ if failure_diagnostics is not None:failure['failureDiagnostics']=failure_diagnostics
+ (out/'result.json').write_text(json.dumps(failure,indent=2));raise
 finally:
  (out/'events.json').write_text(json.dumps(evidence,indent=2));(out/'alignment.json').write_text(json.dumps(alignments,indent=2))
  for proc in clients.values():
