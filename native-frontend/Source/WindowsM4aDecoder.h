@@ -94,6 +94,8 @@ struct RawEdits {
     juce::uint32 mediaTimescale = 0;
     juce::uint64 declaredAudioBytes = 0;
     juce::uint64 mdatBytes = 0;
+    std::vector<std::pair<juce::uint64, juce::uint64>> mediaRanges;
+    bool audioChunkOutsideMedia = false;
     std::vector<RawEdit> edits;
 };
 
@@ -107,6 +109,19 @@ inline bool findBox(const juce::uint8* data, size_t start, size_t end, const cha
         }
         if (depth < 6 && findBox(data, box.start + 8, box.start + box.size, type, found, depth + 1))
             return true;
+        offset += box.size;
+    }
+    return false;
+}
+
+inline bool findDirectBox(const juce::uint8* data, size_t start, size_t end, const char* type, Box& found) {
+    for (size_t offset = start; offset < end;) {
+        Box box;
+        if (!nextBox(data, end, offset, box)) return false;
+        if (std::memcmp(box.type, type, 4) == 0) {
+            found = box;
+            return true;
+        }
         offset += box.size;
     }
     return false;
@@ -133,8 +148,12 @@ inline RawEdits readEdits(const juce::File& file) {
             total = static_cast<size_t>(fileSize - position);
         }
         if (total < headerSize || static_cast<juce::int64>(total) > fileSize - position) return result;
-        if (std::memcmp(header + 4, "mdat", 4) == 0)
-            result.mdatBytes += static_cast<juce::uint64>(total - headerSize);
+        if (std::memcmp(header + 4, "mdat", 4) == 0) {
+            const auto payload = static_cast<juce::uint64>(total - headerSize);
+            const auto start = static_cast<juce::uint64>(position + headerSize);
+            result.mdatBytes += payload;
+            result.mediaRanges.emplace_back(start, start + payload);
+        }
         if (std::memcmp(header + 4, "moov", 4) == 0) {
             if (total > 64u * 1024u * 1024u) return result;
             moov.setSize(total - headerSize);
@@ -158,7 +177,7 @@ inline RawEdits readEdits(const juce::File& file) {
             else if (*p == 0 && trak.start + 20 <= limit) result.movieTimescale = be32(p + 12);
         }
         if (std::memcmp(trak.type, "trak", 4) == 0) {
-            bool audio = false, hasEdits = false;
+            bool audio = false;
             juce::uint32 mediaTimescale = 0;
             size_t mdiaStart = 0, mdiaEnd = 0;
             std::vector<RawEdit> edits;
@@ -194,7 +213,6 @@ inline RawEdits readEdits(const juce::File& file) {
                                 }
                                 edit.empty = edit.mediaTime < 0;
                                 edits.push_back(edit);
-                                hasEdits = true;
                             }
                         }
                         e += elst.size;
@@ -216,28 +234,111 @@ inline RawEdits readEdits(const juce::File& file) {
                 }
                 o += child.size;
             }
-            if (audio && hasEdits) {
+            if (audio) {
                 result.mediaTimescale = mediaTimescale;
                 result.edits = std::move(edits);
-                Box stbl, stsz;
-                if (findBox(data, mdiaStart, mdiaEnd, "stbl", stbl, 0)
-                    && findBox(data, stbl.start + 8, stbl.start + stbl.size, "stsz", stsz, 0)
-                    && stsz.size >= 20) {
-                    const auto* p = data + stsz.start + 8;
-                    const auto sampleSize = be32(p + 4);
-                    const auto sampleCount = be32(p + 8);
-                    juce::uint64 bytes = 0;
-                    if (sampleSize != 0) {
-                        bytes = static_cast<juce::uint64>(sampleSize) * sampleCount;
-                    } else {
-                        const auto tableEnd = stsz.start + stsz.size;
-                        for (juce::uint32 i = 0; i < sampleCount; ++i) {
-                            const auto entry = stsz.start + 20 + static_cast<size_t>(i) * 4;
-                            if (!fits(entry, 4, tableEnd)) break;
-                            bytes += be32(data + entry);
+                Box stbl;
+                if (findBox(data, mdiaStart, mdiaEnd, "stbl", stbl, 0)) {
+                    Box stsz;
+                    juce::uint32 sampleSize = 0, sampleCount = 0;
+                    std::vector<juce::uint32> sampleSizes;
+                    const bool haveStsz = findDirectBox(data, stbl.start + 8, stbl.start + stbl.size, "stsz", stsz)
+                        && stsz.size >= 20;
+                    if (haveStsz) {
+                        const auto* p = data + stsz.start + 8;
+                        sampleSize = be32(p + 4);
+                        sampleCount = be32(p + 8);
+                        juce::uint64 bytes = 0;
+                        if (sampleSize != 0) {
+                            bytes = static_cast<juce::uint64>(sampleSize) * sampleCount;
+                        } else {
+                            sampleSizes.reserve(static_cast<size_t>(juce::jmin<juce::uint64>(
+                                sampleCount, (stsz.size - 20) / 4)));
+                            const auto tableEnd = stsz.start + stsz.size;
+                            for (juce::uint32 i = 0; i < sampleCount; ++i) {
+                                const auto entry = stsz.start + 20 + static_cast<size_t>(i) * 4;
+                                if (!fits(entry, 4, tableEnd)) {
+                                    sampleSizes.clear();
+                                    break;
+                                }
+                                const auto size = be32(data + entry);
+                                sampleSizes.push_back(size);
+                                bytes += size;
+                            }
+                        }
+                        result.declaredAudioBytes = bytes;
+                    }
+                    Box stsc, stco, co64;
+                    const bool haveStsc = findDirectBox(data, stbl.start + 8, stbl.start + stbl.size, "stsc", stsc)
+                        && stsc.size >= 16;
+                    const bool haveStco = findDirectBox(data, stbl.start + 8, stbl.start + stbl.size, "stco", stco)
+                        && stco.size >= 16;
+                    const bool haveCo64 = !haveStco
+                        && findDirectBox(data, stbl.start + 8, stbl.start + stbl.size, "co64", co64)
+                        && co64.size >= 16;
+                    if (haveStsz && haveStsc && (haveStco || haveCo64) && !result.mediaRanges.empty()
+                        && (sampleSize != 0 || sampleSizes.size() == sampleCount)) {
+                        std::vector<std::pair<juce::uint32, juce::uint32>> runs;
+                        const auto runCount = be32(data + stsc.start + 12);
+                        bool tableOk = true;
+                        for (juce::uint32 i = 0; i < runCount; ++i) {
+                            const auto entry = stsc.start + 16 + static_cast<size_t>(i) * 12;
+                            if (!fits(entry, 12, stsc.start + stsc.size)) {
+                                tableOk = false;
+                                break;
+                            }
+                            runs.emplace_back(be32(data + entry), be32(data + entry + 4));
+                        }
+                        const auto& offsets = haveStco ? stco : co64;
+                        const auto chunkCount = be32(data + offsets.start + 12);
+                        const auto entrySize = haveStco ? 4u : 8u;
+                        juce::uint64 sample = 0;
+                        if (tableOk && !runs.empty() && runs.front().first == 1) {
+                            size_t run = 0;
+                            for (juce::uint32 chunk = 1; chunk <= chunkCount && sample < sampleCount; ++chunk) {
+                                while (run + 1 < runs.size() && runs[run + 1].first <= chunk) ++run;
+                                const auto samples = runs[run].second;
+                                if (samples == 0) {
+                                    result.audioChunkOutsideMedia = true;
+                                    break;
+                                }
+                                const auto take = static_cast<juce::uint32>(
+                                    juce::jmin<juce::uint64>(samples, sampleCount - sample));
+                                juce::uint64 bytes = 0;
+                                if (sampleSize != 0) {
+                                    bytes = static_cast<juce::uint64>(sampleSize) * take;
+                                } else {
+                                    for (juce::uint32 i = 0; i < take; ++i)
+                                        bytes += sampleSizes[static_cast<size_t>(sample + i)];
+                                }
+                                const auto entry = offsets.start + 16
+                                    + static_cast<size_t>(chunk - 1) * entrySize;
+                                if (!fits(entry, entrySize, offsets.start + offsets.size)) {
+                                    result.audioChunkOutsideMedia = true;
+                                    break;
+                                }
+                                const auto offset = haveStco
+                                    ? static_cast<juce::uint64>(be32(data + entry))
+                                    : be64(data + entry);
+                                bool inside = false;
+                                for (const auto& range : result.mediaRanges) {
+                                    if (offset >= range.first && offset <= range.second
+                                        && bytes <= range.second - offset) {
+                                        inside = true;
+                                        break;
+                                    }
+                                }
+                                if (!inside) {
+                                    result.audioChunkOutsideMedia = true;
+                                    break;
+                                }
+                                sample += take;
+                            }
+                            // Every declared sample must be covered by a chunk
+                            // that resolves inside an mdat payload.
+                            if (sample < sampleCount) result.audioChunkOutsideMedia = true;
                         }
                     }
-                    result.declaredAudioBytes = bytes;
                 }
                 return result;
             }
@@ -361,6 +462,8 @@ inline M4aDecoded decodeM4a(const juce::File& source, const juce::File& tempRoot
         if (rawEdits.declaredAudioBytes > 0 && rawEdits.mdatBytes > 0
             && rawEdits.declaredAudioBytes > rawEdits.mdatBytes)
             throw std::runtime_error("M4A media data is truncated");
+        if (rawEdits.audioChunkOutsideMedia)
+            throw std::runtime_error("M4A audio chunk points outside media data");
         struct Segment { bool empty; juce::int64 mediaStart; juce::int64 frames; };
         std::vector<Segment> plan;
         if (!rawEdits.edits.empty()) {
