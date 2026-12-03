@@ -1542,12 +1542,19 @@ public:
         for(const auto& [path,value]:desired)if(static_cast<double>(shared->journal.winner(path)["value"])!=value)shared->control(path,value);
     }
     var sharedFxValues()const{auto* o=new DynamicObject;for(const auto& [path,value]:fx.controlValues())o->setProperty(Identifier(path),value);return var(o);}
+    void updateAutomaticFxTempo(size_t i,double trackPosition){
+        const auto& d=decks[i];
+        const auto bpm=d.grid.value.tempoAt(trackPosition)*std::abs(d.playbackRate);
+        fx.updateTempo(bpm>0?bpm:120);
+    }
     void sendFxGrid(std::optional<double> targetPosition={}){if(!audioReady||(sharedTrackMode()&&!shared->clock.synced()))return;const auto i=static_cast<size_t>(jlimit(0,3,fx.source.getSelectedId()-1));const auto& d=decks[i];
-        const auto bpm=fx.effectiveBpm();if(!manualFxOrigin)manualFxOrigin=engine.nowNs();double phase=fx.automatic.getToggleState()&&d.grid.value.bpm>0?(targetPosition.value_or(position(i))-d.grid.value.origin)*d.grid.value.bpm/60:(engine.nowNs()-manualFxOrigin)*1e-9*bpm/60;
+        const auto trackPosition=targetPosition?*targetPosition:position(i);
+        updateAutomaticFxTempo(i,trackPosition);
+        const auto bpm=fx.effectiveBpm();if(!manualFxOrigin)manualFxOrigin=engine.nowNs();double phase=fx.automatic.getToggleState()&&d.grid.value.bpm>0?d.grid.value.beatAt(trackPosition):(engine.nowNs()-manualFxOrigin)*1e-9*bpm/60;
         if(sharedTrackMode()&&(!fx.automatic.getToggleState()||d.grid.value.bpm<=0)){const auto manual=shared->journal.winner("fx.bpm"),automatic=shared->journal.winner("fx.automatic");const double origin=std::max(static_cast<double>(manual["at"]),static_cast<double>(automatic["at"]));phase=(shared->now()-origin)*1e-3*bpm/60;}
         for(int stripIndex=0;stripIndex<4;++stripIndex){const auto node="strip"+String(stripIndex),key=node+":beatMs";const double beatMs=jlimit(50.,3000.,60000/std::max(20.,bpm));if(!fxParameters.count(key)||fxParameters[key]!=beatMs){fxParameters[key]=beatMs;engine.command(syzygy::mixerParam(node,"beatMs",beatMs));}}
         const auto gridAt=engine.nowNs();fxGridObservation=syzygy::object({{"phase",phase},{"bps",bpm/60},{"sessionAt",sharedTrackMode()?shared->now():0.},{"nativeAt",gridAt}});engine.command(syzygy::object({{"t","grid"},{"phase",phase},{"bps",bpm/60},{"at_ns",gridAt}}));lastFxBpm=bpm;lastFxSource=fx.source.getSelectedId();lastFxAutomatic=fx.automatic.getToggleState();fxGridSent=true;}
-    void applyFx(){const auto i=static_cast<size_t>(jlimit(0,3,fx.source.getSelectedId()-1));const auto bpm=decks[i].grid.value.bpm*std::abs(decks[i].playbackRate);fx.updateTempo(bpm>0?bpm:120);
+    void applyFx(){const auto i=static_cast<size_t>(jlimit(0,3,fx.source.getSelectedId()-1));updateAutomaticFxTempo(i,decks[i].wave.position);
         if(!audioReady||!engine.running())return;
         const auto sendChanged=[this](String node,String name,double value,bool smoothing=false){const auto key=node+":"+name;const auto old=fxParameters.find(key);if(old!=fxParameters.end()&&old->second==value)return;fxParameters[key]=value;
             auto message=syzygy::mixerParam(node,name,value);if(smoothing){message.getDynamicObject()->setProperty("op","target");message.getDynamicObject()->setProperty("tau",.008);}engine.command(message);};
@@ -1730,7 +1737,7 @@ public:
         };
         for(size_t i=0;i<4;++i){auto& d=decks[i];d.jog.tick(nowMs);if(deckMoving(i)){moving=true;d.setPosition(position(i));if(d.playing&&d.wave.position>=d.wave.duration-.001&&!d.jog.active()&&!sharedJogBusy(i))d.transport(d.wave.duration,false,false);}}
         if(sharedTrackMode()&&!shared->clock.synced())fxGridSent=false;
-        if(audioReady){const auto i=static_cast<size_t>(jlimit(0,3,fx.source.getSelectedId()-1));const auto bpm=decks[i].grid.value.bpm*std::abs(decks[i].playbackRate);fx.updateTempo(bpm>0?bpm:120);if(!fxGridSent||std::abs(lastFxBpm-fx.effectiveBpm())>.0001)sendFxGrid();}
+        if(audioReady){const auto i=static_cast<size_t>(jlimit(0,3,fx.source.getSelectedId()-1));updateAutomaticFxTempo(i,decks[i].wave.position);if(!fxGridSent||std::abs(lastFxBpm-fx.effectiveBpm())>.0001)sendFxGrid();}
         if(sharedTrackMode())for(size_t i=0;i<4;++i)applySharedTransport(i);
         tickSharedGrid();if(std::any_of(pendingSharedGrids.begin(),pendingSharedGrids.end(),[](const auto& p){return p.has_value();}))moving=true;
         tickSharedJog();

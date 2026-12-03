@@ -120,6 +120,8 @@ def main():
     parser.add_argument("--direct", action="store_true")
     parser.add_argument("--show", choices=("a", "b"))
     parser.add_argument("--expect-progress", action="store_true")
+    parser.add_argument("--verify-variable-fx", action="store_true",
+                        help="Verify both booths change Auto FX tempo at an imported beatgrid boundary")
     parser.add_argument("--profile-waveforms", action="store_true",
                         help="Sample native waveform repaint cadence with the Performance panel open")
     args = parser.parse_args()
@@ -200,9 +202,12 @@ def main():
                     record_sample(stage)
                     time.sleep(.025)
 
+            beats = ([dict(timeSec=beat * .5) for beat in range(8)]
+                     + [dict(timeSec=4 + beat * .75) for beat in range(55)]
+                     if args.verify_variable_fx else [])
             a.command(t="load", deck=0, source=str(prepared), preparation=dict(
                 prepared=True, bpm=120, firstBeatSec=0, key="6A",
-                title="Prepared reference", variable=False, beats=[],
+                title="Prepared reference", variable=bool(beats), beats=beats,
                 threeBand=base64.b64encode(prepared_bands).decode(),
                 rgb="", hotCues=[]))
             wait_for(lambda: both(lambda r: r["decks"][0]["ready"] and
@@ -214,6 +219,25 @@ def main():
             wait_for(lambda: both(lambda r: r["decks"][0]["nativePlaying"] and
                                    r["decks"][0]["rawPosition"] > .5), "prepared deck playing")
             hold("prepared", 2)
+            fx_tempo = {}
+            if args.verify_variable_fx:
+                def fx_at(bps, label):
+                    def matching():
+                        observed = {name: r["fxGrid"] for name, r in reports().items()}
+                        return observed if all(
+                            row and abs(row["bps"] - bps) < 1e-8 for row in observed.values()) else None
+
+                    fx_tempo[label] = wait_for(matching, label, seconds=5)
+
+                fx_at(2., "120 BPM before tempo change")
+                fx_at(4 / 3, "80 BPM after tempo change")
+                edge = fx_tempo["80 BPM after tempo change"]
+                assert all(7.9 < row["phase"] < 8.4 for row in edge.values()), edge
+                a.command(t="fx-control", path="fx.bpm", value=135)
+                a.command(t="fx-control", path="fx.automatic", value=0)
+                fx_at(2.25, "135 BPM manual override")
+                a.command(t="fx-control", path="fx.automatic", value=1)
+                fx_at(4 / 3, "80 BPM after returning to Auto")
             if args.expect_progress:
                 a.command(t="hold-shared-preparation", deck=1)
                 wait_for(lambda: a.report()["commandId"] == len(a.commands),
@@ -306,6 +330,8 @@ def main():
                           visibleBooth=args.show, transport="direct" if args.direct else "relay",
                           loadElapsedSeconds=load_elapsed, secondDeckBpm=sender["gridBpm"],
                           analysisHash=sender["analysisHash"], visibleProgressPercent=progress, metrics=metrics)
+            if args.verify_variable_fx:
+                result["variableFxTempo"] = fx_tempo
             if args.profile_waveforms:
                 result["waveformScope"] = ("Native main-waveform repaint callbacks with the Performance panel open. "
                                            "Rates use a trailing second, intervals and costs use up to 128 recent paints. "
