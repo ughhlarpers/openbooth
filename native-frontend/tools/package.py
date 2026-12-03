@@ -7,6 +7,7 @@ p.add_argument('--app',required=True,type=pathlib.Path)
 p.add_argument('--output',required=True,type=pathlib.Path)
 p.add_argument('--report',required=True,type=pathlib.Path)
 p.add_argument('--juce-license',required=True,type=pathlib.Path)
+p.add_argument('--node-license',required=True,type=pathlib.Path,help='LICENSE from the bundled Node.js distribution')
 p.add_argument('--source-policy',type=pathlib.Path,default=root/'provenance/product-identity-policy.json')
 a=p.parse_args()
 app=a.app.resolve()
@@ -34,10 +35,14 @@ elif mode=='pinned-live':
 else:
  raise SystemExit('Unrecognized audio engine build mode')
 if dest.exists():raise SystemExit('Refusing to replace an existing delivery')
-extras={'README.md':native/'README.md',a.report.name:a.report.resolve(),'JUCE-LICENSE.md':a.juce_license.resolve()}
-if len(extras)!=3 or any(name in files or name==manifest.name for name in extras):raise SystemExit('Documentation archive names overlap runtime files')
+extras={'README.md':native/'README.md',a.report.name:a.report.resolve(),
+        'JUCE-LICENSE.md':a.juce_license.resolve(),'NODE-LICENSE.txt':a.node_license.resolve()}
+documentation_names={name.casefold() for name in extras}
+runtime_names={name.casefold() for name in (*files,manifest.name)}
+if len(documentation_names)!=4 or documentation_names & runtime_names:
+ raise SystemExit('Documentation archive names overlap one another or runtime files')
 for f in extras.values():
- if not f.is_file():raise SystemExit('Required documentation is missing')
+ if not f.is_file() or not f.stat().st_size:raise SystemExit(f'Required documentation is missing or empty: {f}')
 data['sourceCommit']=subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip();data['documentation']={name:digest(f) for name,f in extras.items()}
 manifest.write_text(json.dumps(data,indent=2),encoding='utf-8');dest.parent.mkdir(parents=True,exist_ok=True)
 with zipfile.ZipFile(dest,'x',compression=zipfile.ZIP_DEFLATED,compresslevel=6) as z:
