@@ -309,7 +309,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     void applyQuantization(int value){const auto q=syzygy::QuantizationSetting::decode(value);quantize.setToggleState(q.enabled,dontSendNotification);quantizeDivision.setSelectedId(q.division,dontSendNotification);}
     TextButton minus{"-"},plus{"+"},vinyl{"VINYL"},loopIn{"IN"},loopOut{"OUT"},jumpBack{"J-"},jumpForward{"J+"};
     ComboBox jumpSize;
-    TextButton loopSize{"4 BEATS"};
+    TextButton autoLoop{"AUTO LOOP"},loopSize{"4 BEATS"};
     syzygy::JogController jog;
     std::function<void(bool,bool,double,bool)> onJog;
     bool hasLoop=false,minusHeld=false,plusHeld=false;
@@ -387,6 +387,10 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         cueButton.setTooltip("Hold to audition the cue; Shift-click sets cue at the playhead");
         cueButton.onStateChange=[this]{cuePress(cueButton.isDown(),ModifierKeys::getCurrentModifiersRealtime().isShiftDown());};
         loop.onClick=[this]{reloop();};
+        addAndMakeVisible(autoLoop);
+        autoLoop.setTooltip("Catch a loop at the playhead using the current quantization, or exit the active loop");
+        autoLoop.setEnabled(false);
+        autoLoop.onClick=[this]{toggleLoop();};
         addAndMakeVisible(loopSize);
         loopSize.setTooltip("Choose a fixed loop length");
         loopSize.setEnabled(false);
@@ -405,14 +409,14 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         edit.onClick=[this]{wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);gridOpen=!gridOpen;grid.setVisible(gridOpen);resized();if(onGridView)onGridView();};
         grid.position=[this]{return currentPosition();};grid.changed=[this]{wave.bpm=overview.bpm=grid.value.bpm;wave.firstBeat=overview.firstBeat=grid.value.origin;
             wave.beatTimes=overview.beatTimes=grid.value.variable?grid.value.beats:std::vector<double>{};wave.repaint();overview.repaint();
-            quantize.setEnabled(grid.value.bpm>0);loop.setEnabled(grid.value.bpm>0);loopSize.setEnabled(track&&grid.value.bpm>0);loopHalf.setEnabled(grid.value.bpm>0);loopTwice.setEnabled(grid.value.bpm>0);refreshMetadata();if(!settingGrid&&onGridEdit)onGridEdit();};
+            quantize.setEnabled(grid.value.bpm>0);loop.setEnabled(grid.value.bpm>0);autoLoop.setEnabled(track&&grid.value.bpm>0);loopSize.setEnabled(track&&grid.value.bpm>0);loopHalf.setEnabled(grid.value.bpm>0);loopTwice.setEnabled(grid.value.bpm>0);refreshMetadata();if(!settingGrid&&onGridEdit)onGridEdit();};
         for(size_t i=0;i<hot.size();++i){addAndMakeVisible(hot[i]);hot[i].setButtonText(String::charToString(static_cast<juce_wchar>('A'+i)));
             hot[i].setTooltip("Set or trigger cue; Ctrl replaces at playhead; Shift deletes");hot[i].onClick=[this,i]{
                 const auto modifiers=ModifierKeys::getCurrentModifiersRealtime();
                 activateHot(i,modifiers.isCtrlDown(),modifiers.isShiftDown());};}
         unload.onClick=[this]{if(jog.active())return;pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();metadata.setTooltip({});wave.endGesture();++generation;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();if(onUnload)onUnload();track.reset();playing=false;cueHeld=cueWasPlaying=false;engineReady=false;wave.clearWaveData();overview.clearWaveData();
             wave.duration=overview.duration=0;wave.hotCues={};overview.hotCues={};hotLoopEnds={};hotLabels={};applyCuePoint(0);settingGrid=true;grid.setGrid({});settingGrid=false;grid.setEnabled(false);metadata.setText({},dontSendNotification);wave.loopActive=false;wave.status=syzygy::Waveform::dropHint;play.setButtonText("PLAY");title.setText("No track loaded",dontSendNotification);
-            cue.setRange(0,1);cue.setValue(0,dontSendNotification);repaint();};
+            refreshLoopButtons();cue.setRange(0,1);cue.setValue(0,dontSendNotification);repaint();};
     }
     void applyCuePoint(double value){cuePoint=jlimit(0.,track?track->duration:0.,value);cueButton.setTooltip("Cue at "+String(cuePoint,3)+" s; hold to audition, Shift-click sets at playhead");}
     bool editCuePoint(double value){if(!track||!std::isfinite(value))return false;value=jlimit(0.,track->duration,value);if(onCuePointEdit)return onCuePointEdit(value);applyCuePoint(value);return true;}
@@ -455,6 +459,8 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         wave.loopStart=start;wave.loopEnd=end;wave.loopActive=true;loopBeats=grid.value.bpm>0?grid.value.beatAt(end)-grid.value.beatAt(start):0;wave.loopInMark.reset();overview.loopInMark.reset();sendLoop("manual");}
     void adjustBoundary(double value){if(!wave.loopActive)return;const auto gap=std::min(.005,(wave.loopEnd-wave.loopStart)*.5);if(loopAdjust==1)wave.loopStart=jlimit(0.,wave.loopEnd-gap,value);else if(loopAdjust==2)wave.loopEnd=jlimit(wave.loopStart+gap,wave.duration,value);if(grid.value.bpm>0)loopBeats=grid.value.beatAt(wave.loopEnd)-grid.value.beatAt(wave.loopStart);sendLoop("adjust");}
     void refreshLoopButtons(){loopIn.setButtonText(loopAdjust==1?"IN*":"IN");loopOut.setButtonText(loopAdjust==2?"OUT*":"OUT");loop.setButtonText(wave.loopActive?"EXIT":hasLoop?"RELOOP":"LOOP");
+        autoLoop.setEnabled(track&&grid.value.bpm>0);
+        autoLoop.setToggleState(wave.loopActive,dontSendNotification);
         const auto found=std::find_if(syzygy::beatLoopSizes.begin(),syzygy::beatLoopSizes.end(),
             [this](const auto& size){return std::abs(loopBeats-size.beats)<1e-8;});
         const auto label=found==syzygy::beatLoopSizes.end()
@@ -463,6 +469,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         loopSize.setEnabled(track&&grid.value.bpm>0);}
     void reloop(){if(wave.loopActive){wave.loopActive=false;loopAdjust=0;sendLoop("exit");}else if(hasLoop&&wave.loopEnd>wave.loopStart){wave.loopActive=true;sendLoop("reloop");}else toggleLoop();}
     void toggleLoop(){
+        if(!track)return;
         if(wave.loopActive){wave.loopActive=false;loopAdjust=0;sendLoop("exit");}
         else startBeatLoop(loopBeats>0?loopBeats:4.);
     }
@@ -617,7 +624,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             }
             if(view==id)placeControls(panel,group,4);
         };
-        placePanel(2,{{&loopIn,4},{&loopOut,4},{&loopSize,8},{&loopHalf,4},{&loopTwice,4}});
+        placePanel(2,{{&autoLoop,7},{&loopSize,7},{&loopHalf,3},{&loopTwice,3},{&loopIn,3},{&loopOut,4}});
         placePanel(3,{{&jumpBack,4},{&jumpSize,6},{&jumpForward,4},{&minus,4},{&plus,4}});
         placePanel(4,{{&vinyl,5},{&quantize,3},{&quantizeDivision,7},{&unload,5}});
         if(view==1)placeControls(panel,{{&hot[0],1},{&hot[1],1},{&hot[2],1},{&hot[3],1},
@@ -1016,7 +1023,7 @@ public:
         if(engine.running())engine.unload(static_cast<int>(index));d.engineReady=false;d.playing=false;
         const auto token=++d.generation;
         if(!sharedTrackMode()){soloImported[index]=false;soloLoopStages[index].clear();d.playbackRate=d.nominalRate=rate[index].getValue();soloTimeline.reset(static_cast<int>(index),token,0,d.playbackRate);soloProjectedAt[index]=0;}
-        d.pendingAnalysis.reset();d.analysisInFlight=true;d.analysisError.clear();d.showTransferRetry(false);d.grid.setEnabled(false);
+        d.pendingAnalysis.reset();d.analysisInFlight=true;d.analysisError.clear();d.showTransferRetry(false);d.grid.setEnabled(false);d.autoLoop.setEnabled(false);
         d.wave.status="Preparing track in background...";d.wave.clearWaveData();d.overview.clearWaveData();d.wave.hotCues={};d.overview.hotCues={};d.hotLoopEnds={};d.wave.duration=d.overview.duration=0;d.track.reset();d.refreshHot();d.setPosition(0);d.repaint();
     }
     bool commitSoloReplacement(size_t index){
@@ -1388,6 +1395,8 @@ public:
     void beginMidiPick(bool show=true){midiPicker.entries.clear();midiPicker.navigation={&layoutButton,&deckFocus};const auto add=[this](Component& c,const String& target){midiPicker.entries.push_back({&c,target});};
         for(size_t i=0;i<4;++i){auto& d=decks[i];auto& c=channels[i];midiPicker.navigation.push_back(&d.deckPanel);const auto deck="d"+String(static_cast<int>(i))+"@cdj-3000x:";const auto strip="mx@djm-a9:ch"+String(static_cast<int>(i))+".";add(d.syncButton,deck+"sync");add(d.masterButton,deck+"master");
             add(d.play,deck+"play");add(d.cueButton,deck+"cue");add(d.quantize,deck+"quantize");add(d.quantizeDivision,"midi:d"+String(static_cast<int>(i))+".quantize-division");add(mt[i],deck+"mastertempo");add(rate[i],deck+"tempo");add(tempoRange[i],deck+"temporange");add(tempoReset[i],deck+"temporeset");add(d.loop,deck+"reloop");add(d.loopHalf,"midi:d"+String(static_cast<int>(i))+".loop-half");add(d.loopTwice,"midi:d"+String(static_cast<int>(i))+".loop-double");add(d.minus,deck+"nudgeback");add(d.plus,deck+"nudgefwd");add(d.vinyl,deck+"jogmode/toggle");add(d.wave,deck+"jogtop");add(d.loopIn,deck+"loopin");add(d.loopOut,deck+"loopout");add(d.jumpBack,deck+"beatjumpl");add(d.jumpForward,deck+"beatjumpr");add(d.edit,deck+"screen/view=grid");add(d.grid.earlier,deck+"screen/grid=back");add(d.grid.later,deck+"screen/grid=forward");add(d.grid.reset,deck+"screen/grid=reset");
+            const auto loopTarget="midi:d"+String(static_cast<int>(i))+".";
+            add(d.autoLoop,loopTarget+"auto-loop");add(d.loopSize,loopTarget+"loop-size");
             for(size_t h=0;h<8;++h)add(d.hot[h],deck+"hotcue"+String(static_cast<int>(h)));
             add(c.trim,strip+"trim");add(c.hi,strip+"eqHi");add(c.mid,strip+"eqMid");add(c.low,strip+"eqLo");add(c.filter,strip+"color");add(c.fader,strip+"fader");add(c.cue,strip+"cue");}
         add(master,"control:master.gain");add(phonesLevel,"mx@djm-a9:hpa.level");add(phonesMix,"mx@djm-a9:hpa.mix");add(fx.effect,"mx@djm-a9:fx.select");add(fx.on,"mx@djm-a9:fx.onoff");add(fx.time,"mx@djm-a9:fx.time");add(fx.depth,"mx@djm-a9:fx.depth");add(fx.earlier,"mx@djm-a9:fx.beatl");add(fx.later,"mx@djm-a9:fx.beatr");add(fx.automatic,"mx@djm-a9:fx.autotap");add(fx.tap,"mx@djm-a9:fx.tap");
@@ -1768,6 +1777,19 @@ struct EventLoopProbe : Timer {
 #include "LibraryWindowProfile.h"
 #include "LibrarySourceProfile.h"
 #include "WaveRasterTests.h"
+void prepareMidiLoopDeck(Deck& deck){
+    auto track=std::make_shared<Track>();
+    track->title="MIDI loop fixture";
+    track->duration=60;
+    track->bpm=120;
+    track->grid={120,0,{},false};
+    deck.show(track);
+    deck.loopBeats=4;
+    deck.applyQuantization(syzygy::QuantizationSetting{4,true}.encode());
+    deck.setPosition(3.26);
+    deck.refreshLoopButtons();
+}
+
 class App : public JUCEApplication {
 public:
     const String getApplicationName() override{return "Syzygy Native Preview";}
@@ -2700,8 +2722,49 @@ public:
             const int levelEntry=booth->midiPicker.hovered;
             const bool levelPicker=level.getSliderStyle()==Slider::RotaryVerticalDrag&&levelEntry>=0
                 &&booth->midiPicker.entries[static_cast<size_t>(levelEntry)].target=="mx@djm-a9:ch0.fader";
-            booth->midiPicker.keyPressed(KeyPress(KeyPress::escapeKey));
-            const bool pass=highlighted&&noAction&&bound&&learnSilent&&acts&&cancel&&colorPicker&&deckBankPicker&&levelPicker;syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"midiDeviceOpened",false},{"hoverHighlight",highlighted},{"pickDoesNotChangeControl",noAction},{"mappingLearned",bound},{"learnDoesNotChangeControl",learnSilent},{"mappedControlWorks",acts},{"escapeCancels",cancel},{"soundColorPicker",colorPicker},{"deckBankPicker",deckBankPicker},{"channelLevelPicker",levelPicker},{"automaticTestProfile",temporaryTestProfile.getFullPathName()}}));if(!pass)setApplicationReturnValue(1);quit();return;
+            prepareMidiLoopDeck(deck);
+            const auto pickLoop=[&](Component& control,const String& target){
+                const auto centre=booth->getLocalArea(&control,control.getLocalBounds()).getCentre();
+                booth->midiPicker.hoverAt(centre);
+                const auto entry=booth->midiPicker.hovered;
+                if(entry<0||booth->midiPicker.entries[static_cast<size_t>(entry)].target!=target)return false;
+                booth->midiPicker.selectAt(centre);
+                return !booth->midiPicker.isVisible()&&!deck.wave.loopActive;
+            };
+            const auto input=[&](int type,int number,int value){booth->midiPanel->enqueue({type,0,number,value});booth->midiPanel->drain();};
+            const bool sizeTarget=pickLoop(deck.loopSize,"midi:d0.loop-size");
+            input(1,25,1);
+            const bool sizeLearnSilent=deck.loopBeats==4&&!deck.wave.loopActive;
+            input(1,25,1);
+            const bool sizePicker=sizeTarget&&sizeLearnSilent&&deck.loopBeats==8&&!deck.wave.loopActive
+                &&bindings.size()==4&&bindings.back().mode=="relative-2c";
+            booth->midiPanel->pick.onClick();
+            {FileOutputStream png(out.getSiblingFile(out.getFileNameWithoutExtension()+"-loop-panel.png"));PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);}
+            const bool autoTarget=pickLoop(deck.autoLoop,"midi:d0.auto-loop");
+            input(0,26,127);
+            const bool pressLearnSilent=!deck.wave.loopActive;
+            input(0,26,0);input(0,26,127);
+            const bool caught=deck.wave.loopActive&&deck.autoLoop.getToggleState()
+                &&deck.wave.loopStart==3.5&&deck.wave.loopEnd==7.5;
+            input(1,25,127);
+            const bool resized=deck.wave.loopActive&&deck.wave.loopStart==3.5&&deck.wave.loopEnd==5.5;
+            input(0,26,0);input(0,26,127);input(0,26,0);
+            const bool exited=!deck.wave.loopActive&&!deck.autoLoop.getToggleState();
+            deck.setPosition(9.74);
+            input(0,26,127);input(0,26,0);
+            const bool autoLoopPicker=autoTarget&&pressLearnSilent&&caught&&resized&&exited
+                &&deck.wave.loopActive&&deck.wave.loopStart==9.5&&deck.wave.loopEnd==11.5
+                &&bindings.size()==5&&bindings.back().mode=="button";
+            const bool pass=highlighted&&noAction&&bound&&learnSilent&&acts&&cancel&&colorPicker
+                &&deckBankPicker&&levelPicker&&sizePicker&&autoLoopPicker;
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},
+                {"audioDeviceOpened",false},{"midiDeviceOpened",false},{"hoverHighlight",highlighted},
+                {"pickDoesNotChangeControl",noAction},{"mappingLearned",bound},{"learnDoesNotChangeControl",learnSilent},
+                {"mappedControlWorks",acts},{"escapeCancels",cancel},{"soundColorPicker",colorPicker},
+                {"deckBankPicker",deckBankPicker},{"channelLevelPicker",levelPicker},{"loopSizePicker",sizePicker},
+                {"autoLoopPicker",autoLoopPicker},{"quantizedLoopCatch",caught},{"loopResize",resized},{"loopExit",exited},
+                {"automaticTestProfile",temporaryTestProfile.getFullPathName()}}));
+            if(!pass)setApplicationReturnValue(1);quit();return;
         }
         if(args.size()==2&&args[0]=="--midi-profile-reload-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());
@@ -2718,10 +2781,17 @@ public:
             const bool eq=beforeEq!=1&&booth->channels[0].hi.getValue()==1;
             const bool param=beforeParam!=1&&booth->fx.color.parameter.getValue()==1;
             const bool color=beforeColor!=0&&booth->fx.color.selectedType==0;
-            const bool passed=savedCount==3&&eq&&param&&color;
+            auto& deck=booth->decks[0];
+            prepareMidiLoopDeck(deck);
+            panel.enqueue({1,0,25,1});panel.drain();
+            const bool loopSize=deck.loopBeats==8&&!deck.wave.loopActive;
+            panel.enqueue({0,0,26,127});panel.drain();
+            const bool autoLoop=deck.wave.loopActive&&deck.wave.loopStart==3.5&&deck.wave.loopEnd==7.5;
+            const bool passed=savedCount==5&&eq&&param&&color&&loopSize&&autoLoop;
             syzygy::writeJson(File(args[1]),syzygy::object({{"status",passed?"PASS":"FAIL"},
                 {"savedBindings",static_cast<int>(savedCount)},{"mixerEQ",eq},{"soundColorParameter",param},
-                {"soundColorSelector",color},{"audioDeviceOpened",false},{"midiDeviceOpened",false}}));
+                {"soundColorSelector",color},{"loopSize",loopSize},{"autoLoop",autoLoop},
+                {"audioDeviceOpened",false},{"midiDeviceOpened",false}}));
             if(!passed)setApplicationReturnValue(1);
             quit();
             return;
@@ -2934,7 +3004,7 @@ public:
                     const auto waveBounds=d.wave.getBounds();
                     const std::array<std::vector<Component*>,4> panels{{
                         {&d.hot[0],&d.hot[1],&d.hot[2],&d.hot[3],&d.hot[4],&d.hot[5],&d.hot[6],&d.hot[7]},
-                        {&d.loopIn,&d.loopOut,&d.loopSize,&d.loopHalf,&d.loopTwice},
+                        {&d.autoLoop,&d.loopIn,&d.loopOut,&d.loopSize,&d.loopHalf,&d.loopTwice},
                         {&d.jumpBack,&d.jumpSize,&d.jumpForward,&d.minus,&d.plus},
                         {&d.vinyl,&d.quantize,&d.quantizeDivision,&d.unload}
                     }};
