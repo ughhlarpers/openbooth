@@ -19,7 +19,7 @@ class SharedSession final : private juce::Timer {
     juce::var memberNames;
     juce::var transportEvidence;
     std::map<juce::String,juce::String> boots;
-    std::set<juce::String> peers,compatible,jogModePeers;
+    std::set<juce::String> peers,compatible,jogModePeers,crossfaderPeers;
     bool enabled=false,connected=false,seeded=false;
     juce::int64 sequence=0;
     double lastSlew=0,nextPing=0,nextRepair=0,joinedAt=0;
@@ -76,6 +76,7 @@ public:
     double now()const;
     bool active()const;
     bool hasLegacyJogPeer()const{return connected&&jogModePeers.size()<compatible.size();}
+    bool crossfaderReady()const{return connected&&crossfaderPeers.size()==peers.size();}
     bool isAuthority()const{return connected&&authority==self;}
     bool hasPeer(const juce::String& peer)const{return peers.contains(peer);}
     juce::String peerId()const;

@@ -318,6 +318,17 @@ private:
 
     void sourceCommand(const juce::var& m) {
         const auto kind = m["t"].toString();
+        if (kind == "crossfader") {
+            const auto* values = m["gains"].getArray();
+            if (!values || values->size() != 4)
+                throw std::runtime_error("Source crossfader requires four channel gains");
+            CrossfaderGains gains{};
+            for (int i = 0; i < values->size(); ++i)
+                gains[static_cast<std::size_t>(i)] = static_cast<double>((*values)[i]);
+            if (!source->crossfader(gains))
+                throw std::runtime_error("Source crossfader queue rejected a control");
+            return;
+        }
         if(kind=="grid"){
             const double bps=m["bps"];
             if(std::isfinite(bps)&&bps>0){

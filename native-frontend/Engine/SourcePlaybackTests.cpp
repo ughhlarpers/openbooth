@@ -66,6 +66,99 @@ public:
     }
 };
 
+void crossfaderRouting() {
+    using syzygy::CrossfaderCurve;
+    using syzygy::CrossfaderRoute;
+    using syzygy::crossfaderGain;
+    const auto a = CrossfaderRoute::a;
+    const auto b = CrossfaderRoute::b;
+    const auto through = CrossfaderRoute::through;
+    for (auto curve : {CrossfaderCurve::sharp, CrossfaderCurve::medium, CrossfaderCurve::smooth}) {
+        require(crossfaderGain(0,a,curve)==1 && crossfaderGain(1,a,curve)==0
+                && crossfaderGain(0,b,curve)==0 && crossfaderGain(1,b,curve)==1, "crossfader endpoints");
+        require(crossfaderGain(.82,through,curve)==1, "through ignores the crossfader");
+        double previous = 1;
+        for (int i=0; i<=128; ++i) {
+            const auto point = static_cast<double>(i) / 128;
+            const auto gain = crossfaderGain(point,a,curve);
+            require(gain<=previous && gain==crossfaderGain(1-point,b,curve), "crossfader curve symmetry and order");
+            previous = gain;
+        }
+    }
+    require(std::abs(crossfaderGain(.9,a,CrossfaderCurve::sharp)-std::pow(10.,-.15))<1e-12,
+            "sharp reference breakpoint");
+    require(std::abs(crossfaderGain(.5,a,CrossfaderCurve::smooth)-std::pow(10.,-.175))<1e-12,
+            "smooth reference midpoint");
+    require(std::abs(crossfaderGain(.825,a,CrossfaderCurve::medium)-std::pow(10.,-7.25/20))<1e-12,
+            "medium interpolates attenuation in dB");
+
+    SourcePlayback engine(sampleRate,8*trackFrames*sizeof(float));
+    SourcePlayback::Strip strip;
+    strip.fader=1;
+    SourcePlayback::Monitor monitor;
+    monitor.cue[1]=true;
+    require(engine.monitor(monitor) && engine.crossfader({1,0,1,0}), "crossfader settings");
+    require(!engine.crossfader({1,1,1,-1}) && !engine.crossfader({1,NAN,1,1}), "invalid gain vector rejected");
+    Sink sink(engine);
+    for (int i=0; i<3; ++i) sink.request(128); // Finish fade on unloaded decks.
+    constexpr std::array<float,4> input{.125f,.0625f,.03125f,.015625f};
+    for (std::size_t d=0; d<input.size(); ++d) {
+        const auto id=engine.load(d,track(d+1,input[d],-input[d]));
+        require(id && engine.channel(d,strip) && engine.transport(d,id,{0,1,true}), "crossfader track setup");
+    }
+    sink.request(128);
+    sink.expect(0,128,{.15625f,-.15625f,.15625f,-.15625f,.0625f,-.0625f});
+    require(engine.crossfader({0,1,1,0}), "atomic crossfader throw");
+    sink.request(128);
+    const auto rampFrames=std::round(sampleRate*.008);
+    require(std::abs(sink.lanes[0][0]-(.15625-.0625/rampFrames))<1e-6,
+            "crossfader starts at the next render frame");
+    require(sink.lanes[0][127]<sink.lanes[0][0] && sink.lanes[0][127]>.09375f,
+            "crossfader smooths the throw over multiple quanta");
+    require(sink.lanes[4][0]==.0625f && sink.lanes[4][127]==.0625f,
+            "crossfader ramp leaves private CUE untouched");
+    sink.request(128);
+    sink.request(128);
+    sink.expect(6,128,{.09375f,-.09375f,.09375f,-.09375f,.0625f,-.0625f});
+    require(engine.crossfader(syzygy::bypassCrossfader), "bypass crossfader");
+    for (int i=0; i<3; ++i) sink.request(128);
+    sink.expect(6,128,{.234375f,-.234375f,.234375f,-.234375f,.0625f,-.0625f});
+}
+
+void crossfaderEffectsSend() {
+    SourcePlayback engine(sampleRate,4*trackFrames*sizeof(float));
+    auto pcm=track(1,0,0);
+    pcm->left[0]=.25f;
+    pcm->left[2048]=.125f;
+    const auto id=engine.load(0,std::move(pcm));
+    SourcePlayback::Strip channel;
+    channel.fader=1;
+    SourcePlayback::Monitor monitor;
+    monitor.cue[0]=true;
+    SourcePlayback::Fx fx;
+    fx.mode=BeatDelay::Mode::echo;
+    fx.on=true;
+    fx.assignments=1;
+    fx.beats=.0625;
+    require(id&&engine.channel(0,channel)&&engine.effect(fx)&&engine.monitor(monitor),"crossfader FX fixture");
+    Sink sink(engine);
+    for(int i=0;i<128;++i)sink.request(128);
+    require(engine.transport(0,id,{0,1,true}),"start crossfader FX impulse");
+    for(int frame=0;frame<=3072;frame+=128){
+        sink.request(128);
+        require(sink.result==ProgrammeCallbackAdapter::Result::ok,"crossfader FX render");
+        if(frame==0){
+            require(sink.lanes[0][0]==.25f,"first impulse enters programme");
+            require(engine.crossfader({0,1,1,1}),"close crossfader during Echo tail");
+        }
+        if(frame==1024)require(std::abs(sink.lanes[0][0]-.125f)<1e-6f,"existing Echo return survives crossfader cut");
+        if(frame==2048)require(std::abs(sink.lanes[0][0]-.125f*.21f)<1e-6f&&sink.lanes[4][0]==.125f,
+                               "next impulse reaches CUE but does not leak into dry programme");
+        if(frame==3072)require(std::abs(sink.lanes[0][0]-.125f*.21f*.21f)<1e-6f,
+                               "crossfader cut stops new post-fader Echo input");
+    }
+}
+
 void colorEffects() {
     using Color=ThreeBandChannelStrip::Color;
     struct Reference {Color mode;double amount;std::array<float,4> response;};
@@ -871,6 +964,8 @@ int main() {
     try {
         exercise();
         outputRouting();
+        crossfaderRouting();
+        crossfaderEffectsSend();
         liveLoopControl();
         liveMasterTempo();
         liveJogControl();

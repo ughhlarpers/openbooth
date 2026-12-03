@@ -10,8 +10,14 @@ void SharedSession::observeAuthorSequence(const juce::var& fact){
 void SharedSession::notify(){if(changed)changed();}
 void SharedSession::error(const juce::String& text){if(failed)failed(text);}
 void SharedSession::sendTo(const juce::String& peer,const juce::var& data){if(connected&&peers.contains(peer)&&!bridge.send(object({{"t","relay"},{"to",peer},{"data",data}})))error("Room control queue is full");}
-void SharedSession::hello(const juce::String& peer,bool acknowledgement){sendTo(peer,object({{"t","native-hello"},{"version",1},{"capability","mixer-clock-decks-cues-loops-jog-mt-fx-color-grid-syncui-18"},{"sharedJogMode",true},{"ack",acknowledgement}}));}
-void SharedSession::repair(const juce::String& peer,bool snapshot){sendTo(peer,object({{"t",snapshot?"native-snapshot":"native-facts"},{"version",1},{"facts",journal.snapshot(jogModePeers.contains(peer)?ControlJournal::SnapshotScope::all:ControlJournal::SnapshotScope::legacy)},{"deckFacts",timelines.snapshot()},{"cueFacts",cues.snapshot()},{"jogFacts",jogs.snapshot()},{"gridFacts",grids.snapshot()},{"followFacts",follows.snapshot()}}));}
+void SharedSession::hello(const juce::String& peer,bool acknowledgement){
+    auto data=object({{"t","native-hello"},{"version",1},{"capability","mixer-clock-decks-cues-loops-jog-mt-fx-color-grid-syncui-18"},{"sharedJogMode",true},{"ack",acknowledgement}});
+#if defined(SYZYGY_SOURCE_ONLY)
+    data.getDynamicObject()->setProperty("sharedCrossfader",true);
+#endif
+    sendTo(peer,data);
+}
+void SharedSession::repair(const juce::String& peer,bool snapshot){sendTo(peer,object({{"t",snapshot?"native-snapshot":"native-facts"},{"version",1},{"facts",journal.snapshot(jogModePeers.contains(peer)?ControlJournal::SnapshotScope::all:ControlJournal::SnapshotScope::legacy,crossfaderPeers.contains(peer))},{"deckFacts",timelines.snapshot()},{"cueFacts",cues.snapshot()},{"jogFacts",jogs.snapshot()},{"gridFacts",grids.snapshot()},{"followFacts",follows.snapshot()}}));}
 void SharedSession::applyDeckFact(const juce::var& fact,bool local){
     if(!validDeckFact(fact))return;
     const auto type=fact["t"].toString();
@@ -63,6 +69,9 @@ void SharedSession::wire(const juce::String& from,const juce::var& data){
         if(type=="native-hello"){
             if(static_cast<int>(data["version"])!=1||data["capability"].toString()!="mixer-clock-decks-cues-loops-jog-mt-fx-color-grid-syncui-18"){error("Incompatible native session capabilities");return;}
             if(data["sharedJogMode"].isBool()&&static_cast<bool>(data["sharedJogMode"]))jogModePeers.insert(from);else jogModePeers.erase(from);
+#if defined(SYZYGY_SOURCE_ONLY)
+            if(data["sharedCrossfader"].isBool()&&static_cast<bool>(data["sharedCrossfader"]))crossfaderPeers.insert(from);else crossfaderPeers.erase(from);
+#endif
             const bool fresh=compatible.insert(from).second;if(!static_cast<bool>(data["ack"]))hello(from,true);if(fresh){if(authority==self)repair(from,true);else if(from==authority)sendTo(from,object({{"t","native-resync"}}));}notify();return;
         }
         if(!compatible.contains(from))return;
@@ -82,6 +91,7 @@ void SharedSession::wire(const juce::String& from,const juce::var& data){
         if(type=="cue-edit"){applyCueFact(data);notify();return;}
         if(type=="control"){
             const auto path=data["path"].toString();const auto before=journal.winner(path);
+            if(crossfaderControlPath(path)&&!crossfaderPeers.contains(from))return;
             applyFact(data,false);
             const auto after=journal.winner(path);
             const auto same=[](const juce::var& a,const juce::var& b){return a.isObject()&&b.isObject()&&a["peer"]==b["peer"]&&a["seq"]==b["seq"]&&a["at"]==b["at"];};
@@ -91,7 +101,9 @@ void SharedSession::wire(const juce::String& from,const juce::var& data){
         if(type=="native-resync"){if(authority==self)repair(from,true);return;}
         if(type=="native-snapshot"||type=="native-facts"){
             if(type=="native-snapshot"&&from!=authority)return;if(type=="native-facts"&&authority!=self)return;
-            const auto* rows=data["facts"].getArray();const auto* deckRows=data["deckFacts"].getArray();const auto* cueRows=data["cueFacts"].getArray();const auto* jogRows=data["jogFacts"].getArray();const auto* gridRows=data["gridFacts"].getArray();const auto* followRows=data["followFacts"].getArray();if(!rows||rows->size()>sharedControlFactLimit||!deckRows||deckRows->size()>2048||!cueRows||cueRows->size()>1024||!jogRows||jogRows->size()>1024||!gridRows||gridRows->size()>1024||!followRows||followRows->size()>1024)return;for(const auto& fact:*rows)applyFact(fact,false,true);for(const auto& fact:*deckRows)applyDeckFact(fact,false);for(const auto& fact:*cueRows)applyCueFact(fact);for(const auto& fact:*jogRows)applyJogFact(fact);for(const auto& fact:*gridRows)applyGridFact(fact);for(const auto& fact:*followRows)applyFollowFact(fact);processFollow();notify();
+            const auto* rows=data["facts"].getArray();const auto* deckRows=data["deckFacts"].getArray();const auto* cueRows=data["cueFacts"].getArray();const auto* jogRows=data["jogFacts"].getArray();const auto* gridRows=data["gridFacts"].getArray();const auto* followRows=data["followFacts"].getArray();if(!rows||rows->size()>sharedControlFactLimit||!deckRows||deckRows->size()>2048||!cueRows||cueRows->size()>1024||!jogRows||jogRows->size()>1024||!gridRows||gridRows->size()>1024||!followRows||followRows->size()>1024)return;
+            for(const auto& fact:*rows)if(!crossfaderControlPath(fact["path"].toString())||crossfaderPeers.contains(from))applyFact(fact,false,true);
+            for(const auto& fact:*deckRows)applyDeckFact(fact,false);for(const auto& fact:*cueRows)applyCueFact(fact);for(const auto& fact:*jogRows)applyJogFact(fact);for(const auto& fact:*gridRows)applyGridFact(fact);for(const auto& fact:*followRows)applyFollowFact(fact);processFollow();notify();
         }
     }
 void SharedSession::message(const juce::var& event){
@@ -103,10 +115,10 @@ void SharedSession::message(const juce::var& event){
         if(kind!="state")return;if(event["room"].toString().isNotEmpty())room=event["room"].toString();phase=event["phase"].toString();const auto path=event["path"].toString();transportPath=(path=="direct"||path=="mixed")?path:"relay";const bool wasConnected=connected;connected=phase=="joined";
         if(connected){memberNames=event["names"].clone();const auto host=event["host"].toString();if(host!=authority){authority=host;clock.referenceChanged(authority==self);fastPings=0;nextPing=0;lastClockStepPerf=localNow();}
             std::set<juce::String> members;if(auto* ids=event["peers"].getArray())for(const auto& id:*ids)members.insert(id.toString());
-            for(auto it=compatible.begin();it!=compatible.end();)if(!members.contains(*it)){jogModePeers.erase(*it);it=compatible.erase(it);}else ++it;
+            for(auto it=compatible.begin();it!=compatible.end();)if(!members.contains(*it)){jogModePeers.erase(*it);crossfaderPeers.erase(*it);it=compatible.erase(it);}else ++it;
             peers=std::move(members);juce::StringArray cursorMembers;for(const auto& peer:peers)cursorMembers.add(peer);cursors.members(cursorMembers,event["names"],event["boots"]);clock.peerCount=static_cast<int>(peers.size());if(!seeded){seeded=true;if(authority==self&&seed)seed();}
             if(!wasConnected){joinedAt=localNow();nextRepair=0;fastPings=0;nextPing=0;}
-            for(const auto& peer:peers){const auto boot=event["boots"][juce::Identifier(peer)].toString();if(!wasConnected||!boots.contains(peer)||boots[peer]!=boot){compatible.erase(peer);jogModePeers.erase(peer);boots[peer]=boot;joinedAt=localNow();hello(peer);}}
+            for(const auto& peer:peers){const auto boot=event["boots"][juce::Identifier(peer)].toString();if(!wasConnected||!boots.contains(peer)||boots[peer]!=boot){compatible.erase(peer);jogModePeers.erase(peer);crossfaderPeers.erase(peer);boots[peer]=boot;joinedAt=localNow();hello(peer);}}
         }processFollow();notify();
     }
 void SharedSession::timerCallback(){
@@ -129,14 +141,17 @@ bool SharedSession::publishCursor(double x,double y,const juce::String& target,d
 }
 SharedSession::~SharedSession(){stop();}
 void SharedSession::start(const juce::File& node,const juce::File& script,const juce::var& config){stop();clock=SessionClock{};clock.onStep=[this](double){lastClockStepPerf=localNow();if(clockStepped)clockStepped();};self=config["peer"].toString();if(self.isEmpty())self=juce::Uuid().toString().removeCharacters("-").substring(0,8);if(!validPeer(self))throw std::runtime_error("Invalid native peer identity");enabled=true;lastSlew=localNow();bridge.onMessage=[this](const auto& value){message(value);};bridge.start(node,script);auto command=config.clone();command.getDynamicObject()->setProperty("t","start");command.getDynamicObject()->setProperty("peer",self);if(!bridge.send(command))throw std::runtime_error("Cannot queue native room request");startTimer(100);}
-void SharedSession::stop(){followTimer.stopTimer();stopTimer();enabled=false;connected=false;memberNames=juce::var{};cursors.clear();cursorSequence=0;bridge.stop();journal.clear();timelines.clear();cues.clear();jogs.clear();grids.clear();follows.clear();followAppliedCount=followDeferredCount=0;peers.clear();compatible.clear();jogModePeers.clear();boots.clear();authority.clear();seeded=false;sequence=0;phase="offline";receivedControls=lateControls=farFutureDrops=binaryFallbackMessages=0;lateControlMaxMs=0;roundTrips.clear();freshControlLateness.clear();}
-void SharedSession::disconnect(){followTimer.stopTimer();connected=false;enabled=false;cursors.clear();stopTimer();phase="offline";peers.clear();compatible.clear();jogModePeers.clear();clock.peerCount=0;bridge.send(object({{"t","quit"}}));notify();}
+void SharedSession::stop(){followTimer.stopTimer();stopTimer();enabled=false;connected=false;memberNames=juce::var{};cursors.clear();cursorSequence=0;bridge.stop();journal.clear();timelines.clear();cues.clear();jogs.clear();grids.clear();follows.clear();followAppliedCount=followDeferredCount=0;peers.clear();compatible.clear();jogModePeers.clear();crossfaderPeers.clear();boots.clear();authority.clear();seeded=false;sequence=0;phase="offline";receivedControls=lateControls=farFutureDrops=binaryFallbackMessages=0;lateControlMaxMs=0;roundTrips.clear();freshControlLateness.clear();}
+void SharedSession::disconnect(){followTimer.stopTimer();connected=false;enabled=false;cursors.clear();stopTimer();phase="offline";peers.clear();compatible.clear();jogModePeers.clear();crossfaderPeers.clear();clock.peerCount=0;bridge.send(object({{"t","quit"}}));notify();}
 void SharedSession::reconnect(){bridge.send(object({{"t","reconnect"}}));}
 void SharedSession::requestTransportEvidence(){transportEvidence=juce::var{};bridge.send(object({{"t","transport-evidence"}}));}
 void SharedSession::handoff(const juce::String& peer){bridge.send(object({{"t","handoff"},{"peer",peer}}));}
 void SharedSession::control(const juce::String& path,double value,std::optional<double> at){
         if(!enabled||!validSharedControlValue(path,value))return;
-        const auto fact=object({{"t","control"},{"scope","shared"},{"path",path},{"value",value},{"ramp",instantControlPath(path)?0:12},{"at",at.value_or(now()+(masterTempoPath(path)?clock.horizon():0.))},{"seq",++sequence},{"peer",self}});applyFact(fact,true);for(const auto& peer:(jogModePath(path)?jogModePeers:compatible))sendTo(peer,fact);notify();
+        const auto fact=object({{"t","control"},{"scope","shared"},{"path",path},{"value",value},{"ramp",instantControlPath(path)?0:12},{"at",at.value_or(now()+(masterTempoPath(path)?clock.horizon():0.))},{"seq",++sequence},{"peer",self}});
+        applyFact(fact,true);
+        for(const auto& peer:(crossfaderControlPath(path)?crossfaderPeers:jogModePath(path)?jogModePeers:compatible))sendTo(peer,fact);
+        notify();
     }
 bool SharedSession::loadTrack(int deck,const juce::String& identity,double duration,const juce::String& analysisHash,std::optional<double> at,std::optional<double> initialCuePoint,juce::var initialLoop){
     if(!enabled)return false;

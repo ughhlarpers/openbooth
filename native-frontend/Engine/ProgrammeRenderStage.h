@@ -3,6 +3,7 @@
 #include "ThreeBandChannelStrip.h"
 #include "StereoMasterLimiter.h"
 #include "BeatDelay.h"
+#include "Crossfader.h"
 #include <limits>
 
 namespace syzygy::experimental {
@@ -12,7 +13,11 @@ namespace syzygy::experimental {
 class ProgrammeRenderStage {
 public:
     static constexpr std::size_t quantum=128;
-    struct SharedMix {std::array<ThreeBandChannelStrip::Parameters,4> channels;BeatDelay::Settings fx;};
+    struct SharedMix {
+        std::array<ThreeBandChannelStrip::Parameters,4> channels;
+        BeatDelay::Settings fx;
+        CrossfaderGains crossfader = bypassCrossfader;
+    };
     struct PrivateMonitor {std::array<bool,4> cue{};double master=1,phones=1,mix=0;};
     struct Output {std::span<float> left,right;};
     struct Buses {Output programme,mains,phones;};
@@ -24,10 +29,32 @@ private:
     std::array<ThreeBandChannelStrip,4> strips{
         ThreeBandChannelStrip{0},ThreeBandChannelStrip{1},ThreeBandChannelStrip{2},ThreeBandChannelStrip{3}};
     std::unique_ptr<BeatDelay> delay;
+    struct GainRamp {
+        double current = 1, target = 1, step = 0;
+        std::size_t remaining = 0;
+        void aim(double value, std::size_t frames) noexcept {
+            if (target == value) return;
+            target = value;
+            remaining = frames;
+            step = (target - current) / static_cast<double>(frames);
+        }
+        double advance(std::size_t frames = 1) noexcept {
+            if (frames >= remaining) {
+                current = target;
+                remaining = 0;
+            } else {
+                current += step * static_cast<double>(frames);
+                remaining -= frames;
+            }
+            return current;
+        }
+    };
+    std::array<GainRamp,4> crossfade;
     std::array<std::uint64_t,4> epochs{},identities{};
     StereoMasterLimiter programmeLimiter,phonesLimiter;
     DeckRenderHost* const owner;
     const double rate;
+    const std::size_t crossfadeFrames;
     std::atomic_flag rendering=ATOMIC_FLAG_INIT;
     static bool add(float& into,float value)noexcept{
         const double next=static_cast<double>(into)+value;
@@ -36,7 +63,8 @@ private:
     }
 public:
     // The bound host must outlive this stage. Reconstruct both on backend restart.
-    explicit ProgrammeRenderStage(DeckRenderHost& host,bool liveFx=false):owner(&host),rate(host.sampleRate()){
+    explicit ProgrammeRenderStage(DeckRenderHost& host,bool liveFx=false)
+        :owner(&host),rate(host.sampleRate()),crossfadeFrames(static_cast<std::size_t>(std::round(rate*.008))){
         if(liveFx)delay=std::make_unique<BeatDelay>(rate);
         if(!programmeLimiter.reset(rate)||!phonesLimiter.reset(rate))throw std::invalid_argument("Invalid programme sample rate");
         for(auto& strip:strips){
@@ -59,6 +87,7 @@ public:
             if(x<=y?y-x<count*sizeof(float):x-y<count*sizeof(float)){quiet();return false;}
         }
         for(const auto& p:shared.channels)if(!p.valid()){quiet();return false;}
+        for(double v:shared.crossfader)if(!std::isfinite(v)||v<0||v>1){quiet();return false;}
         for(double v:{local.master,local.phones,local.mix})if(!std::isfinite(v)||v<0||v>1){quiet();return false;}
         std::array<DeckRenderHost::Output,4> deckOutputs;
         for(std::size_t d=0;d<4;++d)deckOutputs[d]={raw[d][0],raw[d][1]};
@@ -77,17 +106,22 @@ public:
         const bool effects=delay&&delay->prepare(shared.fx,firstFrame);
         if(effects){sendL.fill(0);sendR.fill(0);}
         for(std::size_t d=0;d<4;++d){
-            if(!scoped[d])continue;
+            auto& fade=crossfade[d];
+            fade.aim(shared.crossfader[d],crossfadeFrames);
+            if(!scoped[d]){fade.advance(count);continue;}
             // A valid paused plan supplies zero raw PCM, not an EQ reset.
             // Preserve native filter decay; stale/replaced scope resets above.
             if(!strips[d].process({std::span(raw[d][0]).first(count),std::span(raw[d][1]).first(count)},{channelL,channelR},{preL,preR},shared.channels[d])){quiet();return false;}
             for(std::size_t i=0;i<count;++i){
-                if(!add(sumL[i],channelL[i])||!add(sumR[i],channelR[i])
+                const auto gain=fade.remaining ? fade.advance() : fade.target;
+                const auto dryL=static_cast<float>(channelL[i]*gain);
+                const auto dryR=static_cast<float>(channelR[i]*gain);
+                if(!add(sumL[i],dryL)||!add(sumR[i],dryR)
                     ||(local.cue[d]&&(!add(cueL[i],preL[i])||!add(cueR[i],preR[i])))){quiet();return false;}
                 if(effects){
-                    const auto gain=delay->channelSend(d);
-                    sendL[i]+=static_cast<float>(channelL[i]*gain);
-                    sendR[i]+=static_cast<float>(channelR[i]*gain);
+                    const auto send=delay->channelSend(d);
+                    sendL[i]+=static_cast<float>(dryL*send);
+                    sendR[i]+=static_cast<float>(dryR*send);
                 }
             }
         }

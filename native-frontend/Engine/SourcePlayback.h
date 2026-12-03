@@ -125,6 +125,13 @@ public:
         command.strip = value;
         return submit(command);
     }
+    bool crossfader(CrossfaderGains gains) noexcept {
+        for (double gain : gains) if (!normalized(gain)) return false;
+        Control command;
+        command.kind = Kind::crossfader;
+        command.gains = gains;
+        return submit(command);
+    }
     bool effect(Fx value) noexcept {
         if(!normalized(value.depth)||!normalized(value.time)||value.assignments>31||value.bands>7||
            !std::isfinite(value.phase)||std::abs(value.phase)>1e12||!std::isfinite(value.beatSeconds)||value.beatSeconds<.15||value.beatSeconds>3||
@@ -176,7 +183,7 @@ public:
     }
 
 private:
-    enum class Kind { transport, loop, masterTempo, clockTrim, jog, jogMode, channel, monitor, effect };
+    enum class Kind { transport, loop, masterTempo, clockTrim, jog, jogMode, channel, crossfader, monitor, effect };
     struct Control {
         Kind kind{};
         std::size_t deck = 0;
@@ -187,6 +194,7 @@ private:
         double duration = 0, hand = 0, trim = 1;
         bool masterTempo = false, active = false, scratch = false, deadStop = false, cdj = false;
         Strip strip;
+        CrossfaderGains gains{};
         Monitor local;
         Fx fx;
     };
@@ -286,6 +294,7 @@ private:
                     applyDeckControl(command,frame);
                     break;
                 case Kind::channel: mix.channels[command.deck] = command.strip; break;
+                case Kind::crossfader: mix.crossfader = command.gains; break;
                 case Kind::monitor: local = command.local; break;
                 case Kind::effect: mix.fx = command.fx; break;
             }
