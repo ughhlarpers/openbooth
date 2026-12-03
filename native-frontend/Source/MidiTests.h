@@ -84,6 +84,48 @@ inline juce::var midiRouterTests(){juce::Array<juce::var> rows;const auto all=[&
     all("r45 schema round trip",[&]{MidiRouter r;r.name="Inpulse / test";r.layered=true;auto b=bind("midi:d0.loop-size",1,16,"relative-2c");b.sensitivity=.5;b.modifier=MidiPacket{0,0,63,1};r.bind(b);MidiRouter copy;copy.load(juce::JSON::parse(juce::JSON::toString(r.save())));require(copy.bindings.size()==1&&copy.bindings[0].sensitivity==.5&&copy.bindings[0].modifier&&copy.layered&&copy.name==r.name,"Profile round-trip changed metadata");});
     all("Unsupported import is atomic",[&]{MidiRouter r;r.bind(bind("d0@cdj-3000x:play",0,60));auto value=r.save();(*value["profile"]["bindings"].getArray())[0].getDynamicObject()->setProperty("target","unknown:unimplemented-control");bool rejected=false;try{r.load(value);}catch(...){rejected=true;}require(rejected&&r.bindings.size()==1&&r.bindings[0].target=="d0@cdj-3000x:play","Import lost supported mappings");});
     all("Invalid / duplicate import is atomic",[&]{MidiRouter r;r.bind(bind("d0@cdj-3000x:play",0,60));auto value=r.save();auto* rows=value["profile"]["bindings"].getArray();rows->add((*rows)[0].clone());bool rejected=false;try{r.load(value);}catch(...){rejected=true;}require(rejected&&r.bindings.size()==1,"Duplicate accepted");});
+    all("Removing a MIDI mapping preserves other controls",[&]{
+        std::vector<MidiRouter::Event> events;
+        MidiPanel panel;
+        auto& router=panel.router;
+        router.bindings.clear();
+        router.emit=[&](const auto& event){events.push_back(event);};
+        const auto play=bind("d0@cdj-3000x:play",0,60);
+        auto shifted=bind("d0@cdj-3000x:cue",0,60);
+        shifted.modifier=MidiPacket{0,0,63,1};
+        auto other=bind("d1@cdj-3000x:cue",0,61);
+        other.inputId="second-player";
+        auto fader=bind("control:master.gain",1,16,"cc14");
+        fader.lsb=48;
+        const auto jog=bind("d1@cdj-3000x:jogtop",2,0,"jog-position14");
+        for(const auto& binding:{play,shifted,other,fader,jog})router.bind(binding);
+        panel.table.updateContent();
+        panel.table.selectRow(1);
+        router.accept({0,0,63,127});
+        router.accept({0,0,60,127});
+        router.accept({0,0,61,127},other.inputId,false);
+        router.accept({1,0,16,64});
+        router.accept({2,0,0,4096});
+        router.accept({2,0,0,4224});
+        events.clear();
+        panel.remove.onClick();
+        require(router.bindings.size()==4&&events.size()==1&&events.back().target==shifted.target
+                &&events.back().kind=="up","Removing a CUE released unrelated controls");
+        router.accept({0,0,60,127});
+        router.accept({0,0,60,0});
+        require(events.size()==1,"The removed mapping's held button triggered another action");
+        router.accept({0,0,60,127});
+        router.accept({0,0,60,0});
+        router.accept({0,0,61,0},other.inputId,false);
+        router.accept({1,0,48,127});
+        router.accept({2,0,0,4352});
+        require(events.size()==6&&events[1].target==play.target&&events[1].kind=="down"
+                &&events[2].target==play.target&&events[2].kind=="up"
+                &&events[3].target==other.target&&events[3].kind=="up"
+                &&events[4].target==fader.target&&std::abs(events[4].value-8319./16383.)<1e-9
+                &&events[5].target==jog.target&&events[5].value==1.,
+                "A held button, partial fader value or jog position was lost after removing another mapping");
+    });
     all("MIDI Learn waits for CC button presses and accepts axis zero",[&]{
         MidiPanel panel;
         panel.router.bindings.clear();
