@@ -75,6 +75,34 @@ inline juce::var midiRouterTests(){juce::Array<juce::var> rows;const auto all=[&
                 &&events[2].target==master.target&&std::abs(events[2].value-8319./16383.)<1e-9,
                 "Pair switch reset unrelated master CC state or lost the new jog route");
     });
+    all("Deck bank pitch pickup affects only the reassigned fader",[&]{
+        MidiRouter r;
+        r.layered=true;
+        r.pitchPosition=[](const auto&){return .5;};
+        std::vector<MidiRouter::Event> events;
+        r.emit=[&](const auto& event){events.push_back(event);};
+        auto left=bind("d0@cdj-3000x:tempo",1,16,"cc14");
+        left.lsb=48;
+        left.invert=true;
+        r.bind(left);
+        r.bind(bind("d1@cdj-3000x:tempo",1,17,"absolute"));
+        r.accept({1,0,16,15});
+        r.accept({1,0,48,0});
+        require(events.size()==1&&events.back().kind=="abs","First assignment should move immediately");
+        events.clear();
+        r.switchBank("left");
+        r.accept({1,0,16,44});
+        require(events.empty(),"Reassignment inherited an old LSB value");
+        r.accept({1,0,48,127});
+        r.accept({1,0,17,100});
+        r.accept({1,0,16,80});
+        r.accept({1,0,16,81});
+        require(events.size()==4&&events[0].target=="d2@cdj-3000x:tempo"&&events[0].kind=="pitch-pickup"
+                &&events[1].target=="d1@cdj-3000x:tempo"&&events[1].kind=="abs"
+                &&events[2].kind=="pitch-pickup-complete"&&events[3].kind=="abs"
+                &&std::abs(events[3].value-(1.-10495./16383.))<1e-9,
+                "Pitch did not cross the destination before taking over, or disturbed the unchanged fader");
+    });
     all("Encoder encodings",[&]{require(MidiRouter::relative("relative-2c",127)==-1&&MidiRouter::relative("relative-2c",1)==1&&MidiRouter::relative("relative-2c",0)==0,"Two's complement");require(MidiRouter::relative("relative-offset",63)==-1&&MidiRouter::relative("relative-offset",65)==1,"Offset");require(MidiRouter::relative("relative-signed",65)==-1&&MidiRouter::relative("relative-signed",1)==1,"Signed magnitude");});
     all("CC14 waits for both halves / inversion",[&]{MidiRouter r;std::vector<MidiRouter::Event> events;r.emit=[&](const auto& e){events.push_back(e);};auto b=bind("control:master.gain",1,1,"cc14");b.lsb=33;r.bind(b);r.accept({1,0,1,127});require(events.empty(),"CC14 dispatched incomplete value");r.accept({1,0,33,127});require(events.size()==1&&events.back().value==1,"CC14 maximum");b.invert=true;r.bind(b);r.accept({1,0,33,127});r.accept({1,0,1,127});require(events.back().value==0,"CC14 inversion");});
     all("CC14 overlap rejects without changing profile",[&]{MidiRouter r;auto b=bind("control:master.gain",1,1,"cc14");b.lsb=33;r.bind(b);bool rejected=false;try{r.bind(bind("d0@cdj-3000x:tempo",1,33,"absolute"));}catch(...){rejected=true;}require(rejected&&r.bindings.size()==1,"Overlapping LSB mapping accepted");});

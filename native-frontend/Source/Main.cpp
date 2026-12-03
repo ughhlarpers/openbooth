@@ -1808,7 +1808,12 @@ public:
                 if(auto* panel=dynamic_cast<syzygy::MidiPanel*>(getContentComponent()))panel->stopMonitoring();
                 setVisible(false);
             }};
-            midiWindow=std::make_unique<MidiWindow>();midiPanel=new syzygy::MidiPanel();midiPanel->setLookAndFeel(&skin);midiPanel->pickControl=[this]{beginMidiPick();};midiPanel->router.emit=[this](const syzygy::MidiRouter::Event& event){midiAction(event);};midiWindow->setContentOwned(midiPanel,true);midiWindow->centreWithSize(900,570);}}
+            midiWindow=std::make_unique<MidiWindow>();midiPanel=new syzygy::MidiPanel();midiPanel->setLookAndFeel(&skin);midiPanel->pickControl=[this]{beginMidiPick();};midiPanel->router.emit=[this](const syzygy::MidiRouter::Event& event){midiAction(event);};
+            midiPanel->router.pitchPosition=[this](const String& target){
+                auto& fader=rate[static_cast<size_t>(target[1]-'0')];
+                return fader.valueToProportionOfLength(fader.getValue());
+            };
+            midiWindow->setContentOwned(midiPanel,true);midiWindow->centreWithSize(900,570);}}
     void showMidi(){ensureMidiPanel();midiWindow->setVisible(true);midiWindow->toFront(true);}
     void beginMidiPick(bool show=true){midiPicker.entries.clear();midiPicker.navigation={&layoutButton,&deckFocus,&fxButton,&libraryButton};const auto add=[this](Component& c,const String& target){midiPicker.entries.push_back({&c,target});};
         for(size_t i=0;i<4;++i){auto& d=decks[i];auto& c=channels[i];midiPicker.navigation.push_back(&d.deckPanel);const auto deck="d"+String(static_cast<int>(i))+"@cdj-3000x:";const auto strip="mx@djm-a9:ch"+String(static_cast<int>(i))+".";add(d.syncButton,deck+"sync");add(d.masterButton,deck+"master");
@@ -1856,6 +1861,13 @@ public:
                 auto& fader=rate[static_cast<size_t>(i)];
                 if(e.kind=="abs")fader.moveToPosition(e.value);
                 else if(e.kind=="rel")fader.adjust(e.value*.0005);
+                else{
+                    const auto name="Deck "+String::charToString(static_cast<juce_wchar>('A'+i));
+                    const auto hint=name+" | Match the hardware pitch fader to take over";
+                    if(e.kind=="pitch-pickup")status.setText(hint,dontSendNotification);
+                    else if(e.kind=="pitch-pickup-complete"&&status.getText()==hint)
+                        status.setText(name+" | Hardware pitch active",dontSendNotification);
+                }
                 return;
             }
             if(key=="cue"){if(down||up)d.cuePress(down);return;}
