@@ -77,6 +77,7 @@ public:
     }
     void setCatalog(juce::var data,bool preserve=false,std::vector<juce::String>* preparedSearch=nullptr,
                     std::unordered_map<int,int>* preparedIds=nullptr){juce::String selectedPlaylist,selectedTrack;const int oldList=playlists.getSelectedId()-2;const int oldRow=table.getSelectedRow();if(preserve){if(auto* lists=catalog["playlists"].getArray())if(oldList>=0&&oldList<lists->size())selectedPlaylist=(*lists)[oldList]["contentId"].toString();if(auto* tracks=catalog["tracks"].getArray())if(oldRow>=0&&oldRow<getNumRows())selectedTrack=(*tracks)[visible[static_cast<size_t>(oldRow)]]["contentId"].toString();}
+        table.deselectAllRows();
         const bool sameCatalog=data.isObject()&&data.getDynamicObject()==catalog.getDynamicObject();
         catalog=std::move(data);
         if(preparedSearch&&preparedIds){
@@ -94,8 +95,12 @@ public:
             auto name=(*rows)[i]["name"].toString();int parent=(*rows)[i]["parentId"];
             for(int depth=0;parent&&depth<32;++depth){bool found=false;for(const auto& folder:*rows)if(static_cast<int>(folder["id"])==parent){name=folder["name"].toString()+" / "+name;parent=folder["parentId"];found=true;break;}if(!found)break;}
             playlists.addItem(name,i+2);}
-        if(preserve)table.deselectAllRows();playlists.setSelectedId(1,juce::dontSendNotification);if(selectedPlaylist.isNotEmpty())if(auto* lists=catalog["playlists"].getArray())for(int i=0;i<lists->size();++i)if((*lists)[i]["contentId"].toString()==selectedPlaylist)playlists.setSelectedId(i+2,juce::dontSendNotification);filter();if(selectedTrack.isNotEmpty())if(auto* tracks=catalog["tracks"].getArray())for(int i=0;i<getNumRows();++i)if((*tracks)[visible[static_cast<size_t>(i)]]["contentId"].toString()==selectedTrack)table.selectRow(i);}
-    void filter(){visible.clear();auto* tracks=catalog["tracks"].getArray();if(!tracks){table.updateContent();return;}
+        playlists.setSelectedId(1,juce::dontSendNotification);if(selectedPlaylist.isNotEmpty())if(auto* lists=catalog["playlists"].getArray())for(int i=0;i<lists->size();++i)if((*lists)[i]["contentId"].toString()==selectedPlaylist)playlists.setSelectedId(i+2,juce::dontSendNotification);filter();if(selectedTrack.isNotEmpty())if(auto* tracks=catalog["tracks"].getArray())for(int i=0;i<getNumRows();++i)if((*tracks)[visible[static_cast<size_t>(i)]]["contentId"].toString()==selectedTrack)table.selectRow(i);}
+    void filter(){
+        // A table row is a position in the filtered view, not a track identity.
+        const int previousRow=table.getSelectedRow();
+        const int selectedIndex=previousRow>=0&&previousRow<getNumRows()?visible[static_cast<size_t>(previousRow)]:-1;
+        visible.clear();auto* tracks=catalog["tracks"].getArray();if(!tracks){table.updateContent();return;}
         const auto query=search.getText().trim().toLowerCase();std::vector<int> candidates;
         const int selected=playlists.getSelectedId()-2;
         if(!query.isEmpty()&&!searchIndexValid)buildSearchIndex();
@@ -106,10 +111,15 @@ public:
             std::sort(ordered.begin(),ordered.end());
             for(const auto& [order,track]:ordered){juce::ignoreUnused(order);const auto found=trackIndexById.find(track);if(found!=trackIndexById.end())candidates.push_back(found->second);}}
         if(selected<0)for(int i=0;i<tracks->size();++i)candidates.push_back(i);
+        int selectedRow=-1;
         for(int i:candidates){
             if(!query.isEmpty()&&!searchIndex[static_cast<size_t>(i)].contains(query))continue;
+            if(i==selectedIndex&&selectedRow<0)selectedRow=getNumRows();
             visible.push_back(i);}
-        table.updateContent();table.repaint();status.setText(juce::String(static_cast<int>(visible.size()))+" tracks | read-only "+juce::String(catalog["sourceKind"].toString()=="collection"?"rekordbox collection":catalog["sourceKind"].toString()=="onelibrary"?"OneLibrary export":"rekordbox export"),juce::dontSendNotification);}
+        if(selectedRow!=previousRow)table.deselectAllRows();
+        table.updateContent();
+        if(selectedRow>=0&&selectedRow!=previousRow)table.selectRow(selectedRow,true);
+        table.repaint();status.setText(juce::String(static_cast<int>(visible.size()))+" tracks | read-only "+juce::String(catalog["sourceKind"].toString()=="collection"?"rekordbox collection":catalog["sourceKind"].toString()=="onelibrary"?"OneLibrary export":"rekordbox export"),juce::dontSendNotification);}
     int getNumRows()override{return static_cast<int>(visible.size());}
     void paintRowBackground(juce::Graphics& g,int row,int,int height,bool selected)override{g.fillAll(selected?juce::Colour(0xff73312e):juce::Colour(row%2?0xff17191c:0xff111316));g.setColour(juce::Colour(0xff292b2e));g.drawHorizontalLine(height-1,0,2000);}
     void paintCell(juce::Graphics& g,int row,int column,int width,int height,bool)override{auto* tracks=catalog["tracks"].getArray();if(!tracks||row<0||row>=getNumRows())return;

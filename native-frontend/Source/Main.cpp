@@ -3251,11 +3251,38 @@ public:
         if(args.size()==2&&args[0]=="--library-drag-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());auto& library=booth->library;const File output(args[1]);
             library.roots={booth->tempRoot};library.drives.addItem("TEST USB",1);library.drives.setSelectedId(1,dontSendNotification);
-            Array<var> tracks{syzygy::object({{"id",11},{"title","Alpha"}}),syzygy::object({{"id",22},{"title","Beta"}})};
-            library.setCatalog(syzygy::object({{"tracks",tracks}}));library.search.setText("Beta",false);library.filter();
-            SparseSet<int> selected;selected.addRange({0,1});const auto payload=library.getDragSourceDescription(selected);
-            library.search.setText("Alpha",false);library.filter(); // Original drag must still be Beta.
+            Array<var> tracks{syzygy::object({{"id",11},{"title","Alpha"},{"contentId","alpha"}}),syzygy::object({{"id",22},{"title","Beta"},{"contentId","beta"}})};
+            Array<var> lists{syzygy::object({{"id",9},{"name","Beta only"},{"contentId","beta-list"}})};
+            Array<var> entries{syzygy::object({{"playlistId",9},{"trackId",22},{"entryIndex",0}})};
+            const auto catalogue=syzygy::object({{"tracks",tracks},{"playlists",lists},{"entries",entries}});
+            library.setCatalog(catalogue);
             library.target.setSelectedId(4,dontSendNotification);
+            std::vector<int> loads;
+            const auto realLoad=library.loadRequested;
+            library.loadRequested=[&](File root,int id,int deck,String) {
+                loads.push_back(root==booth->tempRoot&&deck==3?id:-1);
+            };
+            library.table.selectRow(1);
+            library.search.setText("Beta",false);library.filter();library.loadSelected();
+            const bool searchKeepsSelectedTrack=library.table.getSelectedRow()==0&&loads==std::vector<int>{22};
+            SparseSet<int> selected;selected.addRange({0,1});const auto payload=library.getDragSourceDescription(selected);
+            library.table.selectRow(0);
+            library.search.setText("Alpha",false);library.filter(); // Original drag must still be Beta.
+            loads.clear();library.loadSelected();
+            const bool searchClearsHiddenTrack=library.table.getSelectedRow()==-1&&loads.empty();
+            loads.clear();library.search.setText({},false);library.filter();library.table.selectRow(1);
+            library.playlists.setSelectedId(2,dontSendNotification);library.filter();library.loadSelected();
+            const bool playlistKeepsSelectedTrack=library.table.getSelectedRow()==0&&loads==std::vector<int>{22};
+            library.playlists.setSelectedId(1,dontSendNotification);library.filter();
+            library.table.selectRow(0);loads.clear();
+            library.playlists.setSelectedId(2,dontSendNotification);library.filter();library.loadSelected();
+            const bool playlistClearsHiddenTrack=library.table.getSelectedRow()==-1&&loads.empty();
+            loads.clear();library.playlists.setSelectedId(1,dontSendNotification);library.filter();library.table.selectRow(1);
+            library.setCatalog(catalogue,true);library.loadSelected();
+            const bool refreshKeepsSelectedTrack=library.table.getSelectedRow()==1&&loads==std::vector<int>{22};
+            loads.clear();library.setCatalog(syzygy::object({{"tracks",tracks}}));library.loadSelected();
+            const bool catalogSwitchClearsSelection=library.table.getSelectedRow()==-1&&loads.empty();
+            library.loadRequested=realLoad;
             bool routed=true,highlight=true;int calls=0;
             for(size_t i=0;i<4;++i){auto& d=booth->decks[i];const auto real=d.onUsbDrop;
                 d.onUsbDrop=[&,i](File root,int id,String){++calls;routed&=root==booth->tempRoot&&id==22&& &d==&booth->decks[i];};
@@ -3266,9 +3293,14 @@ public:
             auto& d=booth->decks[0];const auto generation=d.generation;d.playing=true;
             d.itemDropped({payload,&library.table,{20,20}});const bool protectedDeck=d.generation==generation&&booth->status.getText().startsWith("Pause this deck");d.playing=false;
             const bool invalid=!d.isInterestedInDragSource({"unrelated",&library.table,{}})&&library.getDragSourceDescription({}).isVoid();
-            const bool pass=routed&&calls==4&&highlight&&protectedDeck&&invalid&&static_cast<int>(payload["trackId"])==22;
-            syzygy::writeJson(output,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"scope","Native component drag/drop handlers, not OS mouse gesture"},
+            const bool pass=routed&&calls==4&&highlight&&protectedDeck&&invalid&&static_cast<int>(payload["trackId"])==22
+                &&searchKeepsSelectedTrack&&searchClearsHiddenTrack&&playlistKeepsSelectedTrack&&playlistClearsHiddenTrack
+                &&refreshKeepsSelectedTrack&&catalogSwitchClearsSelection;
+            syzygy::writeJson(output,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"scope","Native library selection, load and drag/drop component handlers"},
                 {"filteredTrackIdentity",static_cast<int>(payload["trackId"])==22},{"allFourDeckTargets",routed&&calls==4},{"highlightCleared",highlight},
+                {"searchKeepsSelectedTrack",searchKeepsSelectedTrack},{"searchClearsHiddenTrack",searchClearsHiddenTrack},
+                {"playlistKeepsSelectedTrack",playlistKeepsSelectedTrack},{"playlistClearsHiddenTrack",playlistClearsHiddenTrack},
+                {"refreshKeepsSelectedTrack",refreshKeepsSelectedTrack},{"catalogSwitchClearsSelection",catalogSwitchClearsSelection},
                 {"playingDeckProtected",protectedDeck},{"invalidPayloadRejected",invalid}}));if(!pass)setApplicationReturnValue(1);quit();return;
         }
         if(args.size()==4&&(args[0]=="--usb-capture"||args[0]=="--usb-render")){
