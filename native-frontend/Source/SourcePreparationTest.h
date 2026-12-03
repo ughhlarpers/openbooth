@@ -76,11 +76,14 @@ struct SourcePreparationTest {
         engine.startSourceSoftware();
         load(engine, 3, shortPcm.getFile(), smallFrames, restarted);
         const auto restartClean = waitFor([&] { return restarted == 1 && engine.snapshot().decks[3].trackId > 0; });
+        engine.stop();
+        const auto retirement = replacementAfterRetirement(shortPcm.getFile(),smallFrames);
         const auto controlBeforeInstall = bothCompleted && controlNs < preparedNs;
         const auto outputBeforeInstall = outputNs>0 && outputNs<preparedNs;
         const auto pass = sourceDimensions && initialOk && played && bothCompleted && prepared == 1 && controlBeforeInstall && outputBeforeInstall
             && continued.decks[0].playing && continued.programmePeak > .01 && continued.error.isEmpty()
-            && present && preserved && replacingInFlight && replacement && stoppingInFlight && stopClean && restartClean;
+            && present && preserved && replacingInFlight && replacement && stoppingInFlight && stopClean && restartClean
+            && static_cast<bool>(retirement["pass"]);
         return object({{"status",pass?"PASS":"FAIL"},{"sourceDimensions",sourceDimensions},{"controlBeforeInstall",controlBeforeInstall},
             {"controlMs",controlNs>0?(controlNs-sentNs)*1e-6:-1.0},
             {"softwareOutputMs",outputNs>0?(outputNs-sentNs)*1e-6:-1.0},{"outputBeforeInstall",outputBeforeInstall},
@@ -89,10 +92,57 @@ struct SourcePreparationTest {
             {"loadSucceeded",prepared==1&&present},{"invalidPreservedDeck",preserved},
             {"replacementWhileReading",replacingInFlight},{"supersededLoadRejected",replacement},
             {"stopWhileReading",stoppingInFlight},{"stopWithPendingLoad",stopClean},
-            {"restartLoadSucceeded",restartClean},{"error",continued.error},{"audioDeviceOpened",false}});
+            {"restartLoadSucceeded",restartClean},{"replacementAfterRetirement",retirement},
+            {"error",continued.error},{"audioDeviceOpened",false}});
     }
 
 private:
+    static juce::var replacementAfterRetirement(const juce::File& pcm,int frames) {
+        const auto bytes=static_cast<std::size_t>(frames)*2*sizeof(float);
+        std::atomic<int> loaded{0}, replaced{0}, full{0}, timedOut{0}, recovered{0};
+        std::atomic<bool> controlHandled{false};
+        LiveEngine engine;
+        engine.startSourceGraph("Manual render test",4,48000,LiveEngine::SourceDriver::manualTest,bytes);
+        load(engine,0,pcm,frames,loaded);
+        const bool initial=waitFor([&]{return loaded!=0;})&&loaded==1;
+        const auto previous=engine.expectedTrackId(0);
+        std::array<std::array<float,480>,4> lanes{};
+        float* output[]{lanes[0].data(),lanes[1].data(),lanes[2].data(),lanes[3].data()};
+        engine.sourceCallback->renderAt(output,4,480,LiveEngine::monoNs());
+        engine.unload(0);
+        load(engine,0,pcm,frames,replaced);
+        const bool prepared=waitFor([&]{
+            std::scoped_lock lock(engine.queueMutex);
+            return engine.sourcePrepared.has_value()||replaced!=0;
+        });
+        // Ordered after the first attempt to install, while the old render
+        // lease remains live. Controls must still be served by the writer.
+        engine.enqueue([&]{controlHandled=true;});
+        const bool controlsContinued=waitFor([&]{return controlHandled.load();});
+        const int beforeRelease=replaced.load();
+        const auto residentBeforeRelease=engine.sourcePcmResidentBytes();
+        engine.sourceCallback->renderAt(output,4,480,LiveEngine::monoNs());
+        const bool replacement=waitFor([&]{return replaced!=0;})&&replaced==1;
+        const auto after=engine.expectedTrackId(0);
+        engine.sourceCallback->renderAt(output,4,480,LiveEngine::monoNs());
+        load(engine,1,pcm,frames,full);
+        const bool rejectedFull=waitFor([&]{return full!=0;})&&full==-1&&engine.expectedTrackId(0)==after;
+        engine.unload(0);
+        load(engine,0,pcm,frames,timedOut);
+        // A stopped or stalled callback must not retain the prepared slot indefinitely.
+        const bool rejectedAfterTimeout=waitFor([&]{return timedOut!=0;})&&timedOut==-1;
+        engine.sourceCallback->renderAt(output,4,480,LiveEngine::monoNs());
+        load(engine,0,pcm,frames,recovered);
+        const bool recoveredAfterTimeout=waitFor([&]{return recovered!=0;})&&recovered==1;
+        const bool pass=initial&&prepared&&controlsContinued&&beforeRelease==0
+            &&residentBeforeRelease==static_cast<juce::int64>(bytes)&&replacement&&after>previous
+            &&rejectedFull&&rejectedAfterTimeout&&recoveredAfterTimeout;
+        return object({{"pass",pass},{"initial",initial},{"controlsContinued",controlsContinued},
+            {"completionBeforeRelease",beforeRelease},{"residentBeforeRelease",residentBeforeRelease},
+            {"replacement",replacement},{"newTrackId",after},{"rejectedFull",rejectedFull},
+            {"rejectedAfterTimeout",rejectedAfterTimeout},{"recoveredAfterTimeout",recoveredAfterTimeout}});
+    }
+
     static void load(LiveEngine& engine, int deck, const juce::File& pcm, int frames, std::atomic<int>& result) {
         engine.load(deck, pcm, frames, 48000, 2, {}, [&result](bool ok) { result = ok ? 1 : -1; });
     }

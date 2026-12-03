@@ -178,9 +178,10 @@ public:
     }
 
 private:
-    enum class SourceDriver { software, scheduledTest, measuredTest, device };
+    enum class SourceDriver { software, scheduledTest, measuredTest, device, manualTest };
 
-    void startSourceGraph(const juce::String& name,int channels,double rate,SourceDriver driver) {
+    void startSourceGraph(const juce::String& name,int channels,double rate,SourceDriver driver,
+                          std::size_t pcmBudget=sourcePcmBudget) {
         {
             std::scoped_lock lock(stateMutex);
             state = {};
@@ -198,9 +199,12 @@ private:
         for(auto& id : expectedTracks) id = 0;
         ++protocolEpoch;
         offsetNs = 0;
-        source = std::make_unique<experimental::SourcePlayback>(rate, sourcePcmBudget);
+        source = std::make_unique<experimental::SourcePlayback>(rate, pcmBudget);
         sourceCallback = std::make_unique<SourceDeviceCallback>(*source,channels,rate,recorder,programmeOutput);
+        sourcePcmLimit = pcmBudget;
         sourceTracks = {};
+        sourceTrackBytes = {};
+        sourceInstallDeadline.reset();
         sourceStrips = {};
         sourceMonitor = {};
         sourceFx = {};
@@ -209,7 +213,7 @@ private:
         try {
             writer = std::thread([this]{writeLoop();});
             sourceLoader = std::thread([this]{prepareSourceLoop();});
-            reader = std::thread([this,driver]{sourceLoop(driver);});
+            if(driver!=SourceDriver::manualTest)reader = std::thread([this,driver]{sourceLoop(driver);});
         } catch(...) {
             stop();
             throw;
@@ -320,6 +324,9 @@ private:
     std::unique_ptr<SourceDeviceCallback> sourceCallback;
     std::unique_ptr<experimental::SourcePlayback> source;
     std::array<std::uint64_t,4> sourceTracks;
+    std::array<std::size_t,4> sourceTrackBytes{}; // source writer only
+    std::size_t sourcePcmLimit=sourcePcmBudget;
+    std::optional<std::chrono::steady_clock::time_point> sourceInstallDeadline; // source writer only
     std::array<experimental::SourcePlayback::Strip,4> sourceStrips;
     experimental::SourcePlayback::Monitor sourceMonitor;
     experimental::SourcePlayback::Fx sourceFx;
@@ -423,7 +430,15 @@ private:
             std::scoped_lock lock(queueMutex);
             return std::move(*sourcePrepared);
         }();
-        try{installSource(std::move(pending));}catch(const std::exception&){}
+        try{
+            if(waitForSourceRetirement(pending)){
+                std::scoped_lock lock(queueMutex);
+                *sourcePrepared=std::move(pending);
+                return;
+            }
+            installSource(std::move(pending));
+        }catch(const std::exception&){}
+        sourceInstallDeadline.reset();
         {
             std::scoped_lock lock(queueMutex);
             sourcePrepared.reset();
@@ -431,14 +446,36 @@ private:
         sourceWake.notify_one();
     }
 
+    static std::size_t pcmAllocationBytes(const experimental::ValidatedDeckPcm& prepared) noexcept {
+        const auto* pcm=prepared.get();
+        return (pcm->left.capacity()+pcm->right.capacity())*sizeof(float);
+    }
+
+    bool waitForSourceRetirement(const SourcePreparedLoad& pending) {
+        if(!currentSourceLoad(*pending.upload))return false;
+        source->collect();
+        const auto bytes=pcmAllocationBytes(pending.pcm);
+        if(bytes+source->residentBytes()<=sourcePcmLimit)return false;
+        auto intendedBytes=bytes;
+        for(const auto activeBytes:sourceTrackBytes)intendedBytes+=activeBytes;
+        if(intendedBytes>sourcePcmLimit)return false;
+        // An accepted unload or supersession still has a render lease.
+        // Keep the one prepared payload and let the writer serve controls.
+        const auto now=std::chrono::steady_clock::now();
+        if(!sourceInstallDeadline)sourceInstallDeadline=now+std::chrono::milliseconds(250);
+        return now<*sourceInstallDeadline;
+    }
+
     void installSource(SourcePreparedLoad prepared) {
         const auto& upload=prepared.upload;
         if(!currentSourceLoad(*upload)){upload->finish(false);return;}
         const auto deck=static_cast<std::size_t>(upload->deck);
+        const auto bytes=pcmAllocationBytes(prepared.pcm);
         const auto epoch = source->loadValidated(deck,std::move(prepared.pcm));
         sourcePcmBytes.store(source->residentBytes(),std::memory_order_relaxed);
         if(!epoch){upload->finish(false);return;}
         sourceTracks[deck] = epoch;
+        sourceTrackBytes[deck] = bytes;
         expectedTracks[deck] = upload->id;
         upload->finish(true);
     }
@@ -477,6 +514,7 @@ private:
             if(kind=="unload"){
                 if(!source->unload(i))throw std::runtime_error("Source unload queue is full");
                 epoch = 0;
+                sourceTrackBytes[i] = 0;
             }else if(kind=="trim" && epoch){
                 if(!source->setClockTrim(i,epoch,m["value"]))
                     throw std::runtime_error("Source clock trim was rejected");
@@ -718,6 +756,7 @@ private:
                     lock.unlock();
                     source->collect();
                     sourcePcmBytes.store(source->residentBytes(),std::memory_order_relaxed);
+                    if(sourceInstallDeadline)installPendingSource();
                     nextCollection = Clock::now() + collectInterval;
                     continue;
                 }
