@@ -47,6 +47,7 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
     unsigned inputCapture=0;
     bool monitorVisible=false;
     juce::TextButton monitor{"MIDI MONITOR"},capture{"START CAPTURE"},copyTrace{"COPY CAPTURE"};
+    juce::Label inputRoute;
     juce::ToggleButton rememberInputs{"Reconnect on launch"};
     juce::TextEditor traceText;
     InputPort simulated{*this};
@@ -67,9 +68,23 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
         const auto index=device.getSelectedItemIndex();
         return juce::isPositiveAndBelow(index,devices.size())?devices[index].identifier:juce::String{};
     }
-    void updateConnectButton(){
+    void refreshSelectedInput(){
         const auto id=selectedPort();
-        connect.setButtonText(findPort(id)?"DISCONNECT":wantsReconnect(id)?"CANCEL RECONNECT":"CONNECT");
+        const bool connected=findPort(id)!=nullptr;
+        const bool reconnecting=wantsReconnect(id);
+        connect.setButtonText(connected?"DISCONNECT":reconnecting?"CANCEL RECONNECT":"CONNECT");
+        juce::String text;
+        if(id.isNotEmpty()){
+            text=connected?"Connected":reconnecting?"Waiting to reconnect":"Disconnected";
+            juce::StringArray decks;
+            for(const auto deck:router.cdjDecksForInput(id))
+                decks.add(juce::String::charToString(static_cast<juce::juce_wchar>('A'+deck)));
+            if(!decks.isEmpty()){
+                text+=connected?"  |  CDJ ":"  |  Saved CDJ ";
+                text+=(decks.size()==1?"deck ":"decks ")+decks.joinIntoString(", ");
+            }
+        }
+        inputRoute.setText(text,juce::dontSendNotification);
     }
     bool wantsReconnect(const juce::String& id)const{
         return std::any_of(reconnectInputs.begin(),reconnectInputs.end(),[&](const auto& input){return input.identifier==id;});
@@ -113,7 +128,7 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
         if(selectedPort()==id)learning=0;
         ports.erase(found);
         if(ports.empty()&&captureTicket.load(std::memory_order_relaxed)!=0)finishCapture();
-        updateConnectButton();
+        refreshSelectedInput();
     }
     void forgetInput(const juce::String& id){
         for(int i=reconnectInputs.size();--i>=0;)
@@ -223,7 +238,7 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
     void timerCallback()override{
         reconcileInputs(juce::MidiInput::getAvailableDevices(),[this](const auto& info){return openInput(info);});
     }
-    void refreshTable(){table.updateContent();table.repaint();layerLabel.setText("LEFT "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+router.layers[0]))+" / RIGHT "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+router.layers[1])),juce::dontSendNotification);}
+    void refreshTable(){refreshSelectedInput();table.updateContent();table.repaint();layerLabel.setText("LEFT "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+router.layers[0]))+" / RIGHT "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+router.layers[1])),juce::dontSendNotification);}
     void saveProfile(const juce::var& profile){
         if(profileFile.getParentDirectory().createDirectory().failed())throw std::runtime_error("Could not create MIDI profile folder");
         juce::TemporaryFile temp(profileFile);
@@ -317,6 +332,8 @@ public:
     juce::Label status,layerLabel;
     juce::ListBox table;
     MidiPanel(){for(auto* c:std::initializer_list<juce::Component*>{&invert,&sensitivity,&sensitivityLabel,&pick,&inpulse,&clubProfile,&midiChannel,&addClubProfile,&device,&target,&mode,&scan,&connect,&learn,&learnModifier,&clearModifier,&remove,&importButton,&exportButton,&cancel,&layered,&name,&status,&layerLabel,&table,&monitor,&capture,&copyTrace,&traceText,&rememberInputs})addAndMakeVisible(c);
+        addAndMakeVisible(inputRoute);
+        inputRoute.setTitle("Selected MIDI input status");
         profileFile=profileDirectory().getChildFile("midi-v1.json");
         readRememberedInputs();
         if(profileFile.existsAsFile())try{router.load(readJson(profileFile));}catch(const std::exception& e){status.setText("Saved MIDI profile not loaded: "+juce::String(e.what()),juce::dontSendNotification);}
@@ -390,7 +407,7 @@ public:
                 status.setText(e.what(),juce::dontSendNotification);
             }
         };
-        device.onChange=[this]{learning=0;updateConnectButton();};
+        device.onChange=[this]{learning=0;refreshSelectedInput();};
         connect.onClick=[this]{
             const auto id=selectedPort();
             if(id.isEmpty()){status.setText("Select a MIDI input first",juce::dontSendNotification);return;}
@@ -405,7 +422,7 @@ public:
             if(!openInput(info)){status.setText("MIDI input could not open. Check whether another app is using it.",juce::dontSendNotification);return;}
             if(stableInputId(info))reconnectInputs.add(info);
             updateInputWatch();
-            updateConnectButton();
+            refreshSelectedInput();
             status.setText(juce::String(ports.size())+" inputs connected. Select an input to map or disconnect it.",juce::dontSendNotification);
             persistRememberedInputs();
         };
@@ -466,7 +483,7 @@ public:
         timerCallback();
     }
     void setDeviceChoices(const juce::Array<juce::MidiDeviceInfo>& choices){
-        if(devices==choices){updateConnectButton();return;}
+        if(devices==choices){refreshSelectedInput();return;}
         const auto selected=selectedPort();
         devices=choices;
         device.clear(juce::dontSendNotification);
@@ -478,7 +495,7 @@ public:
         }
         if(!devices.isEmpty())device.setSelectedId(selection,juce::dontSendNotification);
         if(selectedPort()!=selected)learning=0;
-        updateConnectButton();
+        refreshSelectedInput();
     }
     void disconnect(){
         stopTimer();
@@ -494,7 +511,7 @@ public:
         modifier.reset();
         modifierPort.clear();
         learnModifier.setButtonText("LEARN SHIFT");
-        updateConnectButton();
+        refreshSelectedInput();
         refreshTable();
     }
     void enqueue(const MidiPacket& p){simulated.enqueue(p);}
@@ -573,6 +590,7 @@ public:
     void paintListBoxItem(int row,juce::Graphics& g,int width,int height,bool selected)override{g.fillAll(juce::Colour(selected?0xff693b36:row%2?0xff1a1c1f:0xff131518));if(row<0||row>=getNumRows())return;const auto& b=router.bindings[static_cast<size_t>(row)];const auto* t=router.target(b.target);g.setColour(juce::Colours::white);g.drawText((t?t->label:b.target)+"   |   "+b.source.key()+"   "+b.mode+(b.inputId.isEmpty()?"   |   Default input":"   |   "+b.inputId)+(b.modifier?" + SHIFT":""),8,0,width-16,height,juce::Justification::centredLeft);}
     void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff101113));}
     void resized()override{auto r=getLocalBounds().reduced(12);auto line=r.removeFromTop(32);device.setBounds(line.removeFromLeft(315).reduced(2));scan.setBounds(line.removeFromLeft(85).reduced(2));connect.setBounds(line.removeFromLeft(110).reduced(2));pick.setBounds(line.removeFromLeft(160).reduced(2));inpulse.setBounds(line.removeFromLeft(170).reduced(2));
+        inputRoute.setBounds(r.removeFromTop(25).reduced(2,0));
         line=r.removeFromTop(32);
         clubProfile.setBounds(line.removeFromLeft(260).reduced(2));
         midiChannel.setBounds(line.removeFromLeft(150).reduced(2));

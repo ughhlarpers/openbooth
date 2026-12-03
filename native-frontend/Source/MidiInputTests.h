@@ -39,6 +39,7 @@ struct MidiInputTests {
         check("Deck A maps while preserving manual quantize",panel.router.bindings.size()==64&&panel.router.bindings[0].source.number==100);
         preset(2,2,2);
         check("Second CDJ adds mappings to deck B on channel 2",panel.router.bindings.size()==128);
+        check("Selected connected CDJ shows its assigned deck",panel.inputRoute.getText()=="Connected  |  CDJ deck B");
         send("left",{0,0,0x01,127});
         send("right",{0,1,0x17,127});
         send("right",{1,1,0x10,82});
@@ -210,6 +211,12 @@ struct MidiInputTests {
         send("right",{0,1,0x14,127});
         send("right",{0,1,0x1b,127});
         check("Occupied assignment swaps CDJ players",playsDeck("left",1)&&playsDeck("right",0));
+        const auto previousInput=panel.device.getSelectedId();
+        select(1);panel.device.onChange();
+        check("Selected player shows its reassigned deck",panel.inputRoute.getText()=="Connected  |  CDJ deck B");
+        select(2);panel.device.onChange();
+        check("Other player shows the reciprocal assignment",panel.inputRoute.getText()=="Connected  |  CDJ deck A");
+        select(previousInput);panel.device.onChange();
         check("Assignment releases the old jog without starting one on the new deck",
               !a.jog.active()&&!b.jog.active());
         const auto destinationRate=booth.rate[0].getValue();
@@ -598,6 +605,15 @@ struct MidiInputTests {
         panel.reconcileInputs({controller},open);
         auto* port=panel.findPort(controller.identifier);
         check("Polling a connected input never opens another handle",port&&openAttempts==1);
+        MidiBinding savedCdj;
+        savedCdj.target="d3@cdj-3000x:play";
+        savedCdj.source={0,0,99,0};
+        savedCdj.inputId=controller.identifier;
+        savedCdj.fixedDeck=true;
+        panel.router.bind(savedCdj);
+        panel.refreshTable();
+        check("Connected input shows all fixed decks for its selected port",
+              panel.inputRoute.getText()=="Connected  |  CDJ decks A, D");
         if(port){port->enqueue({1,0,20,110});panel.drain();}
         check("Banked level waits for pickup before unplug",bankedLevel.getValue()==.5);
         if(port){port->enqueue({0,0,6,127});panel.drain();}
@@ -606,7 +622,14 @@ struct MidiInputTests {
         check("Unplug releases held CUE and leaves a cancelable reconnect",
               wasHeld&&!a.cueHeld&&!a.playing&&panel.isTimerRunning()&&panel.ports.empty()
               &&panel.wantsReconnect(controller.identifier)&&panel.connect.getButtonText()=="CANCEL RECONNECT");
+        check("Missing input shows its deck as saved while waiting to reconnect",
+              panel.inputRoute.getText()=="Waiting to reconnect  |  Saved CDJ decks A, D");
         panel.reconcileInputs({sameName},open);
+        panel.device.setSelectedId(1,juce::dontSendNotification);
+        panel.device.onChange();
+        check("Identically named input shows its own disconnected state",panel.inputRoute.getText()=="Disconnected");
+        panel.device.setSelectedId(2,juce::dontSendNotification);
+        panel.device.onChange();
         check("Another device with the same name cannot receive the mappings",
               panel.ports.empty()&&openAttempts==1);
         panel.status.setText("Mapping another input",juce::dontSendNotification);
@@ -621,6 +644,8 @@ struct MidiInputTests {
         port=panel.findPort(controller.identifier);
         check("Returning input reopens exactly once with clean held state",
               port&&openAttempts==3&&!a.cueHeld&&!a.playing);
+        check("Returning input shows the active saved CDJ route",
+              panel.inputRoute.getText()=="Connected  |  CDJ decks A, D");
         if(port){port->enqueue({1,0,20,15});panel.drain();}
         check("Reconnected input keeps pending pickup without using its old position",bankedLevel.getValue()==.5);
         if(port){port->enqueue({1,0,20,90});panel.drain();}
