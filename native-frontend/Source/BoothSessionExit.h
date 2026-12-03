@@ -3,6 +3,7 @@
 // Already submitted musical commands keep their original native deadlines.
 bool Booth::leaveShared(){
     if(!shared||!shared->active())return true;
+    for(size_t i=0;i<4;++i)cancelLoadPreflight(i);
     for(size_t i=0;i<4;++i)if(decks[i].jog.active()||sharedJogBusy(i)||decks[i].cueHeld){status.setText("Release the platter and CUE before leaving the room",dontSendNotification);return false;}
     const bool hasSharedLoads=std::any_of(decks.begin(),decks.end(),[this](const Deck& d){const auto i=static_cast<int>(&d-decks.data());return shared->timelines.load(i).isObject();});
     if(sharedTrackMode()&&hasSharedLoads&&audioReady&&!shared->clock.synced()){status.setText("Wait for the session clock, or stop audio before leaving",dontSendNotification);return false;}
@@ -32,6 +33,8 @@ bool Booth::leaveShared(){
 
 bool Booth::enterRoom(const var& config){
     if(shared&&shared->active()){status.setText("Leave the current room before opening another",dontSendNotification);return false;}
+    for(const auto& d:decks)if(localOnlyM4a(d.track?d.track->source:File{})||localOnlyM4a(d.loadSource)){
+        status.setText("M4A is local-only; unload it before hosting or joining a room",dontSendNotification);return false;}
     for(const auto& d:decks)if(!d.analysisError.isEmpty()){status.setText("Track analysis failed - reload or unload that track before opening a room",dontSendNotification);return false;}
     for(const auto& d:decks)if(d.stagingSoloReplacement){status.setText("Wait for the replacement track before opening a room",dontSendNotification);return false;}
     for(const auto& d:decks)if(d.analysisInFlight||d.pendingAnalysis){status.setText("Wait for analysis and pause to apply timing before opening a room",dontSendNotification);return false;}
@@ -40,5 +43,6 @@ bool Booth::enterRoom(const var& config){
         status.setText("Pause decks and cancel queued actions before opening a room",dontSendNotification);return false;
     }
     auto request=config.clone();if(!request.isObject())return false;request.getDynamicObject()->setProperty("sharedTracks",true);
+    for(size_t i=0;i<4;++i)cancelLoadPreflight(i);
     try{startShared(request);return true;}catch(const std::exception& e){leaveShared();status.setText("Session: "+String(e.what()),dontSendNotification);return false;}
 }

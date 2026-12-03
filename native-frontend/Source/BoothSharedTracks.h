@@ -3,7 +3,9 @@
 String Booth::assetKey(const var& load){const auto id=load["identity"].toString(),analysis=load["analysisHash"].toString();return id.length()==64&&analysis.length()==64?id+":"+analysis:String{};}
 String Booth::loadStamp(const var& load){return load.isObject()?load["peer"].toString()+":"+String(static_cast<int64>(load["seq"])):String{};}
 void Booth::publishSharedTrack(size_t i){
-    if(!sharedTrackMode()||!decks[i].track)return;const auto track=decks[i].track;const auto token=decks[i].generation,epoch=sharedEpoch;const auto grid=decks[i].grid.value;const auto point=decks[i].cuePoint,pos=decks[i].currentPosition(),speed=decks[i].playbackRate;const auto loop=decks[i].loopRecord();Array<var> cues;
+    if(!sharedTrackMode()||!decks[i].track)return;
+    ++deckPublishCalls[i];
+    const auto track=decks[i].track;const auto token=decks[i].generation,epoch=sharedEpoch;const auto grid=decks[i].grid.value;const auto point=decks[i].cuePoint,pos=decks[i].currentPosition(),speed=decks[i].playbackRate;const auto loop=decks[i].loopRecord();Array<var> cues;
     for(size_t slot=0;slot<8;++slot)if(decks[i].wave.hotCues[slot]){const auto color=decks[i].hotColors[slot];auto cue=syzygy::object({{"hotCue",static_cast<int>(slot+1)},{"timeSec",*decks[i].wave.hotCues[slot]},{"comment",decks[i].hotLabels[slot]},{"color",syzygy::object({{"r",static_cast<int>(color.getRed())},{"g",static_cast<int>(color.getGreen())},{"b",static_cast<int>(color.getBlue())}})}});if(decks[i].hotLoopEnds[slot])cue.getDynamicObject()->setProperty("loopTimeSec",*decks[i].hotLoopEnds[slot]);cues.add(cue);}
     const auto root=tempRoot;status.setText("Sharing track analysis...",dontSendNotification);
     preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),i,track,token,epoch,grid,cues,point,pos,speed,loop,root]{
