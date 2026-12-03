@@ -77,13 +77,23 @@ bool hasUsbExport(const File& root){
     return false;
 }
 var libraryRead(const String& operation,const File& root,int id,const File& temporary,File source={},std::shared_ptr<std::atomic_bool> cancelled={},String contentId={}){
-    const auto out=temporary.getChildFile("library-"+Uuid().toString()+".json");
+    if(cancelled&&cancelled->load())throw std::runtime_error("Library read cancelled");
+    const TemporaryFile output(File{},temporary.getChildFile("library-"+Uuid().toString()+".json"));
+    const auto& out=output.getFile();
     StringArray args{nodeFile().getFullPathName(),resources().getChildFile(operation=="sources"||root.hasFileExtension("db")?"collection-library.mjs":"usb-library.mjs").getFullPathName(),operation,root.getFullPathName()};
     if(operation=="track")args.add(contentId.isEmpty()?String(id):contentId);else if(operation=="track-file")args.add(source.getFullPathName());args.add(out.getFullPathName());ChildProcess child;
     if(!child.start(args,ChildProcess::wantStdErr))throw std::runtime_error("Cannot start library reader");
-    const auto started=Time::getMillisecondCounterHiRes();while(!child.waitForProcessToFinish(50))if((cancelled&&cancelled->load())||Time::getMillisecondCounterHiRes()-started>30000){child.kill();throw std::runtime_error("Library read cancelled or timed out");}
+    const auto started=Time::getMillisecondCounterHiRes();
+    while(!child.waitForProcessToFinish(50)){
+        if((cancelled&&cancelled->load())||Time::getMillisecondCounterHiRes()-started>30000){
+            child.kill();
+            child.waitForProcessToFinish(1000);
+            throw std::runtime_error("Library read cancelled or timed out");
+        }
+    }
+    if(cancelled&&cancelled->load())throw std::runtime_error("Library read cancelled");
     if(child.getExitCode()!=0)throw std::runtime_error(("Library read failed: "+child.readAllProcessOutput().substring(0,1500)).toStdString());
-    const auto data=syzygy::readJson(out);out.deleteFile();return data;
+    return syzygy::readJson(out);
 }
 var usbPreparationForFile(const File& file,const File& temporary,const std::shared_ptr<std::atomic_bool>& cancelled){
     auto volume=file;
@@ -963,6 +973,7 @@ public:
     bool silentLiveCheck=false;
     int focused=0;
     uint64_t libraryGeneration=0;
+    std::shared_ptr<std::atomic_bool> libraryCatalogueCancel;
     uint64_t transportCommands=0;
     double audioStarted=0;
     // Opening/buffering intent is local, not a musical event. Publish only
@@ -1212,6 +1223,7 @@ public:
     ~Booth() override {
         cancelRoomEntry();
         libraryWatch.stopTimer();
+        if(libraryCatalogueCancel)libraryCatalogueCancel->store(true);
         quantizationSaveTimer.stopTimer();if(quantizationSaveTimer.action)quantizationSaveTimer.action();
 
         for(auto& [key,asset]:sharedAssets)if(asset.cancel)asset.cancel->store(true);
@@ -1677,16 +1689,30 @@ public:
             for(const auto& root:File("/Volumes").findChildFiles(File::findDirectories,false))if(hasUsbExport(root))matches.push_back(root);
            #endif
             MessageManager::callAsync([safe,matches=std::move(matches)]()mutable{if(safe)safe->applyDiscoveredLibrarySources(std::move(matches));});}),true);}
-    void openUsb(const File& root,bool preserve=false){const auto generation=++libraryGeneration;const auto temporary=tempRoot;libraryReadPending=true;libraryWatch.stopTimer();
+    void openUsb(const File& root,bool preserve=false){
+        if(libraryCatalogueCancel)libraryCatalogueCancel->store(true);
+        const auto cancel=libraryCatalogueCancel=std::make_shared<std::atomic_bool>(false);
+        const auto generation=++libraryGeneration;
+        const auto temporary=tempRoot;
+        libraryReadPending=true;
+        libraryWatch.stopTimer();
         preserve=preserve&&library.catalogueMatches(root);
         if(!preserve)library.setCatalog({});
         library.status.setText("Reading rekordbox playlists...",dontSendNotification);
-        jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),generation,root,temporary,preserve,cancel=closing]{var data;String error;const auto stamp=collectionFileStamp(root);
+        jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),generation,root,temporary,preserve,cancel]{
+            if(cancel->load())return;
+            var data;String error;const auto stamp=collectionFileStamp(root);
             using PreparedIndex=std::pair<std::vector<juce::String>,std::unordered_map<int,int>>;
             auto prepared=std::make_shared<PreparedIndex>();
-            try{data=libraryRead("catalog",root,0,temporary,{},cancel);syzygy::UsbBrowser::buildIndex(data,prepared->first,prepared->second);}catch(const std::exception& e){error=e.what();}
-            MessageManager::callAsync([safe,generation,root,data,error,stamp,preserve,prepared]{
-                if(!safe||safe->libraryGeneration!=generation)return;
+            try{
+                data=libraryRead("catalog",root,0,temporary,{},cancel);
+                if(cancel->load())return;
+                syzygy::UsbBrowser::buildIndex(data,prepared->first,prepared->second);
+            }catch(const std::exception& e){error=e.what();}
+            if(cancel->load())return;
+            MessageManager::callAsync([safe,generation,root,data,error,stamp,preserve,prepared,cancel]{
+                if(!safe||cancel->load()||safe->libraryGeneration!=generation)return;
+                safe->libraryCatalogueCancel.reset();
                 safe->libraryReadPending=false;
                 if(safe->library.selectedSource()==root){
                     safe->libraryLoadedStamp=stamp;
