@@ -5,8 +5,14 @@ Measures common-time native feedback, never recording start offsets or DACs.
 import argparse,array,hashlib,json,math,os,pathlib,struct,subprocess,time,wave
 
 p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path)
-a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
-clients={};commands={};evidence={};alignments={};service=None
+p.add_argument('--source-software',action='store_true',help='Use the compiled-in engine with no physical audio device')
+p.add_argument('--relay',action='store_true',help='Disable native direct peers in the local software-audio room')
+a=p.parse_args();exe=a.exe.resolve(strict=True);out=a.out.resolve()
+if a.relay and not a.source_software:p.error('--relay requires --source-software')
+if a.source_software and exe.with_name('syzygy-engine-x64.exe').exists():p.error('Use an isolated source-only runtime')
+out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
+expected_path='relay' if a.relay else 'direct'
+clients={};commands={};evidence={};alignments={};programme_windows={};service=None
 sources=[]
 for i in range(4):
  source=out/('track-'+str(i)+'.wav');cycle=b''.join(struct.pack('<hh',int(9000*math.sin(2*math.pi*(220+i*110)*j/24000)),int(7000*math.sin(2*math.pi*(330+i*110)*j/24000))) for j in range(24000))
@@ -34,10 +40,16 @@ def wait(test,label,seconds=15):
   time.sleep(.025)
  raise AssertionError('Timed out: '+label)
 def command(n,data,ack=True):
- commands[n].append(dict(id=len(commands[n])+1,command=data));target=out/(n+'.commands.json');temporary=target.with_suffix('.tmp');temporary.write_text(json.dumps(commands[n]));os.replace(temporary,target)
+ commands[n].append(dict(id=len(commands[n])+1,command=data));target=out/(n+'.commands.json');temporary=target.with_suffix('.tmp');temporary.write_text(json.dumps(commands[n]))
+ end=time.monotonic()+2
+ while True:
+  try:os.replace(temporary,target);break
+  except PermissionError:
+   if time.monotonic()>end:raise
+   time.sleep(.01)
  if ack:wait(lambda:report(n)['commandId']>=len(commands[n]),n+' input acknowledgement')
 def launch(n,mode,code=None):
- config=out/(n+'.config.json');config.write_text(json.dumps(dict(service=url,mode=mode,code=code,peer=n*4,name='Test '+n,durationMs=100000,sharedTracks=True,iceServers=[])));commands[n]=[]
+ config=out/(n+'.config.json');config.write_text(json.dumps(dict(service=url,mode=mode,code=code,peer=n*4,name='Test '+n,durationMs=100000,sharedTracks=True,iceServers=[],sourceSoftware=a.source_software,sourceDirect=not a.relay)));commands[n]=[]
  clients[n]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(n+'.json'))],env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(n+'-profile'))},creationflags=subprocess.CREATE_NO_WINDOW)
  wait(lambda:report(n)['audioReady'] and report(n)['recording'] and state(n)['phase']=='joined',n+' launch')
 def capture(label,names):evidence[label]={n:report(n) for n in names};print('PASS',label,flush=True)
@@ -63,6 +75,13 @@ def alignment(label,names):
   for n in names:assert len({r['points'][i][n]['rawHostNs'] for r in rows})>=3,'Not enough distinct render feedback'
  print('PASS',label,'maximum native-feedback difference ms',maximum,flush=True)
 def programme(label,names):
+ if a.source_software:
+  starts={n:report(n)['recordingReport']['acceptedFrames'] for n in names}
+  assert all(report(n)['recording'] and all(d['nativePlaying'] for d in report(n)['decks']) for n in names)
+  wait(lambda:all(report(n)['recordingReport']['acceptedFrames']>=starts[n]+19200 for n in names),'programme frames '+label)
+  programme_windows[label]={n:(starts[n],starts[n]+19200) for n in names}
+  capture(label,names)
+  return
  for n in names:command(n,dict(t='begin-capture'))
  time.sleep(.4)
  for n in names:command(n,dict(t='finish-capture'))
@@ -73,8 +92,8 @@ try:
  service=subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs'),'--four-dj'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW)
  url=json.loads(service.stdout.readline())['url'];launch('a','host');code=state('a')['room']
  for n in 'bcd':launch(n,'join',code)
- names=list('abcd');wait(lambda:all(state(n)['compatiblePeers']==3 and state(n)['clockSettled'] and state(n)['transportPath']=='direct' for n in names),'four direct peers')
- capture('fourNativeDirectMembers',names)
+ names=list('abcd');wait(lambda:all(state(n)['compatiblePeers']==3 and state(n)['clockSettled'] and state(n)['transportPath']==expected_path for n in names),'four native '+expected_path+' peers')
+ capture('fourNativeMembers',names)
  for i,n in enumerate(names):command(n,dict(t='load',deck=i,source=str(sources[i]),preparation={**prepared,'title':'Four-DJ track '+str(i)}),ack=False)
  wait(lambda:all(all(d['ready'] for d in report(n)['decks']) for n in names),'sixteen ready native deck instances',30)
  for n in names:
@@ -94,17 +113,27 @@ try:
  command('c',dict(t='grid-input',deck=2,action='later'));wait(lambda:all(abs(deck(n,2)['gridOrigin']-.001)<1e-6 for n in names),'shared live grid')
  command('d',dict(t='master-tempo',deck=3,on=False));wait(lambda:all(not deck(n,3)['masterTempo'] for n in names),'shared master tempo')
  command('b',dict(t='color-param',value=.4));wait(lambda:all(abs(report(n)['colorControls']['scfx.param']-.4)<.001 for n in names),'shared color parameter')
- command('a',dict(t='monitor',field='master',value=.65));command('a',dict(t='monitor',field='phones',value=.25))
- assert report('a')['master']==.65 and report('a')['phonesLevel']==.25 and all(not any(report(n)['privateCue']) and report(n)['phonesLevel']==.7 and report(n)['master']==.8 for n in 'bcd')
+ private_fields=('master','phonesLevel','phonesMix','privateCue')
+ before={n:{k:report(n)[k] for k in private_fields} for n in 'bcd'}
+ local_master=0 if a.source_software else .65
+ if not a.source_software:command('a',dict(t='monitor',field='master',value=local_master))
+ command('a',dict(t='monitor',field='phones',value=.25))
+ command('a',dict(t='monitor',field='cue',deck=0,on=True))
+ wait(lambda:report('a')['master']==local_master and report('a')['phonesLevel']==.25 and report('a')['privateCue'][0],'local monitoring settings')
+ assert all({k:report(n)[k] for k in private_fields}==before[n] for n in 'bcd')
  capture('sharedEditsPrivateMonitoringValues',names)
  for i,n in enumerate(names):command(n,dict(t='quantize',deck=i,on=False));command(n,dict(t='play',deck=i))
  wait(lambda:all(all(d['nativePlaying'] for d in report(n)['decks']) for n in names),'four playing decks');command('d',dict(t='hot',deck=0,slot=0));wait(lambda:all(deck(n)['rawPosition']>=6. for n in names),'fourth DJ shared hot-cue trigger');time.sleep(.8);alignment('steadyFourClients',names);programme('fourIndependentProgrammeCaptures',names)
- command('d',dict(t='reconnect'));wait(lambda:state('d')['phase']=='reconnecting','reconnect starts');wait(lambda:all(state(n)['compatiblePeers']==3 and state(n)['clockSettled'] for n in names),'four-peer recovery');time.sleep(.8);alignment('reconnectedFourClients',names);capture('reconnectRetainsState',names)
+ command('d',dict(t='reconnect'));wait(lambda:state('d')['phase']=='reconnecting','reconnect starts');wait(lambda:all(state(n)['compatiblePeers']==3 and state(n)['clockSettled'] and state(n)['transportPath']==expected_path for n in names),'four-peer recovery');time.sleep(.8);alignment('reconnectedFourClients',names);capture('reconnectRetainsState',names)
  command('a',dict(t='disconnect'));survivors=list('bcd');wait(lambda:all(state(n)['authority']=='bbbb' and state(n)['compatiblePeers']==2 for n in survivors),'host succession')
- launch('e','join',code);names=list('bcde');wait(lambda:all(all(d['ready'] and d['nativePlaying'] for d in report(n)['decks']) and state(n)['compatiblePeers']==3 and state(n)['clockSettled'] for n in names),'replacement fourth DJ cached source recovery',30)
+ launch('e','join',code);names=list('bcde');wait(lambda:all(all(d['ready'] and d['nativePlaying'] for d in report(n)['decks']) and state(n)['compatiblePeers']==3 and state(n)['clockSettled'] and state(n)['transportPath']==expected_path for n in names),'replacement fourth DJ cached source recovery',30)
  assert all(deck('e',i)['sharedAnalysis'] and deck('e',i)['identity']==digests[i] for i in range(4));assert deck('e')['cueBank'][0]['comment']=='Edited d' and report('e')['privateCue']==[False]*4
  command('e',dict(t='ui-control',path='ch3.eqLo',value=.44));wait(lambda:same_control('ch3.eqLo',.44,names),'new fourth DJ edits mixer');time.sleep(.8);alignment('successorFourClients',names);programme('successorProgrammeCaptures',names);capture('hostGoneReplacementFourthDj',names)
- for n in clients:assert not report(n)['errors'] and report(n)['mainsPeak']==0
+ for n in clients:
+  r=report(n)
+  assert not r['errors'] and r['mainsPeak']==0
+  if a.source_software:assert r['sourceSoftware'] is True and r['audioDeviceOpened'] is False and r['engineSimulation'] is False
+ window_rms={label:{} for label in programme_windows}
  for n,proc in clients.items():
   assert proc.wait(timeout=110)==0
   r=report(n);assert r['status']=='CAPTURED' and r['recordingReport']['status']=='PASS' and r['recordingReport']['droppedFrames']==0
@@ -112,8 +141,16 @@ try:
   while at+8<=len(data):key,size=struct.unpack_from('<4sI',data,at);chunks[key]=data[at+8:at+8+size];at+=8+size+(size&1)
   samples=array.array('f');samples.frombytes(chunks[b'data']);assert len(samples)>48000 and all(math.isfinite(v) for v in samples) and max(abs(v) for v in samples)>.01
   assert r['recordingReport']['acceptedFrames']==r['recordingReport']['writtenFrames']==len(samples)//2
+  for label,windows in programme_windows.items():
+   if n not in windows:continue
+   begin,end=windows[n]
+   assert 0<=begin<end<=len(samples)//2
+   stereo=samples[2*begin:2*end]
+   rms=[math.sqrt(math.fsum(v*v for v in stereo[channel::2])/(end-begin)) for channel in range(2)]
+   assert min(rms)>.005,(label,n,rms)
+   window_rms[label][n]=rms
  assert [hashlib.sha256(s.read_bytes()).hexdigest() for s in sources]==digests
- (out/'result.json').write_text(json.dumps(dict(status='PASS',checks=list(evidence),alignmentMaxMs={k:max(max(r['differenceMs']) for r in rows) for k,rows in alignments.items()},recordings=len(clients),scope='Four simultaneous actual native Windows booths; local direct mesh, four-deck background transfer/playback, common-time native feedback, independent recordings and host succession/replacement. All hardware mains muted. Stereo test output: private monitor values checked, not physical multichannel CUE. Same PC; no WAN, DAC/listening, Mac, hardware or scalability performance claim.'),indent=2));print('ALL PASS',flush=True)
+ (out/'result.json').write_text(json.dumps(dict(status='PASS',checks=list(evidence),alignmentMaxMs={k:max(max(r['differenceMs']) for r in rows) for k,rows in alignments.items()},recordings=len(clients),programmeWindowRms=window_rms,transport=expected_path,sourceSoftware=a.source_software,scope='Four simultaneous native Windows booths on one PC; four-deck transfer/playback, common-time native feedback, independent recordings, host succession and replacement. Software audio without physical devices.' if a.source_software else 'Four simultaneous native Windows booths on one PC; native test output with muted mains. No listening or hardware acceptance.'),indent=2));print('ALL PASS',flush=True)
 except Exception as error:
  (out/'result.json').write_text(json.dumps(dict(status='FAIL',error=str(error),checks=list(evidence)),indent=2));raise
 finally:
