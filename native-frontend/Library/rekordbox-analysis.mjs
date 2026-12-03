@@ -349,4 +349,28 @@ function O2(e) {
     downbeats: i
   }
 }
-export {yn,rf,O2,g2};
+function readPreparedBeatGrid(beats, skew) {
+  const unavailable = {prepared: false, bpm: 0, firstBeatSec: 0, variable: false, beats: []};
+  if (beats.length < 2 || beats.length > 500000) return unavailable;
+  let previous = -1;
+  for (const beat of beats) {
+    if (beat.timeMs <= previous || beat.timeMs > 86400000 || beat.tempo < 2000 || beat.tempo > 40000)
+      return unavailable;
+    previous = beat.timeMs;
+  }
+  const grid = O2(beats);
+  if (grid.bpm < 20 || grid.bpm > 400) return unavailable;
+  const firstBeatSec = rf(beats[0].timeMs / 1000, beats[0].beatNumber, grid.bpm, skew);
+  const mapped = [];
+  for (const beat of beats) {
+    const timeSec = Math.max(0, beat.timeMs / 1000 - skew);
+    // Decoder delay can move multiple otherwise valid beats before sample
+    // zero. Retain one at the boundary instead of importing duplicate times.
+    if (timeSec === 0 && mapped.length) continue;
+    mapped.push({...beat, timeSec});
+  }
+  if (mapped.length < 2 || !Number.isFinite(firstBeatSec) || Math.abs(firstBeatSec) > 86400)
+    return unavailable;
+  return {prepared: true, bpm: grid.bpm, firstBeatSec, variable: grid.variable, beats: mapped};
+}
+export {yn,rf,O2,g2,readPreparedBeatGrid};

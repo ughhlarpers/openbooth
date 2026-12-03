@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {readMasterDbWithWal,readPlainMasterDb} from './collection-db.mjs';
 import {collectionCueColor} from './collection-colors.mjs';
-import {yn,rf,O2,g2} from './rekordbox-analysis.mjs';
+import {yn,g2,readPreparedBeatGrid} from './rekordbox-analysis.mjs';
 
 const MAX_DB=256*1024*1024,MAX_WAL=128*1024*1024;
 const plain=Buffer.from('SQLite format 3\0');
@@ -69,10 +69,9 @@ export async function collectionTrack(database,contentId,{options}={}){
     const file=await under(root,track.analyzePath.replace(/\.(DAT|EXT|2EX)$/i,extension));const bytes=await readBounded(file,64*1024*1024);analysis=yn(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),analysis??undefined);found=true;
   }catch(e){if(e.code!=='ENOENT')analysisError=e.message;}if(found)break;}
   let skew=0;if(/\.mp3$/i.test(audio)){const file=await fs.open(audio,'r');try{const header=Buffer.alloc(Math.min((await file.stat()).size,2*1024*1024));await file.read(header,0,header.length,0);skew=g2(header.buffer.slice(header.byteOffset,header.byteOffset+header.byteLength));}finally{await file.close();}}
-  const beats=analysis?.beats??[],grid=O2(beats),prepared=beats.length>1&&grid.bpm>=20&&grid.bpm<=400;
   const analyzedCues=(analysis?.hotCues??[]).map(c=>({...c,timeSec:Math.max(0,c.timeMs/1000-skew),...(c.type===2&&c.loopTimeMs!=null?{loopTimeSec:Math.max(0,c.loopTimeMs/1000-skew)}:{})}));
   // The live database is authoritative for stored cue edits/deletions. Keep its
   // positions in the same decoder-relative timebase as exported analysis.
   const hotCues=catalog.cueTablePresent?track.cues.filter(c=>c.slot>=0&&c.slot<8).map(c=>({hotCue:c.slot+1,timeSec:Math.max(0,c.inMs/1000-skew),color:collectionCueColor(c.colorCode),comment:c.comment??'',colorCode:c.colorCode??0,...(c.outMs!=null?{loopTimeSec:Math.max(0,c.outMs/1000-skew)}:{})})):analyzedCues;
-  return {...track,audio,skew,analysisError,sourceKind:'collection',sourceStamp:catalog.sourceStamp,prepared,bpm:prepared?grid.bpm:0,firstBeatSec:prepared?rf(beats[0].timeMs/1000,beats[0].beatNumber,grid.bpm,skew):0,variable:prepared&&grid.variable,beats:prepared?beats.map(b=>({...b,timeSec:Math.max(0,b.timeMs/1000-skew)})):[],hotCues,threeBand:analysis?.waveform3Band?Buffer.from(analysis.waveform3Band).toString('base64'):'',rgb:analysis?.waveformColorDetail?Buffer.from(analysis.waveformColorDetail).toString('base64'):''};
+  return {...track,audio,skew,analysisError,sourceKind:'collection',sourceStamp:catalog.sourceStamp,...readPreparedBeatGrid(analysis?.beats??[],skew),hotCues,threeBand:analysis?.waveform3Band?Buffer.from(analysis.waveform3Band).toString('base64'):'',rgb:analysis?.waveformColorDetail?Buffer.from(analysis.waveformColorDetail).toString('base64'):''};
 }
