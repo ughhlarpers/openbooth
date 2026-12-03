@@ -17,6 +17,7 @@ p.add_argument('--retry-transfer',action='store_true',help='Interrupt and retry 
 first_encoding=p.add_mutually_exclusive_group()
 first_encoding.add_argument('--mp3-encoder',type=pathlib.Path,help='Use FFmpeg to encode the synthetic first track as MP3')
 first_encoding.add_argument('--m4a-encoder',type=pathlib.Path,help='Use FFmpeg to encode an M4A fixture, then test a lossless WAV copy over the existing room protocol')
+first_encoding.add_argument('--m4a-room-load',type=pathlib.Path,help='Use FFmpeg to encode an M4A and load the original in the room')
 p.add_argument('--stream-decoder',type=pathlib.Path,help='Use this FFmpeg executable to verify independent local feeds during shared playback')
 p.add_argument('--crossfader',action='store_true',help='Check shared post-fader programme routing in both recordings')
 p.add_argument('--legacy-crossfader-peer',type=pathlib.Path,help='Check bypass with an earlier source-only desktop as guest')
@@ -28,8 +29,10 @@ if a.direct and not a.source_software:p.error('--direct requires --source-softwa
 if a.retry_transfer and not a.source_software:p.error('--retry-transfer requires --source-software')
 if a.stream_decoder and not a.source_software:p.error('--stream-decoder requires --source-software')
 if a.crossfader and not a.source_software:p.error('--crossfader requires --source-software')
-if a.m4a_encoder and (os.name!='nt' or not a.source_software or a.legacy_crossfader_peer):
- p.error('--m4a-encoder requires two current Windows source-only clients')
+m4a_encoder=a.m4a_encoder or a.m4a_room_load
+load_original_m4a=bool(a.m4a_room_load)
+if m4a_encoder and (os.name!='nt' or not a.source_software or a.legacy_crossfader_peer):
+ p.error('M4A acceptance requires two current Windows source-only clients')
 if a.legacy_crossfader_peer and not a.crossfader:p.error('--legacy-crossfader-peer requires --crossfader')
 crossfader_check=a.crossfader
 legacy_guest=a.legacy_crossfader_peer.resolve(strict=True) if a.legacy_crossfader_peer else None
@@ -47,9 +50,9 @@ if a.mp3_encoder:
  source=reference.with_suffix('.mp3')
  subprocess.run([str(a.mp3_encoder.resolve(strict=True)),'-nostdin','-v','error','-i',str(reference),
                  '-c:a','libmp3lame','-b:a','128k',str(source)],check=True,timeout=30)
-if a.m4a_encoder:
+if m4a_encoder:
  encoded=reference.with_suffix('.m4a')
- subprocess.run([str(a.m4a_encoder.resolve(strict=True)),'-nostdin','-v','error','-i',str(reference),
+ subprocess.run([str(m4a_encoder.resolve(strict=True)),'-nostdin','-v','error','-i',str(reference),
                  '-c:a','aac','-b:a','128k',str(encoded)],check=True,timeout=30)
  source=out/'m4a-canonical.wav'
  canonical=canonical_wave(exe,encoded,source)
@@ -91,7 +94,7 @@ def launch(name,mode,code=None):
  config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'peer':name*4,'name':name,'durationMs':40000,'sharedTracks':True,**({'sourceSoftware':True,'sourceDirect':direct,'sourceMeasuredCallback':measured_callback} if source_software else {})}));commands[name]=[]
  runtime=legacy_guest if name=='b' and legacy_guest else exe
  environment={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))}
- if canonical is not None:environment['SYZYGY_DISABLE_MEDIA_FOUNDATION']='1'
+ if canonical is not None and (not load_original_m4a or name!='a'):environment['SYZYGY_DISABLE_MEDIA_FOUNDATION']='1'
  clients[name]=subprocess.Popen([str(runtime),'--shared-mixer-probe',str(config),str(out/(name+'.json'))],env=environment,creationflags=process_flags)
  wait(lambda:report(name).get('audioReady') and report(name).get('recording') and state(name)['phase']=='joined')
 def capture_marks(playing=True):
@@ -260,7 +263,7 @@ try:
  if retry_transfer:
   command('b',{'t':'simulate-receive-failure','deck':0})
   wait(lambda:report('b')['commandId']==len(commands['b']))
- command('a',{'t':'load','deck':0,'source':str(source)})
+ command('a',{'t':'load','deck':0,'source':str(encoded if load_original_m4a else source)})
  if retry_transfer:
   wait(lambda:deck('b')['retryVisible'] and 'Interrupted receiving fixture' in deck('b')['status'])
   evidence['failedFirstTransfer']=deck('b')
@@ -430,7 +433,8 @@ try:
   result['firstTrackSHA256']=identity
  if canonical is not None:
   result['canonicalWave']=canonical
-  result['checks'].append('sender M4A decode round-trips through IEEE Float32 WAV sample-for-sample and the room clients play it without Media Foundation')
+  result['loadedOriginalM4a']=load_original_m4a
+  result['checks'].append('sender M4A decode round-trips through IEEE Float32 WAV sample-for-sample and the guest plays it without Media Foundation')
  if retry_transfer:
   result['checks'].append('transfer failure exposes Retry and recovery preserves shared journals')
  if stream_decoder:

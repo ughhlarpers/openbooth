@@ -1,12 +1,15 @@
-"""Two actual native clients: local M4A selection must not disturb a room deck.
+"""Two actual native clients: failed M4A conversion must preserve a room deck.
 
 The library reader is replaced by a frozen-id test preparation so the test can
 make the catalog path missing or misleading while the resolved audio is M4A.
 No audio/MIDI devices or shared playback alignment are claimed.
 """
 import argparse,base64,hashlib,json,math,os,pathlib,struct,subprocess,time,wave
+from canonical_wave_fixture import canonical_wave
 
-p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);p.add_argument('--source-software',action='store_true');a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);p.add_argument('--source-software',action='store_true')
+p.add_argument('--valid-m4a',type=pathlib.Path,help='Exercise a valid M4A replacement from the library')
+a=p.parse_args()
 exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
 
 def wav(name,seconds,base):
@@ -18,7 +21,7 @@ def wav(name,seconds,base):
     with wave.open(str(path),'wb') as f:f.setnchannels(2);f.setsampwidth(2);f.setframerate(24000);f.writeframes(samples)
     return path
 original=wav('original',8,110);replacement=wav('replacement',6,220);third=wav('third',7,330)
-m4a=out/'resolved-local.m4a';m4a.write_bytes(b'local-only m4a fixture; extension decides admission')
+m4a=out/'resolved-local.m4a';m4a.write_bytes(b'invalid M4A conversion fixture')
 
 def preparation(track,title):
     return {'audio':str(track),'prepared':True,'bpm':124.,'firstBeatSec':.125,'key':'6A','title':title,'variable':False,'beats':[],
@@ -30,6 +33,11 @@ preparations={'7':{'contentId':'m4a-7','preparation':preparation(m4a,'Resolved l
     '8':{'contentId':'wav-8','preparation':preparation(replacement,'Valid replacement')},
     '9':{'contentId':'wav-9','preparation':preparation(third,'Valid superseding replacement')},
     '10':{'contentId':'wav-10','preparation':preparation(out/'no-longer-present.wav','Missing WAV')}}
+valid=None
+if a.valid_m4a:
+    path=a.valid_m4a.resolve(strict=True)
+    valid=canonical_wave(exe,path,out/'expected-room.wav')
+    preparations['11']={'contentId':'m4a-11','preparation':preparation(path,'Prepared M4A')}
 identities={path:hashlib.sha256(path.read_bytes()).hexdigest() for path in (original,replacement,third)}
 
 service=subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs')],
@@ -69,8 +77,10 @@ def launch(name,mode,code=None):
     config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'name':name,
         'peer':name*4,'durationMs':35000,'sharedTracks':True,'deviceFreeIpc':True,
         'sourceSoftware':a.source_software,'sourceDirect':False}),encoding='utf-8')
+    environment={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))}
+    if valid and name=='b':environment['SYZYGY_DISABLE_MEDIA_FOUNDATION']='1'
     commands[name]=[];clients[name]=subprocess.Popen([str(exe),'--shared-mixer-probe',str(config),str(out/(name+'.json'))],
-        env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))},creationflags=subprocess.CREATE_NO_WINDOW)
+        env=environment,creationflags=subprocess.CREATE_NO_WINDOW)
     wait(lambda:report(name).get('decks') and state(name)['phase']=='joined' and report(name)['audioReady'])
     return state(name)
 
@@ -98,17 +108,19 @@ try:
     command('a',{'t':'library-load','deck':0,'root':usb_root,'id':7,'contentId':'m4a-7'})
     wait(lambda:report('a')['decks'][0]['preflightStarts']==before['a']['preflightStarts']+1)
     # The catalogue moves on while the frozen selection resolves. It must not
-    # change the selected id/path or let the M4A through.
+    # change the selected id/path or let the malformed M4A through.
     command('a',{'t':'library-catalog','catalog':{'tracks':[{**catalog['tracks'][1],'filePath':'Contents/stale-hint.m4a'}]}})
     command('a',{'t':'library-unhold'})
     command('a',{'t':'library-release'})
-    wait(lambda:'M4A is local-only' in report('a')['message']);time.sleep(.4)
+    wait(lambda:'Cannot prepare M4A for the room' in report('a')['message']);time.sleep(.4)
     after={n:deck(n) for n in clients}
     for n in clients:
         for key in ('identity','nativeTrackId','position','transportAtNow','gridBpm','gridOrigin','cueBank','unloadCalls','uploadCalls','publishCalls','loadSource'):
             assert after[n][key]==before[n][key],(n,key,before[n][key],after[n][key])
         assert len(events(n))==before_events[n]
-    evidence['RejectedLocalM4A']={'status':report('a')['message'],'before':before,'after':after}
+    scratch=pathlib.Path(report('a')['temporaryDirectory'])
+    assert not list(scratch.glob('room-wave*.tmp')) and not list(scratch.glob('room-audio*.wav'))
+    evidence['RejectedMalformedM4A']={'status':report('a')['message'],'before':before,'after':after}
 
     command('a',{'t':'library-load','deck':0,'root':usb_root,'id':10,'contentId':'wav-10'})
     wait(lambda:'no longer available' in report('a')['message'])
@@ -155,6 +167,21 @@ try:
     wait(lambda:all(not report(n)['decks'][0]['identity'] for n in clients));time.sleep(.5)
     assert all(not report(n)['decks'][0]['identity'] for n in clients)
     evidence['CancelledPreflight']={'before':cancel_before,'decks':{n:deck(n) for n in clients}}
+
+    if valid:
+        command('a',{'t':'library-load','deck':0,'root':usb_root,'id':11,'contentId':'m4a-11'})
+        wait(lambda:all(report(n)['decks'][0]['ready'] and
+                        deck(n)['identity']==valid['audioIdentity'] for n in clients),20)
+        prepared={n:report(n)['decks'][0] for n in clients}
+        assert all(row['prepared'] and row['cueA']==1.0 and
+                   row['gridBpm']==124 and row['gridOrigin']==.125 for row in prepared.values()),prepared
+        assert prepared['a']['analysisHash']==prepared['b']['analysisHash']
+        evidence['ValidLibraryM4A']={'canonical':valid,'decks':prepared}
+        room_copy,=scratch.glob('room-audio*.wav')
+        assert hashlib.sha256(room_copy.read_bytes()).hexdigest()==valid['audioIdentity']
+        command('a',{'t':'unload','deck':0})
+        wait(lambda:all(not deck(n)['identity'] for n in clients) and not room_copy.exists())
+        evidence['TemporaryM4aRemovedOnUnload']=True
 
     for proc in clients.values():assert proc.wait(timeout=40)==0
     for n in clients:
