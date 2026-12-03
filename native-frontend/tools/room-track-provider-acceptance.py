@@ -65,7 +65,10 @@ def main():
             assert acquired["sharedAnalysis"] and not acquired["analysisWorker"]
             assert acquired["analysisHash"] == original["analysisHash"]
             assert acquired["gridBpm"] == 123.0 and acquired["cueBank"][0]["comment"] == "Shared cue"
-            events = guest.report()["transferEvents"]
+            snapshot = guest.report()
+            assert snapshot["sourceSoftware"] and not snapshot["audioDeviceOpened"]
+            assert snapshot["session"]["transportPath"] == ("direct" if args.direct else "relay")
+            events = snapshot["transferEvents"]
             received = next(event for event in events if event["t"] == "track-ready" and
                             event["identity"] == acquired["identity"])
             assert received["from"] == "cccc" and not received["cached"]

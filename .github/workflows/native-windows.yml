@@ -185,6 +185,8 @@ jobs:
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           python native-frontend/tools/four-dj-acceptance.py --exe "$exe" --out ci-evidence/four-dj --source-software --relay --verify-private-cue
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python native-frontend/tools/room-track-provider-acceptance.py --exe "$exe" --out ci-evidence/room-track-provider
           exit $LASTEXITCODE
       - name: Check native peer setup and reconnect ordering
         run: node --test native-frontend/Network/direct-room.test.mjs
@@ -219,4 +221,5 @@ jobs:
             ci-evidence/fallback-variable-room/result.json
             ci-evidence/room-analysis/result.json
             ci-evidence/four-dj/result.json
+            ci-evidence/room-track-provider/result.json
           retention-days: 7
