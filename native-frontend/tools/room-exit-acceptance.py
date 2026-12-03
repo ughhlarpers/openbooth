@@ -1,5 +1,5 @@
 """Exercise the desktop room exit workflow with native playback."""
-import argparse,array,base64,json,math,os,pathlib,shutil,struct,subprocess,tempfile,time,wave
+import argparse,array,base64,hashlib,json,math,os,pathlib,shutil,struct,subprocess,tempfile,time,wave
 p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path);p.add_argument('--replace-future-loop',action='store_true');p.add_argument("--source-software", action="store_true", help="Use the source engine with no audio device");a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
 source_options = {'sourceSoftware': True, 'sourceDirect': False} if a.source_software else {}
 if a.source_software and exe.with_name('syzygy-engine-x64.exe').exists():
@@ -8,6 +8,7 @@ source=out/'jog-track.wav';samples=array.array('h')
 for i in range(24000*90):
  t=i/24000;v=int(16000*(.3*math.sin(2*math.pi*100*t)+.3*math.sin(2*math.pi*1000*t)+.3*math.sin(2*math.pi*6000*t)));samples.extend((v,int(v*.8)))
 with wave.open(str(source),'wb') as f:f.setnchannels(2);f.setsampwidth(2);f.setframerate(24000);f.writeframes(samples.tobytes())
+with source.open('rb') as f:source_hash=hashlib.file_digest(f,'sha256').hexdigest()
 prepared={'prepared':True,'bpm':120.,'firstBeatSec':0.,'key':'6A','title':'Jog acceptance','variable':False,'beats':[],'threeBand':base64.b64encode(bytes([30,60,90])*100).decode(),'rgb':'','hotCues':[{'hotCue':1,'timeSec':2.,'comment':'Prepared cue','color':{'r':255,'g':40,'b':20}}]}
 service=subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW);clients={};commands={};evidence={}
 def report(n):
@@ -108,7 +109,15 @@ try:
   command('b',dict(t='begin-capture'));time.sleep(.25);command('b',dict(t='finish-capture'));wait(lambda:report('b')['capturedAudio'] and report('b')['capturedAudio']['rms']>1e-4)
  capture('recordingAndProgrammeRetained')
  wait(lambda:not state('b')['networkWorkerRunning']);wait(lambda:state('a')['peers']==0)
+ scratch={n:pathlib.Path(report(n)['temporaryDirectory']) for n in clients}
+ guest_buffers=scratch['b']/'shared-transfers'
+ wait(lambda:not any(guest_buffers.iterdir()) if guest_buffers.is_dir() else True)
+ assert any(scratch['b'].glob('shared-audio*.wav')) and all(deck['ready'] for deck in report('b')['decks'])
+ evidence['RoomTransferCleanup']={'helperStopped':True,'transferBundlesRemaining':0,'retainedDecks':4}
  for proc in clients.values():assert proc.wait(timeout=40)==0
+ assert all(not folder.exists() for folder in scratch.values())
+ with source.open('rb') as f:assert hashlib.file_digest(f,'sha256').hexdigest()==source_hash
+ evidence['RoomTransferCleanup'].update(temporaryFoldersRemoved=True,sourceUnchanged=True)
  for n in clients:assert not report(n)['errors'] and report(n)['mainsPeak']==0,report(n)['errors']
  # Validate samples in the actual finished programme WAV, not only a tap.
  recorded={}
