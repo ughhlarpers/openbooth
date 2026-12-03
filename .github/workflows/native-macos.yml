@@ -9,6 +9,8 @@ on:
       - 'native-frontend/Source/Mixer.h'
       - 'native-frontend/Source/GridEditor.h'
       - 'native-frontend/tools/build.py'
+      - 'native-frontend/tools/mp3-decoder-acceptance.py'
+      - 'native-frontend/tools/fixtures/stereo-tones.mp3'
       - 'native-frontend/tools/network_runtime.py'
       - 'native-frontend/tools/onelibrary-acceptance.py'
       - 'native-frontend/tools/profile-isolation-acceptance.py'
@@ -63,6 +65,16 @@ jobs:
           test -f "$contents/Resources/Network/vendor/ws/wrapper.mjs"
           test -f "$contents/Resources/Network/vendor/rtc/node_modules/@node-datachannel/darwin-$NODE_ARCH/node_datachannel.node"
           shasum -a 256 "$contents/MacOS/Syzygy Native Preview"
+      - name: Measure native WAV and MP3 decoding
+        run: |
+          exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
+          python3 native-frontend/tools/mp3-decoder-acceptance.py --exe "$exe" --out ci-evidence/decoder
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: native-decoder-${{ matrix.arch }}
+          path: ci-evidence/decoder/result.json
+          retention-days: 7
       - name: Verify isolated MIDI Learn, highlighting and profile reload
         run: |
           exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
