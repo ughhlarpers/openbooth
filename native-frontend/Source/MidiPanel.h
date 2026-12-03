@@ -490,12 +490,10 @@ public:
         const auto selected=selectedPort();
         devices=choices;
         device.clear(juce::dontSendNotification);
-        device.setTextWhenNothingSelected("Select MIDI input");
-        device.setTextWhenNoChoicesAvailable("No MIDI inputs detected");
         int selection=0,id=1;
         for(const auto& d:devices){
             device.addItem(d.name+" ["+juce::String(id)+"]",id);
-            if(d.identifier==selected||selection==0&&wantsReconnect(d.identifier))selection=id;
+            if(d.identifier==selected||(selection==0&&wantsReconnect(d.identifier)))selection=id;
             ++id;
         }
         if(selection>0)device.setSelectedId(selection,juce::dontSendNotification);
