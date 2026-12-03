@@ -7,21 +7,35 @@ void Booth::publishSharedTrack(size_t i){
     for(size_t slot=0;slot<8;++slot)if(decks[i].wave.hotCues[slot]){const auto color=decks[i].hotColors[slot];auto cue=syzygy::object({{"hotCue",static_cast<int>(slot+1)},{"timeSec",*decks[i].wave.hotCues[slot]},{"comment",decks[i].hotLabels[slot]},{"color",syzygy::object({{"r",static_cast<int>(color.getRed())},{"g",static_cast<int>(color.getGreen())},{"b",static_cast<int>(color.getBlue())}})}});if(decks[i].hotLoopEnds[slot])cue.getDynamicObject()->setProperty("loopTimeSec",*decks[i].hotLoopEnds[slot]);cues.add(cue);}
     const auto root=tempRoot;status.setText("Sharing track analysis...",dontSendNotification);
     preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),i,track,token,epoch,grid,cues,point,pos,speed,loop,root]{
-        File file;String hash,error;
+        File file;String error;
+        std::shared_ptr<Track> publication;
         try{syzygy::SharedAnalysis a;a.identity=track->identity;a.title=track->title.isEmpty()?track->source.getFileNameWithoutExtension():track->title;a.artist=track->artist;a.key=track->key;a.frames=track->frames;a.sampleRate=track->sampleRate;a.channels=track->channels;a.prepared=track->prepared;a.bpm=grid.bpm;a.origin=grid.origin;a.beats=grid.variable?grid.beats:std::vector<double>{};a.variable=grid.variable;a.hotCues=cues;a.bands=track->bands;a.rgb=track->rgb;
-            const auto record=a.record();syzygy::SharedAnalysis::parse(record,a.identity);file=root.getNonexistentChildFile("shared-analysis",".json");syzygy::writeJson(file,record);if(file.getSize()>16*1024*1024)throw std::runtime_error("Shared analysis exceeds transfer limit");hash=syzygy::fileHash(file);
-        }catch(const std::exception& e){error=e.what();}
-        MessageManager::callAsync([safe,i,track,token,epoch,grid,cues,point,pos,speed,loop,file,hash,error]{
-            if(!safe||!safe->sharedTrackMode()||safe->sharedEpoch!=epoch||safe->decks[i].generation!=token){if(file.existsAsFile())file.deleteFile();return;}
-            if(!error.isEmpty()){safe->failedPreparation(i,"Cannot share analysis: "+error);if(file.existsAsFile())file.deleteFile();return;}
-            if(track->title.isEmpty())track->title=track->source.getFileNameWithoutExtension();track->grid=grid;track->bpm=grid.bpm;track->firstBeat=grid.origin;track->hotCues=cues;track->analysisHash=hash;track->sharedRecordFile=file;
-            const auto key=track->identity+":"+hash;auto& asset=safe->sharedAssets[key];if(!asset.owner){asset.source=track->source;asset.analysis=file;asset.owner=track;}
+            const auto record=a.record();syzygy::SharedAnalysis::parse(record,a.identity);file=root.getNonexistentChildFile("shared-analysis",".json");syzygy::writeJson(file,record);if(file.getSize()>16*1024*1024)throw std::runtime_error("Shared analysis exceeds transfer limit");
+            const auto hash=syzygy::fileHash(file);
+            // Decks can share the decoded track after a transfer. Each published
+            // revision owns its manifest and keeps the original audio alive.
+            auto published=std::make_shared<Track>(*track);
+            published->pcmOwner=track->pcmOwner?track->pcmOwner:track;
+            published->sharedRecordFile=file;
+            published->title=a.title;
+            published->grid=grid;
+            published->bpm=grid.bpm;
+            published->firstBeat=grid.origin;
+            published->hotCues=cues;
+            published->analysisHash=hash;
+            publication=std::move(published);
+        }catch(const std::exception& e){error=e.what();if(file.existsAsFile())file.deleteFile();}
+        MessageManager::callAsync([safe,i,publication=std::move(publication),token,epoch,point,pos,speed,loop,error]{
+            if(!safe||!safe->sharedTrackMode()||safe->sharedEpoch!=epoch||safe->decks[i].generation!=token)return;
+            if(!publication){safe->failedPreparation(i,"Cannot share analysis: "+error);return;}
+            const auto& hash=publication->analysisHash;
+            const auto key=publication->identity+":"+hash;auto& asset=safe->sharedAssets[key];if(!asset.owner){asset.source=publication->source;asset.analysis=publication->sharedRecordFile;asset.owner=publication;}
             safe->publications.push_back({i,token,key,safe->localLoadAt[i],point,pos,speed,loop});
-            if(asset.registered||asset.received){safe->sharedTrackEvent(syzygy::object({{"t","track-registered"},{"identity",track->identity},{"analysisHash",hash}}));return;}
+            if(asset.registered||asset.received){safe->sharedTrackEvent(syzygy::object({{"t","track-registered"},{"identity",publication->identity},{"analysisHash",hash}}));return;}
             if(asset.registrationId.isNotEmpty())return;
             asset.registrationId=Uuid().toString();asset.registrationFailed=false;
             if(safe->registrationSourceForTest)safe->registrationSourceForTest(i,asset.source);
-            if(!safe->shared->registerTrack(asset.source,asset.analysis,track->identity,hash,asset.registrationId))safe->sharedTrackEvent(syzygy::object({{"t","track-error"},{"operation","register"},{"identity",track->identity},{"analysisHash",hash},{"requestId",asset.registrationId},{"message","Cannot queue track registration"}}));
+            if(!safe->shared->registerTrack(asset.source,asset.analysis,publication->identity,hash,asset.registrationId))safe->sharedTrackEvent(syzygy::object({{"t","track-error"},{"operation","register"},{"identity",publication->identity},{"analysisHash",hash},{"requestId",asset.registrationId},{"message","Cannot queue track registration"}}));
         });
     }),true);
 }
