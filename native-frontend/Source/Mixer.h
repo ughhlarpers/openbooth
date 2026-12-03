@@ -32,7 +32,8 @@ public:
         bind(trim,"trim");bind(hi,"eqHi");bind(mid,"eqMidHi");bind(low,"eqLo");bind(filter,"color");bind(fader,"fader");
         cue.setClickingTogglesState(true);cue.setColour(juce::TextButton::buttonOnColourId,juce::Colour(0xff318d8b));
         cue.onClick=[this]{if(cueChanged)cueChanged();};
-        for(auto* l:{&name,&trimLabel,&hiLabel,&midLabel,&lowLabel,&filterLabel}){l->setJustificationType(juce::Justification::centred);l->setFont(juce::FontOptions(10));}
+        for(auto* l:{&name,&trimLabel,&hiLabel,&midLabel,&lowLabel,&filterLabel}){l->setJustificationType(juce::Justification::centred);l->setFont(juce::FontOptions(11));}
+        name.setFont(juce::FontOptions(12,juce::Font::bold));
         trimLabel.setText("TRIM",juce::dontSendNotification);hiLabel.setText("HI",juce::dontSendNotification);midLabel.setText("MID",juce::dontSendNotification);lowLabel.setText("LOW",juce::dontSendNotification);filterLabel.setText("COLOR",juce::dontSendNotification);
         trim.setTooltip("Input trim; double-click for unity");filter.setTooltip("Selected Sound Color FX amount; double-click for centre bypass");fader.setTooltip("Channel fader; double-click for full level");
         hi.setTooltip("High EQ; double-click for neutral");mid.setTooltip("Mid EQ; double-click for neutral");low.setTooltip("Low EQ; double-click for neutral");}
@@ -40,7 +41,7 @@ public:
         name.setText("CHANNEL "+juce::String(index+1)+" / "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+index)),juce::dontSendNotification);
         name.setColour(juce::Label::textColourId,colors[index]);for(auto* s:{&trim,&hi,&mid,&low,&filter,&fader})s->setColour(juce::Slider::rotarySliderFillColourId,colors[index]);}
     void paint(juce::Graphics& g)override{g.setColour(juce::Colour(0xff191b1e));g.fillRoundedRectangle(getLocalBounds().toFloat().reduced(1),5);}
-    void resized()override{auto r=getLocalBounds().reduced(6);name.setBounds(r.removeFromTop(20));
+    void resized()override{auto r=getLocalBounds().reduced(7);name.setBounds(r.removeFromTop(24));
         const int cueHeight=getHeight()<200?20:26;
         const int preferredKnobRow=getHeight()<260?55:65;
         constexpr int faderReserve=36,faderVerticalInsets=6;

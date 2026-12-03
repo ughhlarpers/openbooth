@@ -5,11 +5,17 @@ class MappingOverlay final : public juce::Component {
 public:
     struct Entry {juce::Component* control;juce::String target;};
     std::vector<Entry> entries;
+    std::vector<juce::Component*> navigation;
     std::function<void(juce::String)> chosen;
     std::function<void()> cancelled;
     int hovered=-1;
     MappingOverlay(){setWantsKeyboardFocus(true);setMouseCursor(juce::MouseCursor::PointingHandCursor);}
     juce::Rectangle<int> area(const Entry& e)const{return getLocalArea(e.control,e.control->getLocalBounds());}
+    bool hitTest(int x,int y)override{
+        for(const auto* control:navigation)
+            if(control->isShowing()&&getLocalArea(control,control->getLocalBounds()).contains(x,y))return false;
+        return true;
+    }
     void hoverAt(juce::Point<int> p){const int old=hovered;hovered=-1;for(size_t i=0;i<entries.size();++i)if(entries[i].control->isShowing()&&area(entries[i]).contains(p)){hovered=static_cast<int>(i);break;}
         if(old!=hovered){if(old>=0)repaint(area(entries[static_cast<size_t>(old)]).expanded(4));if(hovered>=0)repaint(area(entries[static_cast<size_t>(hovered)]).expanded(4));}}
     void selectAt(juce::Point<int> p){hoverAt(p);if(hovered>=0&&chosen)chosen(entries[static_cast<size_t>(hovered)].target);}
