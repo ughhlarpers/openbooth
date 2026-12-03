@@ -10,6 +10,22 @@ syzygy::SyncPolicy Booth::soloSyncState(){
         if(const auto pending=soloTimeline.pending(static_cast<int>(i),p.now)){v.held=v.heldLocal=v.heldTransport=true;v.heldRate=pending->rate;for(const auto& row:soloLoopStages[i])if(row.first==pending->at&&row.second["placement"].isObject())v.heldTransport=false;}
     }return p;
 }
+std::optional<double> Booth::quantizedPlacementAt(const syzygy::SyncPolicy& policy,syzygy::LaunchQuantization mode)const{
+    if(mode==syzygy::LaunchQuantization::off||policy.master<0||policy.master>=static_cast<int>(decks.size()))
+        return policy.scheduleAt(mode);
+    const auto i=static_cast<size_t>(policy.master);
+    const auto& masterDeck=decks[i];
+    const auto& grid=masterDeck.grid.value;
+    // Variable spacing needs a linear projection of the master playhead.
+    // Keep the established deadline basis during loops, jogs and pending transport.
+    if(!grid.variable||grid.beats.size()<2||!policy.decks[i].playing||policy.decks[i].held
+        ||masterDeck.wave.loopActive||masterDeck.jog.active()||sharedJogBusy(i))return policy.scheduleAt(mode);
+    const bool loopPending=sharedTrackMode()
+        ? static_cast<bool>(shared->timelines.loopAt(policy.master,policy.now)["active"])
+            ||static_cast<bool>(shared->timelines.loop(policy.master)["active"])
+        : !soloLoopStages[i].empty();
+    return policy.scheduleAt(mode,loopPending?nullptr:&grid);
+}
 bool Booth::applySoloManual(size_t i,const syzygy::SyncPlacement& placement,const var& geometry){
     if(i>=4||sharedTrackMode()||!audioReady||!decks[i].engineReady||(!geometry.isVoid()&&!syzygy::validLoopState(geometry)))return false;
     tickSoloSync();const auto p=soloSyncState();auto candidate=soloTimeline;
@@ -37,7 +53,7 @@ bool Booth::applySoloManual(size_t i,const syzygy::SyncPlacement& placement,cons
 bool Booth::triggerSoloHot(size_t i,size_t slot){
     if(i>=4||sharedTrackMode())return false;auto& d=decks[i];if(slot>=8||!d.wave.hotCues[slot])return true;
     if(!audioReady||!d.engineReady){status.setText("Start audio and wait for the deck to finish buffering first.",dontSendNotification);return true;}
-    const auto policy=soloSyncState();const bool quantized=d.quantize.getToggleState();const auto at=quantized?policy.scheduleAt(d.quantization().mode()):std::optional<double>(policy.launchAt);if(!at)return true;
+    const auto policy=soloSyncState();const bool quantized=d.quantize.getToggleState();const auto at=quantized?quantizedPlacementAt(policy,d.quantization().mode()):std::optional<double>(policy.launchAt);if(!at)return true;
     auto state=d.loopRecord();auto* o=state.getDynamicObject();o->setProperty("pending",var{});o->setProperty("active",d.hotLoopEnds[slot].has_value());
     const double target=*d.wave.hotCues[slot];if(d.hotLoopEnds[slot]){o->setProperty("hasLoop",true);o->setProperty("start",target);o->setProperty("end",*d.hotLoopEnds[slot]);o->setProperty("beats",d.grid.value.bpm>0?d.grid.value.beatAt(*d.hotLoopEnds[slot])-d.grid.value.beatAt(target):4.);}
     if(!applySoloManual(i,{static_cast<int>(i),*at,target,d.nominalRate,true,!quantized,quantized&&d.playing,false},state))status.setText("Hot cue could not be triggered",dontSendNotification);return true;
@@ -46,7 +62,7 @@ bool Booth::jumpDeck(size_t i,double beats){
     if(i>=4||!std::isfinite(beats)||!audioReady||!decks[i].engineReady||!decks[i].track)return false;auto& d=decks[i];const int deck=static_cast<int>(i);const bool session=sharedTrackMode();
     if(session&&(!shared->clock.synced()||!engine.renderClockReady()||localPreparing[i]||installedAsset[i]!=assetKey(shared->timelines.load(deck))))return false;
     if(!session)tickSoloSync();const auto policy=session?shared->syncState():std::optional<syzygy::SyncPolicy>(soloSyncState());if(!policy)return false;
-    const auto& line=policy->decks[i];const bool quantized=line.playing&&d.quantize.getToggleState();const auto at=quantized?policy->scheduleAt(d.quantization().jumpMode()):std::optional<double>(policy->launchAt);if(!at)return false;
+    const auto& line=policy->decks[i];const bool quantized=line.playing&&d.quantize.getToggleState();const auto at=quantized?quantizedPlacementAt(*policy,d.quantization().jumpMode()):std::optional<double>(policy->launchAt);if(!at)return false;
     auto geometry=session?shared->timelines.loopAt(deck,policy->now).clone():d.loopRecord();if(!geometry.isObject())geometry=syzygy::defaultLoopState(d.loopBeats);
     const bool active=geometry["active"];const auto result=d.grid.value.jump(line.position,line.playing,line.rate,*at-policy->now,beats,active?std::optional<double>(geometry["start"]):std::nullopt,active?std::optional<double>(geometry["end"]):std::nullopt);if(!result)return false;
     if(result->loopEnd&&*result->loopEnd>d.wave.duration+1e-7){status.setText("Loop jump would go beyond the track.",dontSendNotification);return false;}
@@ -62,7 +78,7 @@ bool Booth::seekDeck(size_t i,double target){
     if(session&&(!shared->clock.synced()||!engine.renderClockReady()||localPreparing[i]||installedAsset[i]!=assetKey(shared->timelines.load(static_cast<int>(i)))))return false;
     const auto state=session?shared->syncState():std::optional<syzygy::SyncPolicy>(soloSyncState());if(!state)return false;
     const bool quantized=d.playing&&d.quantize.getToggleState();
-    const auto at=quantized?state->scheduleAt(d.quantization().mode()):std::optional<double>(state->launchAt);if(!at)return false;
+    const auto at=quantized?quantizedPlacementAt(*state,d.quantization().mode()):std::optional<double>(state->launchAt);if(!at)return false;
     target=jlimit(0.,d.wave.duration,target);const double speed=d.nominalRate;
     if(session){
         const auto now=shared->now();auto loop=shared->timelines.loopAt(static_cast<int>(i),now);if(!loop.isObject())loop=syzygy::defaultLoopState(d.loopBeats);

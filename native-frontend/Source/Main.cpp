@@ -749,6 +749,7 @@ public:
         return true;
     }
     syzygy::SyncPolicy soloSyncState();
+    std::optional<double> quantizedPlacementAt(const syzygy::SyncPolicy&,syzygy::LaunchQuantization)const;
     bool applySoloManual(size_t,const syzygy::SyncPlacement&,const var& geometry={});
     bool triggerSoloHot(size_t,size_t);
     bool seekDeck(size_t,double);

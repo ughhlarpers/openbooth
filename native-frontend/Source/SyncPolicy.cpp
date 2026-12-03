@@ -1,4 +1,5 @@
 #include "SyncPolicy.h"
+#include "MusicalGrid.h"
 #include <cmath>
 #include <algorithm>
 namespace syzygy {
@@ -15,7 +16,7 @@ double SyncPolicy::quantizedAt(double candidate,double origin,double beatMs,Laun
     const auto interval=beatMs*beats;
     return origin+std::ceil((candidate-origin)/interval)*interval;
 }
-std::optional<double> SyncPolicy::scheduleAt(LaunchQuantization mode)const{
+std::optional<double> SyncPolicy::scheduleAt(LaunchQuantization mode,const Grid* grid)const{
     if(!std::isfinite(now)||!std::isfinite(horizon)||horizon<0)return {};
     const auto candidate=now+horizon;
     if(!std::isfinite(candidate))return {};
@@ -23,6 +24,16 @@ std::optional<double> SyncPolicy::scheduleAt(LaunchQuantization mode)const{
     if(mode==LaunchQuantization::off||!index(master)||!usable(decks[static_cast<size_t>(master)]))return candidate;
     const auto& d=decks[static_cast<size_t>(master)];
     if(!std::isfinite(d.anchorSession)||!std::isfinite(d.anchorPosition)||!std::isfinite(d.origin))return {};
+    if(d.playing&&grid&&grid->variable&&grid->beats.size()>1){
+        const double projected=d.anchorPosition+(candidate-d.anchorSession)*.001*d.rate;
+        if(!std::isfinite(projected))return {};
+        const double direction=std::copysign(1.,d.rate);
+        const double beat=grid->beatAt(projected);
+        if(!std::isfinite(beat))return {};
+        const double boundary=direction*quantizedAt(direction*beat,0.,1.,mode);
+        const double result=d.anchorSession+(grid->timeAt(boundary)-d.anchorPosition)/d.rate*1000.;
+        return std::isfinite(result)?std::optional<double>(std::max(candidate,result)):std::nullopt;
+    }
     const auto origin=d.anchorSession+(d.origin-d.anchorPosition)/d.rate*1000;
     const auto result=quantizedAt(candidate,origin,60000/(d.bpm*std::abs(d.rate)),mode);
     return std::isfinite(result)?std::optional<double>(result):std::nullopt;

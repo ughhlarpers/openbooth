@@ -122,6 +122,8 @@ def main():
     parser.add_argument("--expect-progress", action="store_true")
     parser.add_argument("--verify-variable-fx", action="store_true",
                         help="Verify both booths change Auto FX tempo at an imported beatgrid boundary")
+    parser.add_argument("--verify-variable-quantize", action="store_true",
+                        help="Verify quantized seeks and hot cues land on imported beats after a tempo change")
     parser.add_argument("--profile-waveforms", action="store_true",
                         help="Sample native waveform repaint cadence with the Performance panel open")
     args = parser.parse_args()
@@ -202,9 +204,10 @@ def main():
                     record_sample(stage)
                     time.sleep(.025)
 
+            change_at = 4.125 if args.verify_variable_quantize else 4.
             beats = ([dict(timeSec=beat * .5) for beat in range(8)]
-                     + [dict(timeSec=4 + beat * .75) for beat in range(55)]
-                     if args.verify_variable_fx else [])
+                     + [dict(timeSec=change_at + beat * .75) for beat in range(55)]
+                     if args.verify_variable_fx or args.verify_variable_quantize else [])
             a.command(t="load", deck=0, source=str(prepared), preparation=dict(
                 prepared=True, bpm=120, firstBeatSec=0, key="6A",
                 title="Prepared reference", variable=bool(beats), beats=beats,
@@ -282,6 +285,42 @@ def main():
             b.command(t="play", deck=1)
             wait_for(lambda: both(lambda r: r["decks"][1]["nativePlaying"]), "both decks playing")
             hold("both-playing", 2)
+            if args.verify_variable_quantize:
+                before = b.report()
+                master = before["decks"][0]
+                assert master["tempoMaster"] and master["rawPosition"] > change_at
+                assert not master["loop"]["active"] and abs(master["rate"] - 1.) < 1e-8
+                b.command(t="quantize", deck=1, on=True, division=4)
+                wait_for(lambda: b.report()["commandId"] == len(b.commands), "beat quantize enabled")
+                anchor = master["transportAtNow"]
+                result["variableQuantize"] = {}
+
+                def verify_placement(label, target):
+                    def placement(report):
+                        return next((fact for fact in report["session"]["deckFacts"]
+                                     if fact["deck"] == 1 and fact["t"] == "deck-loop"
+                                     and (fact.get("placement") or {}).get("pos") == target), None)
+
+                    own = wait_for(lambda: placement(b.report()), f"{label} published")
+                    remote = wait_for(lambda: placement(a.report()), f"{label} delivered")
+                    assert own == remote
+                    projected = anchor["pos"] + (own["at"] - anchor["at"]) * .001 * anchor["rate"]
+                    boundary = min((beat["timeSec"] for beat in beats), key=lambda point: abs(point-projected))
+                    evidence = dict(projectedMasterSeconds=projected, nearestBeatSeconds=boundary,
+                                    deadline=own["at"], resolvedTargetSeconds=target)
+                    result["variableQuantize"][label] = evidence
+                    assert abs(projected - boundary) < 1e-6, evidence
+                    wait_for(lambda: both(lambda r: r["decks"][1]["nativePlaying"] and
+                                          target <= r["decks"][1]["rawPosition"] < target + 1.),
+                             f"both native decks apply {label}")
+
+                b.command(t="seek", deck=1, position=30.)
+                verify_placement("seek", 30.)
+                a.command(t="cue-edit", deck=1, slot=0,
+                          cue=dict(timeSec=36., comment="Imported-grid timing check", color=dict(r=100, g=200, b=100)))
+                wait_for(lambda: both(lambda r: r["decks"][1]["cueA"] == 36.), "hot cue installed")
+                b.command(t="hot", deck=1, slot=0)
+                verify_placement("hot cue", 36.)
             metrics = {}
             for booth in booths:
                 rows = [row for row in samples if row["client"] == booth.name]
@@ -326,7 +365,7 @@ def main():
                 assert final["status"] == "CAPTURED" and final["nativeServoDropped"] == 0
                 assert all(deck["snaps"] == 0 for deck in final["servo"])
                 metrics[booth.name]["audio"] = programme_evidence(booth, rows[0]["frame"], rows[-1]["frame"])
-            result = dict(status="PASS", buildSha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
+            result.update(status="PASS", buildSha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
                           visibleBooth=args.show, transport="direct" if args.direct else "relay",
                           loadElapsedSeconds=load_elapsed, secondDeckBpm=sender["gridBpm"],
                           analysisHash=sender["analysisHash"], visibleProgressPercent=progress, metrics=metrics)

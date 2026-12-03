@@ -137,10 +137,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/room-exit-acceptance.py --exe "$exe" --out ci-evidence/room-exit --source-software
           exit $LASTEXITCODE
-      - name: Verify variable-grid FX and playback during a remote unprepared load
+      - name: Verify variable-grid FX, placement and remote track loading
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
-          python native-frontend/tools/mixed-analysis-playback-acceptance.py --exe "$exe" --out ci-evidence/room-analysis --expect-progress --verify-variable-fx
+          python native-frontend/tools/mixed-analysis-playback-acceptance.py --exe "$exe" --out ci-evidence/room-analysis --expect-progress --verify-variable-fx --verify-variable-quantize
           exit $LASTEXITCODE
       - name: Verify headphone isolation and succession in a four-DJ room
         run: |
