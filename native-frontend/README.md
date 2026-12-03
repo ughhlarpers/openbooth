@@ -10,6 +10,8 @@ Play, Cue, Loop, File, Browse and Grid stay in the main control row. The deck co
 
 Use LIBRARY to open or close the browser and make more room for the decks. At shorter window heights, opening Grid gives the edited deck more waveform space.
 
+Offline Solo grid edits take effect as you make them. Reloading the same audio uses the latest grid while Syzygy saves it in the background. These edits are stored in the Syzygy profile.
+
 Use the large LEVEL knob at the top of a mixer channel to set its level. Double-click for full level. Existing channel fader MIDI mappings operate the same level control.
 
 ## Tempo range and reset
