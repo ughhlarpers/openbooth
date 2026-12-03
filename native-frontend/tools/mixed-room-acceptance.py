@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 import wave
 
 
@@ -68,7 +69,7 @@ def fixture(path, seconds=16):
     return {"identity": hashlib.sha256(path.read_bytes()).hexdigest(), "bytes": path.stat().st_size}
 
 
-def wav_evidence(path, report, continuous_span=None):
+def wav_evidence(path, report, continuous_span=None, reconnect_span=None):
     with path.open("rb") as wav:
         header = wav.read(12)
         assert header[:4] == b"RIFF" and header[8:] == b"WAVE"
@@ -92,16 +93,18 @@ def wav_evidence(path, report, continuous_span=None):
     assert report["status"] == "PASS" and report["droppedFrames"] == 0
     assert report["acceptedFrames"] == report["writtenFrames"] == frames
     results = {"frames": frames, "rate": rate, "rms": rms, "droppedFrames": 0}
-    if continuous_span:
-        start, end = continuous_span
-        assert 0 <= start < end <= frames
+    for key, span in (("continuousSpan", continuous_span), ("reconnectSpan", reconnect_span)):
+        if span is None:
+            continue
+        start, end = span
         window = rate // 5
+        assert 0 <= start < end <= frames and end - start >= window, key
         minimum_rms = min(
             math.sqrt(sum(v * v for v in samples[2 * at:2 * (at + window)]) / (2 * window))
             for at in range(start, end - window + 1, window)
         )
-        assert minimum_rms > 0.0001, "Silent 200 ms programme window across automatic succession"
-        results["continuousSpan"] = {"frames": end - start, "minimumWindowRms": minimum_rms}
+        assert minimum_rms > 0.0001, f"Silent 200 ms programme window in {key}"
+        results[key] = {"frames": end - start, "minimumWindowRms": minimum_rms}
     return results
 
 
@@ -155,6 +158,7 @@ def app_probe(args):
             samples.append({
                 "sessionMs": raw_session, "nativePosition": position["rawPosition"],
                 "rate": position["rate"], "rttMs": session["rttMs"], "jitterMs": session["jitterMs"],
+                "recordingFrame": row["recordingReport"]["acceptedFrames"],
                 "carrier": carrier,
             })
             time.sleep(0.1)
@@ -270,6 +274,7 @@ def app_probe(args):
             elif "relay" in (links[0].get("localType"), links[0].get("remoteType")):
                 carrier_issues.append("selected relay candidate")
         recovery = recover_room(host_peer) if args.recover else None
+        reconnect_span = (samples[-1]["recordingFrame"], recovery["samples"][0]["recordingFrame"]) if recovery else None
         succession, continuous_span = test_automatic_succession(host_peer) if args.succession else (None, None)
         stage = "final programme"
         assert process.wait(timeout=65) == 0
@@ -285,7 +290,8 @@ def app_probe(args):
             "analysisHash": deck["analysisHash"], "gridBpm": deck["gridBpm"],
             "gridOrigin": deck["gridOrigin"], "privateCue": not host,
             "servoSnaps": sum(servo["snaps"] for servo in final["servo"]),
-            "programme": wav_evidence(out / "capture.wav", final["recordingReport"], continuous_span),
+            "programme": wav_evidence(out / "capture.wav", final["recordingReport"], continuous_span, reconnect_span),
+            "controls": {key: final["session"][key] for key in ("receivedControls", "lateControls", "lateControlMaxMs")},
             "samples": samples,
             "recovery": recovery,
             "succession": succession,
@@ -335,6 +341,9 @@ def compare(host_path, guest_path, out, expect_recovery=False, expect_succession
         recovery = {"reconnectMs": g["reconnectMs"], "matchedSamples": len(recovered),
                     "maxNativeDifferenceMs": max(recovered), "differencesMs": recovered,
                     "carriers": routes, "directThroughoutSampleWindow": all(v == ["direct"] for v in routes.values())}
+        recovery["programme"] = {role: report["programme"]["reconnectSpan"]
+                                 for role, report in (("host", host), ("guest", guest))
+                                 if "reconnectSpan" in report["programme"]}
     succession = None
     if expect_succession or host.get("succession") or guest.get("succession"):
         assert host["succession"]["isolatedAuthority"] and guest["succession"]["authorityDisconnected"]
@@ -384,7 +393,38 @@ def paired_rehearsal(args):
     result["publicService"] = args.service == PUBLIC_SERVICE
     result["separateNetworksTested"] = False
     write(combined, result)
-    print(json.dumps(result, indent=2))
+    return result
+
+
+def delayed_relay_rehearsal(args):
+    node = args.exe.with_name("node.exe" if os.name == "nt" else "node")
+    fixture_service = Path(__file__).with_name("room-test-service.mjs")
+    service = subprocess.Popen([str(node), str(fixture_service), "--metrics", "--delayed-relay"],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                               creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    try:
+        fixture = json.loads(service.stdout.readline())
+        args.service = fixture["url"]
+        result = paired_rehearsal(args)
+        request = urllib.request.Request(args.service + "/v1/metrics", headers={
+            "Authorization": "Bearer " + fixture["metricsToken"],
+        })
+        with urllib.request.urlopen(request, timeout=5) as response:
+            metrics = json.load(response)
+        result["relayTestNetwork"] = {**fixture["testNetwork"], **metrics["network"]}
+        result["relayTraffic"] = metrics["traffic"]
+        if not metrics["network"]["delayed"] or not metrics["traffic"]["binaryRelayPayloadBytes"]:
+            result["status"] = "FAIL"
+        write(args.out / "result.json", result)
+        assert result["status"] == "PASS", "No delayed relay traffic observed"
+        return result
+    finally:
+        service.stdin.close()
+        try:
+            service.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            service.kill()
+            service.wait(timeout=5)
 
 
 def main():
@@ -398,6 +438,10 @@ def main():
         mode.add_argument("--path", choices=("direct", "relay"), default="relay")
         mode.add_argument("--recover", action="store_true", help="Reconnect the guest and hand off authority during playback")
         mode.add_argument("--succession", action="store_true", help="Also disconnect the new authority during playback")
+    delayed = modes.add_parser("delayed-relay", help="Run both booths with a delayed local relay")
+    for arg in ("exe", "out"):
+        delayed.add_argument(f"--{arg}", type=lambda value: Path(value).resolve(), required=True)
+    delayed.set_defaults(path="relay", recover=True, succession=False)
     summary = modes.add_parser("compare")
     for arg in ("host", "guest", "out"):
         summary.add_argument(f"--{arg}", type=Path, required=True)
@@ -406,10 +450,12 @@ def main():
     args = parser.parse_args()
     if args.role == "compare":
         compare(args.host, args.guest, args.out, args.expect_recovery or args.expect_succession, args.expect_succession)
+    elif args.role == "delayed-relay":
+        print(json.dumps(delayed_relay_rehearsal(args), indent=2))
     else:
         args.recover |= args.succession
         if args.role == "pair":
-            paired_rehearsal(args)
+            print(json.dumps(paired_rehearsal(args), indent=2))
         else:
             app_probe(args)
 
