@@ -1723,9 +1723,10 @@ public:
         // A temporarily missing collection keeps its cached rows and watcher.
         if(std::find(matches.begin(),matches.end(),selected)==matches.end())matches.push_back(selected);
         library.setRoots(std::move(matches),true);
-        if(!libraryReadPending)openUsb(selected,true);
+        if(libraryReadPending)library.showCatalogueNotice("Reading rekordbox playlists...");
+        else openUsb(selected,true);
     }
-    void refreshDrives(){library.status.setText("Finding installed collections and USB exports...",dontSendNotification);
+    void refreshDrives(){library.showCatalogueNotice("Finding installed collections and USB exports...");
         const auto temporary=tempRoot;const auto cancel=closing;const auto previous=library.roots;jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),temporary,cancel,previous]{Array<File> roots;File::findFileSystemRoots(roots);std::vector<File> matches;
             try{const auto sources=libraryRead("sources",File::getSpecialLocation(File::userHomeDirectory),0,temporary,{},cancel);if(auto* list=sources["sources"].getArray())for(const auto& source:*list)matches.emplace_back(source.toString());}catch(...){}
             for(const auto& root:previous)if(root.hasFileExtension("db")&&root.existsAsFile()&&std::find(matches.begin(),matches.end(),root)==matches.end())matches.push_back(root);
@@ -1743,7 +1744,7 @@ public:
         libraryWatch.stopTimer();
         preserve=preserve&&library.catalogueMatches(root);
         if(!preserve)library.setCatalog({});
-        library.status.setText("Reading rekordbox playlists...",dontSendNotification);
+        library.showCatalogueNotice("Reading rekordbox playlists...");
         jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),generation,root,temporary,preserve,cancel]{
             if(cancel->load())return;
             var data;String error;const auto stamp=collectionFileStamp(root);
@@ -1762,7 +1763,7 @@ public:
                 if(safe->library.selectedSource()==root){
                     safe->libraryLoadedStamp=stamp;
                     if(error.isEmpty())safe->library.setCatalog(data,preserve,&prepared->first,&prepared->second);
-                    else safe->library.status.setText(error,dontSendNotification);
+                    else safe->library.showCatalogueNotice(error);
                 }
                 safe->updateLibraryWatch();
             });}),true);}
@@ -5101,7 +5102,7 @@ private:
                         else if(t=="ui-control"){if(auto* slider=booth->sharedSlider(m["path"].toString()))slider->setValue(m["value"],sendNotificationSync);}
                         else if(t=="control")booth->shared->control(m["path"].toString(),m["value"],m["at"].isVoid()?std::nullopt:std::optional<double>{static_cast<double>(m["at"])});
                         else if(t=="performance-ui"){booth->showPerformance();const auto action=m["action"].toString();if(action=="show-booth")booth->getTopLevelComponent()->setVisible(true);else if(action=="close")booth->performanceWindow->closeButtonPressed();else if(action=="snapshot"){FileOutputStream image(out.getSiblingFile(out.getFileNameWithoutExtension()+"-performance.png"));image.setPosition(0);image.truncate();PNGImageFormat().writeImageToStream(booth->performanceWindow->panel->createComponentSnapshot(booth->performanceWindow->panel->getLocalBounds()),image);}}
-                        else if(t=="library-ui"){const auto action=m["action"].toString();auto& browser=booth->library;if(action=="source"){booth->libraryOpen=true;browser.setVisible(true);booth->resized();browser.setRoots({File(m["root"].toString())});}else if(action=="refresh-sources"&&deviceFree)booth->applyDiscoveredLibrarySources({});else if(action=="select")browser.table.selectRow(m["row"]);else if(action=="load"||action=="return"){browser.target.setSelectedId(static_cast<int>(m["deck"])+1);if(action=="return")static_cast<ListBox&>(browser.table).keyPressed(KeyPress(KeyPress::returnKey));else browser.loadSelected();}else if(action=="drop")booth->decks[static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])))].itemDropped({m["payload"],&browser.table,{20,20}});else if(action=="show-window")booth->getTopLevelComponent()->setVisible(true);else if(action=="hide"){booth->libraryOpen=false;browser.setVisible(false);booth->resized();}else if(action=="show")booth->showLibrary();}
+                        else if(t=="library-ui"){const auto action=m["action"].toString();auto& browser=booth->library;if(action=="source"){booth->libraryOpen=true;browser.setVisible(true);booth->resized();browser.setRoots({File(m["root"].toString())});}else if(action=="refresh-sources"&&deviceFree)booth->applyDiscoveredLibrarySources({});else if(action=="search"&&deviceFree)browser.search.setText(m["query"].toString());else if(action=="select")browser.table.selectRow(m["row"]);else if(action=="load"||action=="return"){browser.target.setSelectedId(static_cast<int>(m["deck"])+1);if(action=="return")static_cast<ListBox&>(browser.table).keyPressed(KeyPress(KeyPress::returnKey));else browser.loadSelected();}else if(action=="drop")booth->decks[static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])))].itemDropped({m["payload"],&browser.table,{20,20}});else if(action=="show-window")booth->getTopLevelComponent()->setVisible(true);else if(action=="hide"){booth->libraryOpen=false;browser.setVisible(false);booth->resized();}else if(action=="show")booth->showLibrary();}
                         else if(t=="room-ui"){booth->showRoom();auto* p=booth->roomWindow->panel;const auto inputs=m["config"];if(inputs.isObject()){p->djName.setText(inputs["name"].toString(),false);p->service.setText(inputs["service"].toString(),false);p->roomCode.setText(inputs["code"].toString(),false);}const auto action=m["action"].toString();if(action=="host")p->host.onClick();else if(action=="join")p->join.onClick();else if(action=="leave")p->leave.onClick();else if(action=="close")booth->roomWindow->closeButtonPressed();else if(action=="snapshot"){FileOutputStream image(out.getSiblingFile(out.getFileNameWithoutExtension()+"-room.png"));PNGImageFormat().writeImageToStream(p->createComponentSnapshot(p->getLocalBounds()),image);}}
                         else if(t=="enter-room"){const bool ok=booth->enterRoom(m["config"]);if(!ok&&!static_cast<bool>(m["expectRejected"]))checks->errors.add("Room entry rejected");}
                         else if(t=="leave-room"){const bool ok=booth->leaveShared();if(!ok&&!static_cast<bool>(m["expectRejected"]))checks->errors.add("Leave Room rejected");}

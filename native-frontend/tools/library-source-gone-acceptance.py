@@ -123,6 +123,19 @@ try:
         assert {k: gone["decks"][0][k] for k in original} == original
         evidence["sourceDiscovery"]["finishedGeneration"] = library_gone["generation"]
 
+    notice = library_gone["status"]
+    for query, count in (("Unprepared collection track", 1), ("", 2)):
+        send(dict(t="library-ui", action="search", query=query))
+        probe.wait_for(lambda: b.report()["libraryState"]["tracks"] == count,
+                       f"cached library search displays {count} tracks")
+        filtered = b.report()
+        evidence.setdefault("searchWhileUnavailable", []).append({
+            "query": query, "tracks": count, "status": filtered["libraryState"]["status"]})
+        assert filtered["libraryState"]["status"] == notice, "Search hid the unavailable source"
+        assert filtered["decks"][0]["nativePlaying"] and filtered["recording"]
+        assert {k: filtered["decks"][0][k] for k in original} == original
+    removal_end = filtered["recordingReport"]["acceptedFrames"]
+
     hidden.rename(source)
     gone_generation = library_gone["generation"]
     def watcher_recovered():
@@ -148,6 +161,7 @@ try:
         "manualReselect": manual}
     assert recovered is not None, "automatic watcher recovery is required"
     assert recovered["libraryState"]["generation"] > gone_generation
+    assert recovered["libraryState"]["status"] == "2 tracks | read-only rekordbox collection"
     probe.wait_for(source_ready, "restored source listed")
     send(dict(t="library-ui", action="select", row=0))
     probe.wait_for(lambda: b.report()["libraryState"]["drag"].get("contentId") == "alpha", "restored alpha selected")
@@ -171,13 +185,13 @@ try:
     report = final["recordingReport"]
     assert report["acceptedFrames"] == report["writtenFrames"] == frames
     assert report["droppedFrames"] == 0
-    removal_programme = probe.programme_evidence(b, removal_start, gone["recordingReport"]["acceptedFrames"])
+    removal_programme = probe.programme_evidence(b, removal_start, removal_end)
     evidence["probeStatus"] = final["status"]
     evidence["removalProgramme"] = removal_programme
     evidence["finalWav"] = {"channels": channels, "rate": rate, "frames": frames,
         "acceptedFrames": report["acceptedFrames"], "writtenFrames": report["writtenFrames"],
         "droppedFrames": report["droppedFrames"],
-        "removalFrameStart": removal_start, "removalFrameEnd": gone["recordingReport"]["acceptedFrames"]}
+        "removalFrameStart": removal_start, "removalFrameEnd": removal_end}
     evidence["status"] = "PASS"
 except Exception as error:
     evidence["error"] = repr(error)
