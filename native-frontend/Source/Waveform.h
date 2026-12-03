@@ -58,6 +58,16 @@ public:
     // single-deck layout enables this because its large waveform is latency
     // bound; the four-deck layout keeps the CPU-efficient raster.
     bool directWhileMoving=false;
+    void setReducedMotionDetail(bool enabled){
+        if(reducedMotionDetail==enabled)return;
+        reducedMotionDetail=enabled;
+        if(moving&&!overview)repaint();
+    }
+    void setMoving(bool active){
+        if(moving==active)return;
+        moving=active;
+        if(reducedMotionDetail&&!overview)repaint();
+    }
     void setWaveData(const std::vector<unsigned char>& b,const std::vector<unsigned char>& r,double seconds){
         // Drop an oversized allocation when loading a shorter waveform.
         if(b.size()<bands.capacity())
@@ -153,8 +163,10 @@ public:
     bool overview = false;
     std::function<void(double)> onSeek;
 private:
+    bool reducedMotionDetail=false,moving=false;
     juce::Image waveRaster;
     float rasterScale=0;double rasterStart=0,rasterSpan=0;uint64_t rasterBuilds=0;
+    int rasterStride=1;
     // The last window actually painted, used to detect a stationary view. A
     // moving view is drawn directly into the target renderer: rebuilding a
     // software raster every frame costs far more than the same geometry on the
@@ -169,9 +181,13 @@ private:
             &&lastWidth==width&&lastHeight==height;
     }
     void paintWaveLayer(juce::Graphics& g,double span,double start,int width){
-        const auto scale=std::max(1.f,g.getInternalContext().getPhysicalPixelScaleFactor());
+        // Only the scrolling waveform is simplified. Beat markers, cues and
+        // the playhead are composited at display resolution in paint().
+        const bool reduced=reducedMotionDetail&&moving&&!overview;
+        const int stride=reduced?2:1;
+        const auto scale=std::max(1.f,g.getInternalContext().getPhysicalPixelScaleFactor())*(reduced?.5f:1.f);
         if(!rasterEnabled){
-            drawWaveLayer(g,span,start,width);
+            drawWaveLayer(g,span,start,width,stride);
             rememberWindow(span,start,scale,width,getHeight());
             return;
         }
@@ -182,49 +198,50 @@ private:
             // Do not keep the previous size's image alive when the view grows
             // past the bounded-raster limit.
             waveRaster={};rasterScale=0;rasterStart=0;rasterSpan=0;
-            drawWaveLayer(g,span,start,width);
+            drawWaveLayer(g,span,start,width,stride);
             rememberWindow(span,start,scale,width,getHeight());
             return;
         }
         const bool cached=!waveRaster.isNull()&&waveRaster.getWidth()==w&&waveRaster.getHeight()==h
-            &&rasterScale==scale&&rasterStart==start&&rasterSpan==span;
+            &&rasterScale==scale&&rasterStart==start&&rasterSpan==span&&rasterStride==stride;
         if(!cached){
             // Only build after a second paint at the same window. That is the
             // stationary case (paused deck, grid/loop/cue edit); a moving view
             // with directWhileMoving never reaches it and draws directly.
             if(directWhileMoving&&!sameAsLast(span,start,scale,width,getHeight())){
-                drawWaveLayer(g,span,start,width);
+                drawWaveLayer(g,span,start,width,stride);
                 rememberWindow(span,start,scale,width,getHeight());
                 return;
             }
             const bool resized=waveRaster.isNull()||waveRaster.getWidth()!=w||waveRaster.getHeight()!=h||rasterScale!=scale;
             if(resized)waveRaster=juce::Image(juce::Image::RGB,w,h,false,juce::SoftwareImageType());
-            juce::Graphics layer(waveRaster);layer.fillAll(juce::Colour(0xff080a0c));layer.addTransform(juce::AffineTransform::scale(scale));drawWaveLayer(layer,span,start,width);
-            rasterScale=scale;rasterStart=start;rasterSpan=span;++rasterBuilds;
+            juce::Graphics layer(waveRaster);layer.fillAll(juce::Colour(0xff080a0c));layer.addTransform(juce::AffineTransform::scale(scale));drawWaveLayer(layer,span,start,width,stride);
+            rasterScale=scale;rasterStart=start;rasterSpan=span;rasterStride=stride;++rasterBuilds;
         }
         rememberWindow(span,start,scale,width,getHeight());
         juce::Graphics::ScopedSaveState saved(g);g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);g.drawImageTransformed(waveRaster,juce::AffineTransform::scale(1.f/scale));
     }
-    void drawWaveLayer(juce::Graphics& g,double span,double start,int width){
+    void drawWaveLayer(juce::Graphics& g,double span,double start,int width,int stride){
         const float amplitude = getHeight() * .47f;
         std::array<juce::Path, 7> paths;
         if(bands.empty()){
-            for(int x=0;x<width;++x){const auto left=(start+x*span/width)*150,right=(start+(x+1)*span/width)*150;
+            for(int x=0;x<width;x+=stride){const int next=std::min(width,x+stride);const auto left=(start+x*span/width)*150,right=(start+next*span/width)*150;
                 int height=0,color=0;
                 for(int i=std::max(0,static_cast<int>(std::floor(left)));i<std::min(static_cast<int>(rgb.size()/2),static_cast<int>(std::ceil(right)));++i){
                     const int word=rgb[static_cast<size_t>(i*2)]*256+rgb[static_cast<size_t>(i*2+1)],h=(word>>2)&31;
                     if(h>height){height=h;color=((word>>13)<<6)|(((word>>10)&7)<<3)|((word>>7)&7);}}
                 if(height>0){const auto h=std::max(1.f,height/31.f*amplitude);g.setColour(juce::Colour::fromRGB(static_cast<juce::uint8>((color>>6)*36),static_cast<juce::uint8>(((color>>3)&7)*36),static_cast<juce::uint8>(std::min(255,40+(color&7)*32))));
-                    g.fillRect(static_cast<float>(x),getHeight()*.5f-h,1.f,h*2);}
+                    g.fillRect(static_cast<float>(x),getHeight()*.5f-h,static_cast<float>(next-x),h*2);}
             }
         }else{
-        for (int x = 0; x < width; ++x) {
-            const auto h = waveColumn(bands, start + x * span / width, start + (x + 1) * span / width, amplitude);
+        for (int x = 0; x < width; x+=stride) {
+            const int next=std::min(width,x+stride);
+            const auto h = waveColumn(bands, start + x * span / width, start + next * span / width, amplitude);
             const auto low = h[0], mid = h[1], high = h[2];
             const auto largest = std::max({low, mid, high}), smallest = std::min({low, mid, high});
             const auto middle = low + mid + high - largest - smallest;
             auto add = [&](int layer, float height) { if (height > 0) paths[static_cast<size_t>(layer)].addRectangle(
-                static_cast<float>(x), getHeight() * .5f - height, 1.0f, height * 2); };
+                static_cast<float>(x), getHeight() * .5f - height, static_cast<float>(next-x), height * 2); };
             add(low >= mid && low >= high ? 0 : mid > low && mid >= high ? 1 : 2, largest);
             if (high <= low && high <= mid) add(3, middle);
             else if (mid < high && mid < low) add(4, middle);

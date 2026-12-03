@@ -2,6 +2,8 @@
 
 Extract the entire Windows ZIP before launching Syzygy Native Preview.exe. The development bundle contains the native desktop, local library and analysis workers, and shared-booth networking. See the checkpoint report included in the ZIP for the engine variant, test results and outstanding acceptance checks.
 
+Open **PERF** and enable **Reduce moving waveform detail** to lighten the scrolling main waveform. Paused waveforms, track overviews, beat grids and cue markers keep their full detail. Syzygy remembers the setting locally.
+
 ## Deck controls
 
 Play, Cue, Loop, File, Browse and Grid stay in the main control row. The deck control selector switches the row below between Hot cues, Loops, Beat jump and Options. Eject and quantization are in Options. The selector also works while choosing a MIDI Learn target.

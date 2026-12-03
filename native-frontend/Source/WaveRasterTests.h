@@ -172,8 +172,35 @@ inline var waveRasterTests(const File& out){
         {"buildsOversized",static_cast<juce::int64>(limitOversizedBuilds)},
         {"buildsRestored",static_cast<juce::int64>(limitRestoredBuilds)},
         {"restoredMaximumChannelError",limitError},{"pass",limitOk}});
+    Array<var> reducedRows;
+    for(const auto scale:{1.f,1.25f,1.5f,2.f})for(bool packed:{false,true}){
+        syzygy::Waveform wave;
+        wave.setSize(421,207);wave.position=8.65;wave.hotCues[0]=7.5;wave.bpm=120;
+        wave.setWaveData(packed?std::vector<unsigned char>{}:bands,packed?rgb:std::vector<unsigned char>{},20);
+        const auto full=render(wave,scale);
+        const auto fullBytes=wave.rasterBytes();
+        wave.setReducedMotionDetail(true);wave.setMoving(true);
+        const auto reduced=render(wave,scale);
+        const auto reducedBytes=wave.rasterBytes();
+        wave.setMoving(false);
+        const auto stopped=render(wave,scale);
+        int changed=0,restored=0;
+        for(int y=0;y<full.getHeight();++y)for(int x=0;x<full.getWidth();++x){
+            changed+=full.getPixelAt(x,y)!=reduced.getPixelAt(x,y);
+            restored+=full.getPixelAt(x,y)!=stopped.getPixelAt(x,y);
+        }
+        const int cueX=static_cast<int>(110*scale),cueY=static_cast<int>(2*scale);
+        const int headX=static_cast<int>(168*scale),headY=static_cast<int>(5*scale);
+        const bool overlayPreserved=full.getPixelAt(cueX,cueY)==reduced.getPixelAt(cueX,cueY)
+            &&full.getPixelAt(headX,headY)==reduced.getPixelAt(headX,headY);
+        const bool ok=changed>0&&restored==0&&overlayPreserved&&reducedBytes>0&&reducedBytes<fullBytes/3;
+        passed&=ok;
+        reducedRows.add(syzygy::object({{"scale",scale},{"rgbOnly",packed},{"changedMovingPixels",changed},
+            {"stoppedPixelDifferences",restored},{"fullRasterBytes",static_cast<juce::int64>(fullBytes)},
+            {"reducedRasterBytes",static_cast<juce::int64>(reducedBytes)},{"overlayPreserved",overlayPreserved},{"pass",ok}}));
+    }
     return syzygy::object({{"waveformCapacityCycles",memory},{"overviewPlayhead",overviewPlayheadRows},
         {"compactPlaceholder",syzygy::object({{"showsDropHint",showsDropHint},{"showsStatus",showsStatus},{"quietOverview",quietOverview}})},
-        {"rasterPolicy",policyReport},{"rasterLimit",limitReport},
+        {"rasterPolicy",policyReport},{"rasterLimit",limitReport},{"reducedMotion",reducedRows},
         {"status",passed?"PASS":"FAIL"},{"rows",rows},{"scope","Original path geometry versus rasterized waveform on software image targets at 1x/1.25x/1.5x/2x; band/RGB, overlays, track replacement, resize and unload. No audio device or physical display acceptance."}});
 }

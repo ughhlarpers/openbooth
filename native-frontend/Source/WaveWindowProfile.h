@@ -27,6 +27,7 @@ class WaveWindowProfile final : private Timer {
     int stage=-1;
     bool measuring=false;
     bool mainRaster=true;
+    bool fullViewsOnly=false;
     String renderer;
     struct StageDef{int decks;bool main;bool overview;const char* name;};
     static constexpr std::array<StageDef,8> defs{{
@@ -158,7 +159,8 @@ class WaveWindowProfile final : private Timer {
             {"viewBytes",viewBytes()},{"decks",decks}});
     }
     void changeStage(double now){
-        ++stage;
+        do {++stage;} while(fullViewsOnly&&stage<static_cast<int>(defs.size())
+                            &&(!defs[static_cast<size_t>(stage)].main||!defs[static_cast<size_t>(stage)].overview));
         if(stage>=static_cast<int>(defs.size())){complete();return;}
         const auto& def=defs[static_cast<size_t>(stage)];
         booth.singleDeck=def.decks==1;booth.focused=0;booth.resized();
@@ -191,6 +193,7 @@ class WaveWindowProfile final : private Timer {
             booth.decks[i].overview.setVisible(i==0);
         }
         auto& deck=booth.decks[0];
+        deck.wave.setMoving(false);
         deck.wave.position=deck.overview.position=30;
         const auto snapshot=[&]{return booth.createComponentSnapshot(booth.getLocalBounds(),true,1.f);};
         snapshot();const auto firstBuilds=deck.wave.rasterBuildCount();
@@ -213,7 +216,7 @@ class WaveWindowProfile final : private Timer {
         {FileOutputStream image(output.withFileExtension("png"));
          PNGImageFormat().writeImageToStream(booth.createComponentSnapshot(booth.getLocalBounds()),image);}
         booth.stopAudio();
-        bool pass=stages.size()==defs.size();
+        bool pass=stages.size()==(fullViewsOnly?2:static_cast<int>(defs.size()));
         for(const auto& stageRow:stages){
             const bool mainVisible=stageRow["mainVisible"];
             const bool overviewVisible=stageRow["overviewVisible"];
@@ -231,6 +234,7 @@ class WaveWindowProfile final : private Timer {
             {"engineDevice",device},
             {"backingScale",backingScale()},{"displayScale",displayScale()},{"renderer",renderer},
             {"mainRaster",mainRaster},
+            {"reducedMovingWaveformDetail",booth.reduceMovingWaveformDetail},
             {"stages",stages},{"staticGrid",staticGrid},
             {"scope","Actual visible native window and real 60 Hz booth timer with simulated engine IPC (live-stub.cjs). Paint callback durations and UI timer gaps; not presented FPS, GPU presentation, physical audio/MIDI, listening, WAN or macOS acceptance."}}));
         finished(pass);
@@ -278,6 +282,13 @@ public:
     WaveWindowProfile(Booth& boothToProfile,File destination,std::function<void(bool)> done)
         :booth(boothToProfile),output(std::move(destination)),finished(std::move(done)){
         const auto rasterSetting=SystemStats::getEnvironmentVariable("SYZYGY_WAVE_WINDOW_MAIN_RASTER","");
+        fullViewsOnly=SystemStats::getEnvironmentVariable("SYZYGY_WAVE_WINDOW_FULL_VIEWS_ONLY","")=="1";
+        const auto detailSetting=SystemStats::getEnvironmentVariable("SYZYGY_WAVE_WINDOW_REDUCE_MOTION","");
+        if(detailSetting=="0"||detailSetting=="1"){
+            booth.showPerformance();
+            booth.performanceWindow->panel->reducedWaveforms.setToggleState(detailSetting=="1",sendNotificationSync);
+            booth.performanceWindow->closeButtonPressed();
+        }
         output.getParentDirectory().createDirectory();
         if(auto* peer=booth.getPeer()){
             const auto names=peer->getAvailableRenderingEngines();
