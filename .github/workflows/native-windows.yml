@@ -256,6 +256,8 @@ jobs:
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           python native-frontend/tools/mixed-analysis-playback-acceptance.py --exe "$exe" --out ci-evidence/room-analysis --expect-progress --verify-variable-fx --verify-variable-quantize
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python native-frontend/tools/mixed-analysis-playback-acceptance.py --exe "$exe" --out ci-evidence/room-replacement-progress --expect-progress --replace-loaded-deck
           exit $LASTEXITCODE
       - name: Verify normal close while rendering and saving shared programme
         run: |
@@ -341,6 +343,7 @@ jobs:
             ci-evidence/analysis-cache/result.json
             ci-evidence/fallback-variable-room/result.json
             ci-evidence/room-analysis/result.json
+            ci-evidence/room-replacement-progress/result.json
             ci-evidence/four-dj/result.json
             ci-evidence/four-dj-direct/result.json
             ci-evidence/room-track-provider/result.json

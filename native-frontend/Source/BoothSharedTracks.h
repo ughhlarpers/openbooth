@@ -91,10 +91,10 @@ void Booth::sharedTrackEvent(const var& event){
         for(size_t i=0;i<decks.size();++i){
             const auto load=shared->timelines.load(static_cast<int>(i));
             auto& deck=decks[i];
-            if(localPreparing[i]||deck.track||assetKey(load)!=key||loadStamp(load)!=desiredLoad[i])continue;
+            if(localPreparing[i]||assetKey(load)!=key||loadStamp(load)!=desiredLoad[i])continue;
             deck.wave.status=label;
             deck.metadata.setText(label,dontSendNotification);
-            deck.wave.repaint();
+            if(!deck.wave.bandBytes()&&!deck.wave.rgbBytes())deck.wave.repaint();
         }
         return;
     }
@@ -207,10 +207,10 @@ void Booth::reconcileSharedDeck(size_t i){
     }
     auto& deck=decks[i];
     const String label="Preparing shared track...";
-    if(!deck.track&&deck.wave.status!=label){
+    if(deck.wave.status!=label){
         deck.wave.status=label;
         deck.metadata.setText(label,dontSendNotification);
-        deck.wave.repaint();
+        if(!deck.wave.bandBytes()&&!deck.wave.rgbBytes())deck.wave.repaint();
     }
     if(asset.loading)return;asset.loading=true;asset.cancel=std::make_shared<std::atomic_bool>(false);
     const auto cancel=asset.cancel;auto source=asset.source;const auto analysis=asset.analysis,root=tempRoot;const auto epoch=sharedEpoch;std::shared_ptr<std::atomic_bool> preparationGate;
