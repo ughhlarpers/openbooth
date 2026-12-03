@@ -371,7 +371,8 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     syzygy::Grid gestureGrid;
     std::array<TextButton,8> hot;
     std::array<std::optional<double>,8> hotLoopEnds;
-    std::array<Colour,8> hotColors{Colour(0xffe7463d),Colour(0xfff28c32),Colour(0xffffd85a),Colour(0xfff2e9c8),Colour(0xff5db1d1),Colour(0xff3567ad),Colour(0xff65528d),Colour(0xff4e8b78)};
+    static std::array<Colour,8> defaultHotColors(){return {Colour(0xffe7463d),Colour(0xfff28c32),Colour(0xffffd85a),Colour(0xfff2e9c8),Colour(0xff5db1d1),Colour(0xff3567ad),Colour(0xff65528d),Colour(0xff4e8b78)};}
+    std::array<Colour,8> hotColors=defaultHotColors();
     Label title,metadata,cueLabel,badge;
     String loadError;
     File loadSource;
@@ -478,15 +479,36 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     void cuePress(bool held,bool shift=false){if(held==cueHeld)return;cueHeld=held;
         if(held){cueWasPlaying=playing;if(shift){if(!setCueAtPlayhead())cueWasPlaying=true;}else if(!transport(cuePoint,!playing,true))cueWasPlaying=true;}else if(!cueWasPlaying)transport(cuePoint,false,true);
     }
-    var hotRecord(size_t i)const{if(!wave.hotCues[i])return {};const auto color=hotColors[i];auto result=syzygy::object({{"timeSec",*wave.hotCues[i]},{"comment",hotLabels[i]},{"color",syzygy::object({{"r",static_cast<int>(color.getRed())},{"g",static_cast<int>(color.getGreen())},{"b",static_cast<int>(color.getBlue())}})}});if(hotLoopEnds[i])result.getDynamicObject()->setProperty("loopTimeSec",*hotLoopEnds[i]);return result;}
+    static var cueColorRecord(Colour color){return syzygy::object({{"r",static_cast<int>(color.getRed())},{"g",static_cast<int>(color.getGreen())},{"b",static_cast<int>(color.getBlue())}});}
+    static Colour cueColor(const var& color){return Colour::fromRGB(static_cast<uint8>(static_cast<int>(color["r"])),static_cast<uint8>(static_cast<int>(color["g"])),static_cast<uint8>(static_cast<int>(color["b"])));}
+    static var cueRecord(double point,const String& label,const var& color,const var& loopEnd){
+        auto result=syzygy::object({{"timeSec",point},{"comment",label},{"color",color}});
+        if(!loopEnd.isVoid())result.getDynamicObject()->setProperty("loopTimeSec",static_cast<double>(loopEnd));
+        return result;
+    }
+    static syzygy::SoloCues preparedHotSlots(const var& bank){
+        syzygy::SoloCues slots;
+        auto colors=defaultHotColors();
+        if(auto* rows=bank.getArray())for(const auto& cue:*rows){
+            const int slot=static_cast<int>(cue["hotCue"])-1;
+            if(!isPositiveAndBelow(slot,static_cast<int>(slots.size())))continue;
+            const auto color=cue["color"];
+            auto& normalized=colors[static_cast<size_t>(slot)];
+            if(static_cast<int>(color["r"])+static_cast<int>(color["g"])+static_cast<int>(color["b"])!=0)normalized=cueColor(color);
+            slots[static_cast<size_t>(slot)]=cueRecord(cue["timeSec"],cue["comment"].toString(),cueColorRecord(normalized),cue["loopTimeSec"]);
+        }
+        return slots;
+    }
+    var hotRecord(size_t i)const{return wave.hotCues[i]?cueRecord(*wave.hotCues[i],hotLabels[i],cueColorRecord(hotColors[i]),hotLoopEnds[i]?var(*hotLoopEnds[i]):var{}):var{};}
     void applyHotSlot(size_t i,const var& cueData){wave.hotCues[i].reset();hotLoopEnds[i].reset();hotLabels[i].clear();
-        if(cueData.isObject()){wave.hotCues[i]=static_cast<double>(cueData["timeSec"]);hotLabels[i]=cueData["comment"].toString();if(!cueData["loopTimeSec"].isVoid())hotLoopEnds[i]=static_cast<double>(cueData["loopTimeSec"]);const auto c=cueData["color"];hotColors[i]=Colour::fromRGB(static_cast<uint8>(static_cast<int>(c["r"])),static_cast<uint8>(static_cast<int>(c["g"])),static_cast<uint8>(static_cast<int>(c["b"])));}
+        if(cueData.isObject()){wave.hotCues[i]=static_cast<double>(cueData["timeSec"]);hotLabels[i]=cueData["comment"].toString();if(!cueData["loopTimeSec"].isVoid())hotLoopEnds[i]=static_cast<double>(cueData["loopTimeSec"]);hotColors[i]=cueColor(cueData["color"]);}
         hot[i].setTooltip((hotLabels[i].isEmpty()?String{}:hotLabels[i]+" | ")+"Set or trigger; Ctrl replaces, Shift deletes");overview.hotCues=wave.hotCues;refreshHot();
     }
     void applyHotBank(const var& bank){wave.hotCues={};hotLoopEnds={};hotLabels={};
-        hotColors={Colour(0xffe7463d),Colour(0xfff28c32),Colour(0xffffd85a),Colour(0xfff2e9c8),Colour(0xff5db1d1),Colour(0xff3567ad),Colour(0xff65528d),Colour(0xff4e8b78)};
+        hotColors=defaultHotColors();
         for(auto& h:hot)h.setTooltip("Set or trigger cue; Ctrl replaces at playhead; Shift deletes");
-        if(auto* rows=bank.getArray())for(const auto& c:*rows){const int slot=static_cast<int>(c["hotCue"])-1;if(slot>=0&&slot<8){auto preparedCue=c.clone();const auto rgb=c["color"];if(static_cast<int>(rgb["r"])+static_cast<int>(rgb["g"])+static_cast<int>(rgb["b"])==0){const auto color=hotColors[static_cast<size_t>(slot)];preparedCue.getDynamicObject()->setProperty("color",syzygy::object({{"r",static_cast<int>(color.getRed())},{"g",static_cast<int>(color.getGreen())},{"b",static_cast<int>(color.getBlue())}}));}applyHotSlot(static_cast<size_t>(slot),preparedCue);}}
+        const auto slots=preparedHotSlots(bank);
+        for(size_t i=0;i<slots.size();++i)if(slots[i])applyHotSlot(i,*slots[i]);
         overview.hotCues=wave.hotCues;refreshHot();
     }
     void activateHot(size_t i,bool replace=false,bool erase=false){if(!track||i>=8)return;
@@ -604,8 +626,6 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     void sendLoop(String kind="edit"){if(wave.loopActive)hasLoop=true;else loopAdjust=0;refreshLoopButtons();overview.loopStart=wave.loopStart;overview.loopEnd=wave.loopEnd;overview.loopActive=wave.loopActive;overview.loopInMark=wave.loopInMark;wave.repaint();overview.repaint();if(onLoop)onLoop(kind);}
     void show(std::shared_ptr<Track> value){pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();loadSource=File{};wave.status.clear();wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);track=std::move(value);playing=false;cueHeld=cueWasPlaying=false;applyCuePoint(track->grid.origin>=0&&track->grid.origin<track->duration?track->grid.origin:0.);wave.loopActive=false;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();refreshLoopButtons();unload.setEnabled(true);load.setEnabled(true);usb.setEnabled(true);
         grid.setEnabled(true);
-        hotColors={Colour(0xffe7463d),Colour(0xfff28c32),Colour(0xffffd85a),Colour(0xfff2e9c8),Colour(0xff5db1d1),Colour(0xff3567ad),Colour(0xff65528d),Colour(0xff4e8b78)};
-        for(auto& h:hot)h.setTooltip("Set or trigger cue; Ctrl replaces at playhead; Shift deletes");
         title.setText(track->title.isEmpty()?track->source.getFileName():track->title+(track->artist.isEmpty()?"":"  |  "+track->artist),dontSendNotification);
         metadata.setTooltip({});metadata.setText((track->prepared?"REKORDBOX | ":"NATIVE | ")+String(track->duration,1)+" s | "+(track->bpm>0?String(track->bpm,3)+" BPM":"Grid unavailable")+" | "+track->key,dontSendNotification);
         wave.setWaveData(track->bands,track->rgb,track->duration);overview.setWaveData(track->bands,track->rgb,track->duration);
@@ -794,7 +814,7 @@ public:
     std::function<void()> sharedChanged;
     std::function<void(String)> sharedError;
     struct SharedAsset{File source,analysis;std::shared_ptr<Track> owner;bool registered=false,received=false,loading=false,registrationFailed=false;String failure,registrationId;std::shared_ptr<std::atomic_bool> cancel;};
-    struct Publication{size_t deck;uint64_t generation;String key;double at,cuePoint,position,rate;var loop;};
+    struct Publication{size_t deck;uint64_t generation;String key;double at,cuePoint,position,rate;var loop;std::function<bool()> staged;};
     std::map<String,SharedAsset> sharedAssets;
     std::function<void(const var&)> observeSharedTrack;
     std::function<void(size_t,File&)> registrationSourceForTest;
@@ -852,6 +872,9 @@ public:
     std::array<uint64_t,4> cueRevision{};
     void applySharedCues(size_t);
     bool retrySharedTrack(size_t);    void publishSharedTrack(size_t);void sharedTrackEvent(const var&);void reconcileSharedDeck(size_t);void applySharedTransport(size_t,bool repair=false);void releaseUnusedSharedAssets();
+    void publishStagedRoomTrack(size_t,const std::shared_ptr<Track>&,double,std::function<bool()>);
+    void registerRoomTrack(const std::shared_ptr<Track>&,syzygy::Grid,Array<var>,Publication);
+    void roomPublicationFailed(const Publication&,const String&);
     bool sharedTrackMode()const{return sharedTracks&&shared&&shared->active();}
     bool libraryOpen=false,singleDeck=false,audioReady=false;
     bool silentLiveCheck=false;
@@ -1111,15 +1134,15 @@ public:
         d.pendingAnalysis.reset();d.analysisInFlight=true;d.analysisError.clear();d.showTransferRetry(false);d.grid.setEnabled(false);d.autoLoop.setEnabled(false);
         d.wave.status="Preparing track in background...";d.wave.clearWaveData();d.overview.clearWaveData();d.wave.hotCues={};d.overview.hotCues={};d.hotLoopEnds={};d.wave.duration=d.overview.duration=0;d.track.reset();d.refreshHot();d.setPosition(0);d.repaint();
     }
-    bool commitStagedReplacement(size_t index,double requestedAt){
+    bool canCommitStagedReplacement(size_t index){
         auto& d=decks[index];
         if(!d.stagingReplacement)return true;
-        d.stagingReplacement=false;
         const auto deck=static_cast<int>(index);
         const bool inRoom=sharedTrackMode();
         bool committedPlay=false;
         if(inRoom){
             if(!shared->clock.synced()){
+                d.stagingReplacement=false;
                 d.loadSource=File{};
                 status.setText("Replacement cancelled because the room clock is unavailable",dontSendNotification);
                 return false;
@@ -1129,12 +1152,16 @@ public:
         }else committedPlay=soloTimeline.pending(deck,engine.nowNs()*1e-6).has_value();
         if(d.playing||d.queuedStart||d.cueHeld||d.jog.active()||sharedJogBusy(index)||pendingAudioPlays[index]||
            committedPlay||(engine.running()&&engine.snapshot().decks[index].playing)){
+            d.stagingReplacement=false;
             d.loadSource=File{};
             status.setText("Replacement cancelled because the deck is in use",dontSendNotification);
             return false;
         }
+        return true;
+    }
+    bool commitSoloReplacement(size_t index){
+        if(!canCommitStagedReplacement(index))return false;
         beginDeckLoad(index);
-        if(inRoom)localLoadAt[index]=requestedAt;
         return true;
     }
     void acceptSharedTrack(size_t index,const std::shared_ptr<Track>& track) {
@@ -1189,8 +1216,8 @@ public:
         };
         const auto root=tempRoot;
         preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),index,file,root,cancellation,preparation,usbRoot,usbId,contentId,currentRequest,pendingReplacement,sharedLoad,requestedAt]()mutable {
-            const auto completed=[safe,index,currentRequest,pendingReplacement,requestedAt](std::shared_ptr<Track> track,String error,bool workerInvoked=false){
-                MessageManager::callAsync([safe,index,currentRequest,pendingReplacement,track,error,workerInvoked,requestedAt]{
+            const auto completed=[safe,index,currentRequest,pendingReplacement,sharedLoad,requestedAt](std::shared_ptr<Track> track,String error,bool workerInvoked=false){
+                MessageManager::callAsync([safe,index,currentRequest,pendingReplacement,sharedLoad,track,error,workerInvoked,requestedAt]{
                     if(!currentRequest())return;
                     auto& d=safe->decks[index];
                     if(pendingReplacement()){
@@ -1200,7 +1227,12 @@ public:
                             if(safe->afterLoad)safe->afterLoad();
                             return;
                         }
-                        if(!safe->commitStagedReplacement(index,requestedAt))return;
+                        if(sharedLoad){
+                            if(safe->canCommitStagedReplacement(index))safe->publishStagedRoomTrack(index,track,requestedAt,
+                                [currentRequest,pendingReplacement]{return currentRequest()&&pendingReplacement();});
+                            return;
+                        }
+                        if(!safe->commitSoloReplacement(index))return;
                     }
                     if(d.analysisInFlight&&d.track){
                         d.analysisInFlight=false;
@@ -1232,10 +1264,10 @@ public:
                 auto track=decodeTrack(usbId?File(preparation["audio"].toString()):file,root,cancellation,preparation);
                 track->savedSoloCues=syzygy::readSoloCues(syzygy::soloCueFolder(track->identity),track->duration);
                 if(completeTrack(track,root,cancellation,preparation,{},false)){completed(track,{});return;}
-                MessageManager::callAsync([safe,index,track,root,cancellation,preparation,completed,currentRequest,pendingReplacement,sharedLoad,requestedAt]{
+                MessageManager::callAsync([safe,index,track,root,cancellation,preparation,completed,currentRequest,pendingReplacement,sharedLoad]{
                     // A room needs a complete analysis before it can publish a
                     // replacement. Keep the existing deck through that work.
-                    if(!currentRequest()||(!sharedLoad&&pendingReplacement()&&!safe->commitStagedReplacement(index,requestedAt)))return;
+                    if(!currentRequest()||(!sharedLoad&&pendingReplacement()&&!safe->commitSoloReplacement(index)))return;
                     // The renderer sees its own metadata snapshot, never the
                     // object still being mutated by the analysis worker.
                     if(!safe->sharedTrackMode()){
@@ -1273,14 +1305,16 @@ public:
         if(deck.track)deck.refreshMetadata();else deck.metadata.setText("Load failed | choose another track",dontSendNotification);deck.metadata.setTooltip(error);
         status.setText("Cannot load track: "+error,dontSendNotification);deck.repaint();
     }
+    syzygy::SoloCues soloCueOverrides(const Track& track)const{
+        auto overrides=track.savedSoloCues;
+        const auto edits=sessionSoloCueEdits.find(track.soloIdentity());
+        if(edits!=sessionSoloCueEdits.end())for(size_t i=0;i<overrides.size();++i)
+            if(edits->second[i])overrides[i]=edits->second[i];
+        return overrides;
+    }
     void restoreSoloCues(size_t index){
-        auto& d=decks[index];
-        const auto edits=sessionSoloCueEdits.find(d.track->soloIdentity());
-        for(size_t slot=0;slot<d.track->savedSoloCues.size();++slot){
-            const auto& saved=d.track->savedSoloCues[slot];
-            if(edits!=sessionSoloCueEdits.end()&&edits->second[slot])d.applyHotSlot(slot,*edits->second[slot]);
-            else if(saved)d.applyHotSlot(slot,*saved);
-        }
+        auto& d=decks[index];const auto overrides=soloCueOverrides(*d.track);
+        for(size_t i=0;i<overrides.size();++i)if(overrides[i])d.applyHotSlot(i,*overrides[i]);
     }
     void saveSoloCue(size_t index,size_t slot,const var& cue){
         auto& activeDeck=decks[index];
@@ -1311,11 +1345,14 @@ public:
     void flushGridSaves(){gridSaveTimer.stopTimer();auto pending=std::move(pendingGridSaves);pendingGridSaves.clear();for(const auto& [key,item]:pending){const auto path=item.first;const auto value=item.second;
         saves.addJob(new Job([path,value,safe=Component::SafePointer<Booth>(this)]{try{if(path.getParentDirectory().createDirectory().failed())throw std::runtime_error("Cannot create grid cache directory");TemporaryFile temporary(path);syzygy::writeJson(temporary.getFile(),value);if(!temporary.overwriteTargetFileWithTemporary())throw std::runtime_error("File replacement failed");}
             catch(const std::exception& e){const String error=e.what();MessageManager::callAsync([safe,error]{if(safe&&!safe->closing->load())safe->status.setText("Grid applied, but could not save it: "+error,dontSendNotification);});}}),true);}}
-    void restoreGrid(size_t i){auto& d=decks[i];const auto path=gridPath(d.track->soloIdentity());if(!path.existsAsFile())return;
-        try{const auto v=syzygy::readJson(path);const double bpm=v["bpm"],origin=v["origin"];if(!std::isfinite(bpm)||bpm<20||bpm>400||!std::isfinite(origin))return;
-            syzygy::Grid g{bpm,origin,{},static_cast<bool>(v["variable"])};if(auto* b=v["beats"].getArray())for(const auto& x:*b){const double n=x;if(!std::isfinite(n)||(!g.beats.empty()&&n<=g.beats.back()))return;g.beats.push_back(n);}
-            d.settingGrid=true;d.grid.value=std::move(g);d.grid.notify();d.settingGrid=false;
-        }catch(...) {}}
+    std::optional<syzygy::Grid> savedGrid(const Track& track){const auto path=gridPath(track.soloIdentity());if(!path.existsAsFile())return {};
+        try{const auto v=syzygy::readJson(path);const double bpm=v["bpm"],origin=v["origin"];if(!std::isfinite(bpm)||bpm<20||bpm>400||!std::isfinite(origin))return {};
+            syzygy::Grid g{bpm,origin,{},static_cast<bool>(v["variable"])};if(auto* b=v["beats"].getArray())for(const auto& x:*b){const double n=x;if(!std::isfinite(n)||(!g.beats.empty()&&n<=g.beats.back()))return {};g.beats.push_back(n);}
+            return g;
+        }catch(...) {return {};}}
+    void restoreGrid(size_t i){auto& d=decks[i];if(auto grid=savedGrid(*d.track)){
+        d.settingGrid=true;d.grid.value=std::move(*grid);d.grid.notify();d.settingGrid=false;
+    }}
     // Resolve the frozen library selection and prepare M4A off-thread before
     // committing a new deck load. A later catalogue cannot redirect it.
     void startSharedLoadPreflight(size_t index,const File& file,var preparation,
@@ -1332,12 +1369,13 @@ public:
         const auto roomEpoch=sharedEpoch;
         const auto deckGeneration=d.generation;
         const auto roomLoad=loadStamp(shared->timelines.load(static_cast<int>(index)));
+        const double requestedAt=shared->now();
         const auto temporary=tempRoot;
         const auto resolution=libraryPreflightForTest;
         std::shared_ptr<std::atomic_bool> gate;
         if(libraryPreflightGateForTest)libraryPreflightGateForTest(index,gate);
         preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),index,cancel,serial,roomEpoch,deckGeneration,roomLoad,
-            file,preparation,root,id,contentId,temporary,resolution,gate]()mutable{
+            file,preparation,root,id,contentId,temporary,resolution,gate,requestedAt]()mutable{
             while(gate&&!gate->load()&&!cancel->load())Thread::sleep(1);
             File audio=file;String error;std::shared_ptr<Track> converted;
             try{
@@ -1358,7 +1396,7 @@ public:
                 error=isM4aSource(audio)?"Cannot prepare M4A for the room: "+String(e.what()):String(e.what());
             }
             if(cancel->load())return;
-            MessageManager::callAsync([safe,index,cancel,serial,roomEpoch,deckGeneration,roomLoad,audio,preparation,converted,error]{
+            MessageManager::callAsync([safe,index,cancel,serial,roomEpoch,deckGeneration,roomLoad,audio,preparation,converted,error,requestedAt]{
                 if(!safe||cancel->load())return;
                 if(!safe->sharedTrackMode()||safe->sharedEpoch!=roomEpoch)return;
                 if(safe->loadRequestSerial[index]!=serial)return;
@@ -1371,6 +1409,18 @@ public:
                 if(!converted){safe->load(index,audio,preparation);return;}
                 if(safe->cancelled[index])safe->cancelled[index]->store(true);
                 safe->decks[index].loadSource=converted->source;
+                if(deck.track&&!safe->localPreparing[index]
+                    &&safe->installedAsset[index]==assetKey(safe->shared->timelines.load(static_cast<int>(index)))){
+                    safe->cancelled[index]=cancel;
+                    safe->decks[index].stagingReplacement=true;
+                    if(safe->canCommitStagedReplacement(index))safe->publishStagedRoomTrack(index,converted,requestedAt,
+                        [safe,index,cancel,roomEpoch,deckGeneration,roomLoad]{
+                            return safe&&!cancel->load()&&safe->sharedTrackMode()&&safe->sharedEpoch==roomEpoch
+                                &&safe->decks[index].generation==deckGeneration&&safe->decks[index].stagingReplacement
+                                &&loadStamp(safe->shared->timelines.load(static_cast<int>(index)))==roomLoad;
+                        });
+                    return;
+                }
                 safe->beginDeckLoad(index);
                 safe->acceptSharedTrack(index,converted);
                 if(safe->afterLoad)safe->afterLoad();
