@@ -124,6 +124,8 @@ jobs:
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           python native-frontend/tools/onelibrary-acceptance.py --exe "$exe" --out ci-evidence/usb --plain-only
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python native-frontend/tools/analysis-cache-acceptance.py --exe "$exe" --out ci-evidence/analysis-cache
           exit $LASTEXITCODE
       - name: Verify two native booths over direct loopback
         run: |
@@ -182,6 +184,7 @@ jobs:
             ci-evidence/midi/*.json
             ci-evidence/recording-folder/*.json
             ci-evidence/usb/result.json
+            ci-evidence/analysis-cache/result.json
             ci-evidence/room-analysis/result.json
             ci-evidence/four-dj/result.json
           retention-days: 7

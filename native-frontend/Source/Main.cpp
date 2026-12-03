@@ -124,13 +124,14 @@ struct Track {
     ~Track() { if (!pcmOwner&&pcm.existsAsFile()) pcm.deleteFile();if(!pcmOwner&&ownsSource&&source.existsAsFile())source.deleteFile();if(sharedRecordFile.existsAsFile())sharedRecordFile.deleteFile(); }
 };
 struct LocalAnalysis {double bpm=0,origin=0,confidence=0;String key;std::vector<unsigned char> bands;};
+constexpr int localAnalysisRevision=5;
 bool isM4aSource(const File& file){return file.getFileExtension().equalsIgnoreCase(".m4a");}
 LocalAnalysis readLocalAnalysis(const File& file,const Track& track,bool waveRequired=true){
     const auto require=[](bool okay,const char* why){if(!okay)throw std::runtime_error(why);};
     require(file.existsAsFile()&&file.getSize()>0&&file.getSize()<=48*1024*1024,"Invalid native analysis file size");
     const auto record=syzygy::readJson(file);
     const auto number=[](const var& v){return syzygy::eventNumber(v)&&std::isfinite(static_cast<double>(v));};
-    require(record.isObject()&&number(record["version"])&&static_cast<double>(record["version"])==1&&number(record["revision"])&&static_cast<double>(record["revision"])==4,"Unsupported native analysis revision");
+    require(record.isObject()&&number(record["version"])&&static_cast<double>(record["version"])==1&&number(record["revision"])&&static_cast<double>(record["revision"])==localAnalysisRevision,"Unsupported native analysis revision");
     require(record["identity"].isString()&&record["identity"].toString()==track.identity&&number(record["frames"])&&static_cast<double>(record["frames"])==track.frames&&number(record["rate"])&&static_cast<double>(record["rate"])==track.sampleRate&&number(record["channels"])&&static_cast<double>(record["channels"])==track.channels,"Native analysis does not match decoded audio");
     require(number(record["bpm"])&&number(record["firstBeatSec"])&&number(record["confidence"]),"Invalid native analysis timing fields");
     LocalAnalysis result;result.bpm=record["bpm"];result.origin=record["firstBeatSec"];result.confidence=record["confidence"];
@@ -218,7 +219,7 @@ bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,con
     }
     const auto cacheHome=SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","");
     const auto cache = (cacheHome.isEmpty()?File::getSpecialLocation(File::userApplicationDataDirectory):File(cacheHome))
-        .getChildFile("SyzygyNativePreview/analysis-v1-r4");
+        .getChildFile("SyzygyNativePreview/analysis-v1-r"+String(localAnalysisRevision));
     const auto fullFile=cache.getChildFile(result->identity+".json");
     const auto jsonFile=hasWave?cache.getChildFile(result->identity+".timing.json"):
         result->prepared?cache.getChildFile(result->identity+".wave.json"):fullFile;

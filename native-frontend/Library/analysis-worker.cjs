@@ -355,14 +355,19 @@ function wt(t, n = {}) {
       }
     }
   }
-  const D = .0313 + (n.mp3 ? .0084 : 0);
+  // The spectral window is fixed in samples. Scale its calibrated onset
+  // offset to the effective analysis rate, including low-rate input.
+  const codecOffset = n.mp3 ? .0084 : 0;
+  const D = .0313 * 22050 / s + codecOffset;
   for (y += D, _ = _.map(w => w + D); 60 / k < Z;) k /= 2;
   for (; 60 / k > Q;) k *= 2;
   const A = 60 / k;
   {
+    // Keep the established bar-scoring window on the detector's timebase.
+    const barScoringOrigin = y - D + .0313 + codecOffset;
     const {
       k: w
-    } = Ot(u, M, m, e, y, k), x = Math.max(1, Math.round(s * .01));
+    } = Ot(u, M, m, e, barScoringOrigin, k), x = Math.max(1, Math.round(s * .01));
     let I = 0;
     for (let S = 0; S < c.length; S += 7) {
       const $ = Math.abs(c[S]);
@@ -383,7 +388,7 @@ function wt(t, n = {}) {
     const J = U - k / 2;
     V += Math.max(0, Math.ceil((J - V) / j)) * j, y = V
   }
-  const C = Ft(u, e, k, y) > .005 || E == null && N.rmsMs > 35,
+  const C = hasTempoChange(u, e) || E == null && N.rmsMs > 35,
     F = a.reduce((w, x) => w + x, 0) / a.length > 0 ? Math.min(1, N.matched / _.length) : 0,
     T = Math.max(0, 1 - N.rmsMs / 40);
   return {
@@ -452,15 +457,25 @@ function H(t, n, i, o, s = [
 }
 
 
-function Ft(t, n, i, o) {
-  const s = Math.floor(t.length * .4);
-  if (s < n * 30) return 0;
-  const c = t.subarray(0, s),
-    f = t.subarray(t.length - s),
-    r = H(c, n, i, o),
-    e = (t.length - s) / n,
-    a = H(f, n, i, o - e);
-  return !r || !a ? 0 : Math.abs(r.period - a.period) / i
+function hasTempoChange(flux, framesPerSecond) {
+  const span = Math.floor(flux.length * .4);
+  if (span < framesPerSecond * 30) return false;
+  function stablePeriod(section) {
+    // Fit each section without constraining it to the whole-track estimate.
+    // Sparse intros or breakdowns cannot establish a change by themselves.
+    const {lag} = It(section, framesPerSecond);
+    const beats = Bt(section, framesPerSecond, lag, kt(section, section, lag));
+    if (beats.length < Math.max(16, section.length / lag * .5)) return null;
+    const fit = Nt(beats);
+    return fit.rmsMs <= 12 && fit.matched >= .8 * beats.length && fit.period > 0
+      ? fit.period : null;
+  }
+  const first = stablePeriod(flux.subarray(0, span));
+  const last = stablePeriod(flux.subarray(flux.length - span));
+  if (!first || !last) return false;
+  // Analysis can choose half or double time in different arrangements.
+  const change = Math.min(...[.5, 1, 2].map(factor => Math.abs(first / (last * factor) - 1)));
+  return change > .01;
 }
 
 
