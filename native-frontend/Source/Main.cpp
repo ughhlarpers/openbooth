@@ -30,6 +30,7 @@
 #include "SharedSession.h"
 #include "QuantizationPreferences.h"
 #include "SharedAnalysis.h"
+#include "SoloCues.h"
 #include "OutputDevices.h"
 #include <atomic>
 #include <bit>
@@ -99,6 +100,7 @@ struct Track {
     String title,artist;
     syzygy::Grid grid;
     var hotCues;
+    syzygy::SoloCues savedSoloCues;
     std::vector<unsigned char> bands;
     std::vector<unsigned char> rgb;
     ~Track() { if (!pcmOwner&&pcm.existsAsFile()) pcm.deleteFile();if(!pcmOwner&&ownsSource&&source.existsAsFile())source.deleteFile();if(sharedRecordFile.existsAsFile())sharedRecordFile.deleteFile(); }
@@ -748,6 +750,7 @@ public:
     ThreadPool saves{1};
     CallbackTimer gridSaveTimer,quantizationSaveTimer;
     std::map<String,std::pair<File,var>> pendingGridSaves;
+    std::map<String,syzygy::SoloCues> sessionSoloCueEdits;
     std::array<double,4> midiGridAt{};
     std::shared_ptr<std::atomic_bool> closing=std::make_shared<std::atomic_bool>(false);
     File tempRoot = File::getSpecialLocation(File::tempDirectory).getChildFile("SyzygyNative-"+Uuid().toString());
@@ -791,7 +794,7 @@ public:
             tempoReset[i].onClick=[this,i]{rate[i].toggleReset();};
             mt[i].setButtonText("MASTER TEMPO"); mt[i].setToggleState(true,dontSendNotification);
             decks[i].sharedTransportActive=[this]{return sharedTrackMode();};
-            decks[i].onHotEdit=[this,i](size_t slot,const var& cue){if(!sharedTrackMode())return false;
+            decks[i].onHotEdit=[this,i](size_t slot,const var& cue){if(!sharedTrackMode()){saveSoloCue(i,slot,cue);return true;}
                 const auto load=shared->timelines.load(static_cast<int>(i));
                 if(!shared->clock.synced()||localPreparing[i]||desiredLoad[i]!=loadStamp(load)||installedAsset[i]!=assetKey(load)){status.setText("Wait for shared track and clock readiness before editing cues",dontSendNotification);return true;}
                 if(!shared->editCue(static_cast<int>(i),static_cast<int>(slot),cue))status.setText("Shared cue edit could not be applied",dontSendNotification);return true;
@@ -966,8 +969,8 @@ public:
                         if(safe->sharedTrackMode()){
                             const auto current=safe->shared->timelines.load(static_cast<int>(index));
                             if(current["identity"].toString()==track->identity&&current["analysisHash"].toString().isNotEmpty()){safe->localPreparing[index]=false;safe->desiredLoad[index].clear();safe->reconcileSharedDeck(index);}
-                            else{d.show(track);safe->restoreGrid(index);safe->publishSharedTrack(index);}
-                        }else{safe->localPreparing[index]=false;d.show(track);safe->restoreGrid(index);if(safe->audioReady)safe->upload(index);}
+                            else{d.show(track);safe->restoreSoloCues(index);safe->restoreGrid(index);safe->publishSharedTrack(index);}
+                        }else{safe->localPreparing[index]=false;d.show(track);safe->restoreSoloCues(index);safe->restoreGrid(index);if(safe->audioReady)safe->upload(index);}
                     }else safe->failedPreparation(index,error);
                     if(safe->afterLoad)safe->afterLoad();
                 });
@@ -977,6 +980,7 @@ public:
                 else if(!preparation.isObject()){auto volume=file;for(int depth=0;depth<64&&volume.getParentDirectory()!=volume;++depth)volume=volume.getParentDirectory();
                     if(hasUsbExport(volume))try{preparation=libraryRead("track-file",volume,0,root,file,cancellation);}catch(...) {}}
                 auto track=decodeTrack(usbId?File(preparation["audio"].toString()):file,root,cancellation,preparation);
+                track->savedSoloCues=syzygy::readSoloCues(syzygy::soloCueFolder(track->identity),track->duration);
                 if(completeTrack(track,root,cancellation,preparation,{},false)){completed(track,{});return;}
                 MessageManager::callAsync([safe,index,token,track,root,cancellation,preparation,completed]{
                     if(!safe||safe->decks[index].generation!=token||cancellation->load())return;
@@ -985,6 +989,7 @@ public:
                     if(!safe->sharedTrackMode()){
                         auto playable=std::make_shared<Track>(*track);playable->pcmOwner=track;
                         auto& d=safe->decks[index];d.show(playable);d.analysisInFlight=true;
+                        safe->restoreSoloCues(index);
                         d.wave.status="Audio decoded - analyzing timing and key...";safe->restoreGrid(index);
                         d.grid.setEnabled(d.grid.value.bpm>0);
                         if(safe->audioReady)safe->upload(index);safe->refreshSyncControls();
@@ -1012,6 +1017,34 @@ public:
         auto& deck=decks[index];deck.loadError=error;deck.wave.status=error;
         if(deck.track)deck.refreshMetadata();else deck.metadata.setText("Load failed | choose another track",dontSendNotification);deck.metadata.setTooltip(error);
         status.setText("Cannot load track: "+error,dontSendNotification);deck.repaint();
+    }
+    void restoreSoloCues(size_t index){
+        auto& d=decks[index];
+        const auto edits=sessionSoloCueEdits.find(d.track->identity);
+        for(size_t slot=0;slot<d.track->savedSoloCues.size();++slot){
+            const auto& saved=d.track->savedSoloCues[slot];
+            if(edits!=sessionSoloCueEdits.end()&&edits->second[slot])d.applyHotSlot(slot,*edits->second[slot]);
+            else if(saved)d.applyHotSlot(slot,*saved);
+        }
+    }
+    void saveSoloCue(size_t index,size_t slot,const var& cue){
+        const auto& track=decks[index].track;
+        if(!track||!syzygy::validSoloCue(cue,track->duration))return;
+        const auto identity=track->identity;
+        const auto folder=syzygy::soloCueFolder(identity);
+        if(folder==File{})return;
+        sessionSoloCueEdits[identity][slot]=cue;
+        for(auto& deck:decks)
+            if(deck.track&&deck.track->identity==identity)deck.applyHotSlot(slot,cue);
+        saves.addJob(new Job([folder,slot,cue,safe=Component::SafePointer<Booth>(this)]{
+            try{syzygy::writeSoloCue(folder,slot,cue);}
+            catch(const std::exception& e){
+                const String error=e.what();
+                MessageManager::callAsync([safe,error]{
+                    if(safe&&!safe->closing->load())safe->status.setText("Hot cue applied, but could not save it: "+error,dontSendNotification);
+                });
+            }
+        }),true);
     }
     File gridPath(const String& identity){const auto home=SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","");
         const auto folder=(home.isEmpty()?File::getSpecialLocation(File::userApplicationDataDirectory):File(home)).getChildFile("SyzygyNativePreview/grids-v1");return folder.getChildFile(identity+".json");}
@@ -1484,7 +1517,7 @@ public:
         StringArray args;args.addTokens(commandLine,true);args.trim();for(auto& a:args)a=a.unquoted();
         // Explicit acceptance modes never fall through to the user's profile.
         const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--wave-columns","--wave-raster-tests","--wave-window-profile","--library-window-profile","--library-source-profile"};
-        if(!args.isEmpty()&&acceptanceModes.contains(args[0])&&SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","").isEmpty()){
+        if(!args.isEmpty()&&(acceptanceModes.contains(args[0])||args[0]=="--solo-cue-test")&&SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","").isEmpty()){
             temporaryTestProfile=File::getSpecialLocation(File::tempDirectory).getChildFile("SyzygyNative-acceptance-"+Uuid().toString());
             if(temporaryTestProfile.createDirectory().failed()){setApplicationReturnValue(1);quit();return;}
 #if JUCE_WINDOWS
@@ -1557,6 +1590,44 @@ public:
             syzygy::writeJson(File(args[1]),syzygy::object({{"status",names.isEmpty()?"FAIL":"PASS"},{"audioDeviceOpened",false},{"outputs",names}}));if(names.isEmpty())setApplicationReturnValue(1);quit();return;
         }
         window=std::make_unique<Window>(!(args.size()==3&&args[0]=="--shared-mixer-probe"));
+        if(args.size()==4&&args[0]=="--solo-cue-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());
+            const File out(args[1]),source(args[2]);
+            const bool edit=args[3]=="edit";
+            const auto colour=syzygy::object({{"r",17},{"g",89},{"b",132}});
+            Array<var> imported;
+            for(int slot=1;slot<=3;++slot)
+                imported.add(syzygy::object({{"hotCue",slot},{"timeSec",static_cast<double>(slot)},
+                    {"comment","Fixture cue "+String(slot)},{"color",colour}}));
+            const auto prep=syzygy::object({{"prepared",true},{"bpm",120},{"firstBeatSec",0.},{"hotCues",imported}});
+            auto stage=std::make_shared<int>(0);
+            const auto finish=[this,out](bool pass,bool reload){
+                syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"sameProcessReload",reload},{"audioDeviceOpened",false}}));
+                if(!pass)setApplicationReturnValue(1);
+                quit();
+            };
+            booth->afterLoad=[booth,source,prep,stage,edit,finish]{
+                auto& first=booth->decks[0];
+                auto& deck=booth->decks[*stage==0?0:1];
+                if(!deck.track){finish(false,false);return;}
+                if(deck.analysisInFlight)return;
+                if(edit&&*stage==0){
+                    if(first.wave.hotCues[0]!=1.||first.wave.hotCues[1]!=2.){finish(false,false);return;}
+                    first.quantize.setToggleState(false,dontSendNotification);
+                    first.setPosition(4.125);
+                    first.activateHot(0,true,false);
+                    first.activateHot(1,false,true);
+                    *stage=1;
+                    booth->load(1,source,prep);
+                    return;
+                }
+                const bool pass=deck.wave.hotCues[0]==4.125&&!deck.wave.hotCues[1]&&deck.wave.hotCues[2]==3.
+                    &&deck.hotLabels[0]=="Fixture cue 1"&&deck.hotColors[0]==Colour::fromRGB(17,89,132);
+                finish(pass,*stage==1);
+            };
+            booth->load(0,source,prep);
+            return;
+        }
        #if defined(SYZYGY_SOURCE_ONLY)
         if(args.size()==2&&args[0]=="--source-playback-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());
