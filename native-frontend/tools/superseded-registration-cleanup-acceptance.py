@@ -1,5 +1,5 @@
 """Superseded pre-registration assets must release their temporary analysis/PCM."""
-import argparse, array, hashlib, importlib, json, os, pathlib, struct, subprocess, time
+import argparse, array, cmath, hashlib, importlib, json, math, os, pathlib, struct, subprocess, time
 
 probe = importlib.import_module("mixed-analysis-playback-acceptance")
 prepared = importlib.import_module("shared-track-replacement-acceptance").prepared
@@ -43,6 +43,17 @@ def read_float_wav(path):
     samples = array.array("f")
     samples.frombytes(payload[:len(payload) // 4 * 4])
     return channels, rate, samples
+
+def tone_energy(samples, channels, rate, freq, seconds=.3):
+    frames = len(samples) // channels
+    count = min(frames, max(1, int(rate * seconds)))
+    start = max(0, frames - count)
+    omega = -2.0 * math.pi * freq / rate
+    total = 0j
+    for i in range(count):
+        window = .5 - .5 * math.cos(2.0 * math.pi * i / max(1, count - 1))
+        total += samples[(start + i) * channels] * window * cmath.exp(1j * omega * i)
+    return abs(total)
 
 def files(temp):
     return sorted(str(p.relative_to(temp)) for p in temp.rglob("*")
@@ -91,7 +102,8 @@ with (out / "service.log").open("w", encoding="utf-8") as log:
             probe.wait_for(lambda: any(e["t"] == "track-registered" and e["identity"] == first_id
                                        for e in report(guest)["transferEvents"]), "first registration held")
             first_new = [name for name in files(guest_temp) if name not in before]
-            assert first_new, "first load did not create PCM/analysis files"
+            assert len([name for name in first_new if name.startswith("decoded")]) == 1, first_new
+            assert len([name for name in first_new if name.startswith("shared-analysis")]) == 1, first_new
             guest.command(t="load", deck=0, source=str(winner), preparation=prepared(f"Winner {cycle}", 132 + cycle))
             probe.wait_for(lambda: all(deck(b)["identity"] == winner_id and deck(b)["ready"] for b in booths),
                            "winning track ready on both booths")
@@ -106,6 +118,7 @@ with (out / "service.log").open("w", encoding="utf-8") as log:
             assert all(name not in after for name in first_new)
             counts = {kind: sum(1 for name in after if name.startswith(kind))
                       for kind in ("decoded", "shared-analysis")}
+            assert counts == {"decoded": 1, "shared-analysis": 1}, counts
             if previous_counts is not None:
                 assert counts == previous_counts, f"file accumulation across cycles: {previous_counts} -> {counts}"
             previous_counts = counts
@@ -129,12 +142,15 @@ with (out / "service.log").open("w", encoding="utf-8") as log:
             rms = (sum(v * v for v in samples) / max(1, len(samples))) ** .5
             assert channels == 2 and rate > 0 and frames > 0
             assert peak > .01 and rms > .001, (peak, rms)
-            assert frames == report["writtenFrames"], (frames, report["writtenFrames"])
+            assert report["acceptedFrames"] == report["writtenFrames"] == frames, (report, frames)
             assert report["droppedFrames"] == 0 and not report["sourceInterrupted"], report
+            energies = {hz: tone_energy(samples, channels, rate, hz) for hz in (220, 320, 500, 520, 740)}
+            assert energies[520] > 2.0 * max(energies[hz] for hz in (220, 320, 500, 740)), energies
             evidence.setdefault("finalWavs", {})[booth.name] = {
                 "channels": channels, "rate": rate, "frames": frames, "writtenFrames": report["writtenFrames"],
+                "acceptedFrames": report["acceptedFrames"],
                 "peak": peak, "rms": rms, "droppedFrames": report["droppedFrames"],
-                "status": final["status"]}
+                "toneEnergies": energies, "status": final["status"]}
         evidence.update(status="PASS", baseline=baseline)
     except Exception as error:
         evidence["error"] = repr(error)
