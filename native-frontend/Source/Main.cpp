@@ -844,6 +844,7 @@ public:
     ComboBox outputDevice,routing;
     syzygy::AudioPreferences audioPreferences;
     StringArray outputNames;
+    String audioOutputFailure;
     bool outputChoiceAvailable=true;
     TextButton refreshDevice{"SCAN"};
     Slider master,phonesLevel,phonesMix;
@@ -1168,6 +1169,7 @@ public:
             if(id==1)audioPreferences.device.clear();
             else if(id>=2&&id-2<outputNames.size())audioPreferences.device=outputNames[id-2];
             else return;
+            audioOutputFailure.clear();
             updateOutputChoices();
             queueAudioPreferences();
             refreshAudioSummary();
@@ -1176,6 +1178,7 @@ public:
         refreshDevice.onClick=[this]{scanOutputs();};
         routing.onChange=[this]{
             audioPreferences.privateCue=routing.getSelectedId()==2;
+            audioOutputFailure.clear();
             queueAudioPreferences();
             applyMonitoring();
             refreshAudioSummary();
@@ -1676,7 +1679,7 @@ public:
             else {a.valid=false;status.setText("Deck timing report differs from the last action",dontSendNotification);}}
         return p.hostNs>0&&(p.playing||gesture)?actual:decks[i].wave.position;}
     String outputChoiceProblem()const{
-        if(outputChoiceAvailable)return {};
+        if(outputChoiceAvailable)return audioOutputFailure;
         if(scanningOutputs)return "Checking saved output...";
         return "Saved output unavailable. Connect it and refresh, or choose a different output.";
     }
@@ -1707,10 +1710,16 @@ public:
     }
     String audioPlayPlan(size_t i)const{return sharedTrackMode()?JSON::toString(var(shared->timelines.transportPlan(static_cast<int>(i),shared->now())),true):String{};}
     void cancelAudioPlay(size_t i){pendingAudioPlays[i].reset();decks[i].setAudioPending(false);}
+    void showAudioOutputFailure(const String& error){
+        audioOutputFailure=error;
+        status.setText(error,dontSendNotification);
+        refreshAudioSummary();
+    }
     bool openAudio(){
         if(engine.running())return true;
         if(!outputChoiceAvailable){status.setText(outputChoiceProblem(),dontSendNotification);return false;}
-        try{if(audioStarter){if(audioStarter()){refreshAudioSummary();return true;}status.setText("Audio could not be opened. Check the selected output and press PLAY to retry.",dontSendNotification);return false;}
+        audioOutputFailure.clear();
+        try{if(audioStarter){if(audioStarter()){refreshAudioSummary();return true;}showAudioOutputFailure("Audio could not be opened. Check the selected output and press PLAY to retry.");return false;}
             ++audioEpoch;
             const auto selected=audioPreferences.device;
            #if defined(SYZYGY_SOURCE_ONLY)
@@ -1719,7 +1728,7 @@ public:
             engine.start(engineFile(),false,{},selected);
            #endif
             audioStarted=Time::getMillisecondCounterHiRes();refreshAudioSummary();startTimerHz(60);status.setText("Opening audio...",dontSendNotification);return true;
-        }catch(const std::exception& e){status.setText("Audio could not be opened: "+String(e.what()),dontSendNotification);return false;}
+        }catch(const std::exception& e){showAudioOutputFailure("Audio could not be opened: "+String(e.what()));return false;}
     }
     void tickAudioPlays(){
         const double now=Time::getMillisecondCounterHiRes();for(size_t i=0;i<4;++i)if(pendingAudioPlays[i]){const auto request=*pendingAudioPlays[i];auto& d=decks[i];
@@ -2025,9 +2034,9 @@ public:
    #endif
     void startSimulation(const File& output,int simulatedChannels=2,bool clocked=false){++audioEpoch;engine.start(nodeFile(),true,{resources().getChildFile("live-stub.cjs").getFullPathName(),output.getFullPathName(),String(simulatedChannels),clocked?"clocked":""});audioStarted=Time::getMillisecondCounterHiRes();startTimerHz(60);}
     void startMutedCheck(){++audioEpoch;silentLiveCheck=true;engine.observeTap(true);engine.start(engineFile());audioStarted=Time::getMillisecondCounterHiRes();startTimerHz(60);}
-    void timerCallback()override{if(shared)shared->clock.audioLive=std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.playing;});const auto s=engine.snapshot();if(!s.error.isEmpty()){const auto error=s.error;if(recording||recordOpening){recordingSourceInterrupted=true;engine.recorder.sourceFailed();}stopAudio();status.setText(error,dontSendNotification);return;}
-        if(!audioReady&&Time::getMillisecondCounterHiRes()-audioStarted>6000){stopAudio();status.setText("Native audio did not answer within six seconds",dontSendNotification);return;}
-        if(s.ready&&!audioReady){if(routing.getSelectedId()==2&&s.channels<4){stopAudio();status.setText("Private CUE requires at least four output channels; this endpoint exposes "+String(s.channels)+". Choose Stereo programme or a capable output.",dontSendNotification);return;}
+    void timerCallback()override{if(shared)shared->clock.audioLive=std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.playing;});const auto s=engine.snapshot();if(!s.error.isEmpty()){const auto error=s.error;if(recording||recordOpening){recordingSourceInterrupted=true;engine.recorder.sourceFailed();}stopAudio();showAudioOutputFailure(error);return;}
+        if(!audioReady&&Time::getMillisecondCounterHiRes()-audioStarted>6000){stopAudio();showAudioOutputFailure("Native audio did not answer within six seconds");return;}
+        if(s.ready&&!audioReady){if(routing.getSelectedId()==2&&s.channels<4){stopAudio();showAudioOutputFailure("Private CUE requires at least four output channels; this endpoint exposes "+String(s.channels)+". Choose Stereo output or a capable output device.");return;}
             fxParameters.clear();fxGridSent=false;manualFxOrigin=0;audioReady=true;refreshAudioSummary();recordButton.setEnabled(!recordOpening&&!recordFinalizing);outputDevice.setEnabled(false);routing.setEnabled(false);refreshDevice.setEnabled(false);status.setText("Native output: "+s.device,dontSendNotification);
             if(silentLiveCheck)engine.send(syzygy::object({{"t","mute"},{"on",true}}));
             for(const auto* node:{"hold","mainOut","masterDry","monitorGain","talkOver"})engine.send(syzygy::object({{"t","param"},{"node",node},{"name","gain"},{"op","value"},{"value",silentLiveCheck&&(String(node)=="hold"||String(node)=="mainOut")?0:1}}));
@@ -2478,7 +2487,42 @@ public:
             const File out(args[1]);
             const String action=args[2],wanted="Fixture USB Interface",other="Fixture Laptop Speakers";
             bool pass=false,missingBlocked=false,reconnected=false,defaultAllowed=false;
-            if(action=="set"){
+            if(action=="failure"){
+                booth->outputNames={wanted};booth->updateOutputChoices();
+                booth->audioStarter=[]()->bool{throw std::runtime_error("Fixture output rejected opening");};
+                const bool rejected=!booth->openAudio();
+                booth->showAudio();booth->audioWindow->closeButtonPressed();booth->showAudio();
+                const auto panelText=[booth]{return booth->audioWindow->panel->report()["status"].toString();};
+                const bool openingError=rejected&&panelText().contains("Fixture output rejected opening");
+                booth->routing.setSelectedId(2,dontSendNotification);booth->routing.onChange();
+                const bool clearedWhenChanged=!panelText().contains("Fixture output rejected opening");
+                booth->audioStarter=[booth,out]{booth->startSimulation(out.withFileExtension("ipc.json"),2);return true;};
+                booth->openAudio();
+                struct Checks{bool retry=false,routeError=false,cleared=false;};
+                auto checks=std::make_shared<Checks>();
+                const auto started=Time::getMillisecondCounterHiRes();
+                testTimer=std::make_unique<CallbackTimer>();
+                testTimer->action=[this,booth,out,checks,panelText,openingError,clearedWhenChanged,started]{
+                    if(!checks->retry&&!booth->engine.running()){
+                        checks->routeError=panelText().contains("Private CUE requires at least four output channels")
+                            &&booth->outputDevice.isEnabled()&&booth->routing.isEnabled();
+                        booth->routing.setSelectedId(1,dontSendNotification);booth->routing.onChange();
+                        checks->cleared=!panelText().contains("Private CUE requires");
+                        checks->retry=true;
+                        booth->openAudio();
+                    }
+                    const bool ready=checks->retry&&booth->audioReady&&panelText().startsWith("Audio ready");
+                    if(!ready&&Time::getMillisecondCounterHiRes()-started<10000)return;
+                    booth->stopAudio();testTimer->stopTimer();
+                    const bool ok=openingError&&clearedWhenChanged&&checks->routeError&&checks->cleared&&ready;
+                    syzygy::writeJson(out,syzygy::object({{"status",ok?"PASS":"FAIL"},{"errorSurvivesPanelReopen",openingError},
+                        {"changingRouteClearsError",clearedWhenChanged&&checks->cleared},{"unsupportedRouteVisible",checks->routeError},
+                        {"stereoRetryReady",ready},{"audioDeviceOpened",false}}));
+                    if(!ok)setApplicationReturnValue(1);
+                    quit();
+                };
+                testTimer->startTimer(15);return;
+            }else if(action=="set"){
                 booth->outputNames={other,wanted};booth->updateOutputChoices();
                 booth->outputDevice.setSelectedId(3,dontSendNotification);booth->outputDevice.onChange();
                 booth->routing.setSelectedId(2,dontSendNotification);booth->routing.onChange();

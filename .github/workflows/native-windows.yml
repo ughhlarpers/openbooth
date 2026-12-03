@@ -97,6 +97,19 @@ jobs:
           name: native-layout-windows
           path: ci-evidence/layout
           retention-days: 7
+      - name: Verify audio output failure feedback and retry
+        run: |
+          New-Item -ItemType Directory -Path ci-evidence/audio-output | Out-Null
+          $dir = (Resolve-Path ci-evidence/audio-output).Path
+          $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path $dir 'profile'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $out = Join-Path $dir 'result.json'
+          $proc = Start-Process -FilePath $exe -ArgumentList @('--audio-preferences-test', ('"' + $out + '"'), 'failure') -WindowStyle Hidden -PassThru
+          if (-not $proc.WaitForExit(25000)) {
+            $proc.Kill()
+            throw 'Audio output feedback test exceeded 25 seconds'
+          }
+          exit $proc.ExitCode
       - name: Verify native playback, private CUE and recording recovery
         run: |
           New-Item -ItemType Directory -Path ci-evidence/playback | Out-Null
@@ -229,6 +242,7 @@ jobs:
           name: native-playback-windows
           path: |
             ci-evidence/playback/result.json
+            ci-evidence/audio-output/result.json
             ci-evidence/pcm-retirement/*.json
             ci-evidence/wav-recovery/result.json
             ci-evidence/shared-direct/result.json
