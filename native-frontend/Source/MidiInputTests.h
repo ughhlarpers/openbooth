@@ -465,7 +465,19 @@ struct MidiInputTests {
         cue.target="d0@cdj-3000x:cue";
         cue.source={0,0,6,0};
         cue.inputId=controller.identifier;
+        cue.fixedDeck=true;
         panel.router.bind(cue);
+        MidiBinding level;
+        level.target="mx@djm-a9:ch0.fader";
+        level.source={1,0,20,0};
+        level.inputId=controller.identifier;
+        level.mode="absolute";
+        panel.router.bind(level);
+        panel.router.layered=true;
+        panel.router.layers={0,1};
+        panel.router.switchBank("left");
+        auto& bankedLevel=booth.channels[2].fader;
+        bankedLevel.setValue(.5,juce::dontSendNotification);
         int openAttempts=0;
         bool availableToOpen=true;
         const auto open=[&](const juce::MidiDeviceInfo& info){
@@ -479,6 +491,8 @@ struct MidiInputTests {
         panel.reconcileInputs({controller},open);
         auto* port=panel.findPort(controller.identifier);
         check("Polling a connected input never opens another handle",port&&openAttempts==1);
+        if(port){port->enqueue({1,0,20,110});panel.drain();}
+        check("Banked level waits for pickup before unplug",bankedLevel.getValue()==.5);
         if(port){port->enqueue({0,0,6,127});panel.drain();}
         const bool wasHeld=a.cueHeld;
         panel.reconcileInputs({},open);
@@ -500,6 +514,12 @@ struct MidiInputTests {
         port=panel.findPort(controller.identifier);
         check("Returning input reopens exactly once with clean held state",
               port&&openAttempts==3&&!a.cueHeld&&!a.playing);
+        if(port){port->enqueue({1,0,20,15});panel.drain();}
+        check("Reconnected input keeps pending pickup without using its old position",bankedLevel.getValue()==.5);
+        if(port){port->enqueue({1,0,20,90});panel.drain();}
+        check("Crossing the level after reconnect takes ownership without a jump",bankedLevel.getValue()==.5);
+        if(port){port->enqueue({1,0,20,100});panel.drain();}
+        check("Reconnected input controls the level after pickup",std::abs(bankedLevel.getValue()-100./127)<.001);
         if(port){port->enqueue({0,0,6,127});panel.drain();}
         check("The saved mapping works on the reconnected port",a.cueHeld&&a.playing);
         panel.reconcileInputs({},open);
