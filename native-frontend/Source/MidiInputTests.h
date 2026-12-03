@@ -185,6 +185,15 @@ struct MidiInputTests {
         check("Occupied assignment swaps CDJ players",playsDeck("left",1)&&playsDeck("right",0));
         check("Assignment releases the old jog without starting one on the new deck",
               !a.jog.active()&&!b.jog.active());
+        const auto destinationRate=booth.rate[0].getValue();
+        send("right",{1,1,0x1d,127});
+        send("right",{1,1,0x1d,96});
+        check("Reassigned pitch fader waits for the deck tempo",
+              booth.rate[0].getValue()==destinationRate);
+        send("right",{1,1,0x1d,64});
+        send("right",{1,1,0x1d,32});
+        check("Pitch fader controls the destination after matching its position",
+              booth.rate[0].getValue()<destinationRate&&booth.rate[0].getValue()>.94);
         send("right",{0,1,0x14,0});
         send("right",{0,1,0x1b,127});
         send("right",{0,1,0x1b,0});
