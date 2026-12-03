@@ -251,8 +251,13 @@ bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,con
     const auto jsonFile=hasWave?cache.getChildFile(result->identity+".timing.json"):
         result->prepared?cache.getChildFile(result->identity+".wave.json"):fullFile;
     std::optional<LocalAnalysis> analysis;
+    auto usedCacheFile=jsonFile;
     if(jsonFile.existsAsFile())try{analysis=readLocalAnalysis(jsonFile,*result,!hasWave);}catch(const std::exception&){}
-    if(hasWave&&!analysis&&fullFile.existsAsFile())try{analysis=readLocalAnalysis(fullFile,*result);}catch(const std::exception&){}
+    // Full analysis can fill either missing component. Imported data still wins.
+    if(!analysis&&jsonFile!=fullFile&&fullFile.existsAsFile())try{
+        analysis=readLocalAnalysis(fullFile,*result);
+        usedCacheFile=fullFile;
+    }catch(const std::exception&){}
     const bool cacheValid=analysis.has_value();
     if (!cacheValid) {
         if(!allowWorker)return false;
@@ -297,7 +302,7 @@ bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,con
     auto files=cache.findChildFiles(File::findFiles,false,"*.json");
     std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()<b.getLastModificationTime();});
     int64 total=0;for(const auto& f:files)total+=f.getSize();int remaining=files.size();
-    for(const auto& f:files)if((remaining>128 || total>64*1024*1024) && f!=jsonFile) {
+    for(const auto& f:files)if((remaining>128 || total>64*1024*1024) && f!=usedCacheFile) {
         const auto size=f.getSize();if(f.deleteFile()){total-=size;--remaining;}
     }
     check();
