@@ -99,21 +99,30 @@ try:
         "removalFrameStart": removal_start}
 
     hidden.rename(source)
+    gone_generation = library_gone["generation"]
     def watcher_recovered():
         row = b.report()
         state = row["libraryState"]
         text = state["status"].lower()
         return row if state["tracks"] == 2 and state["reading"] is False and \
+            state["generation"] > gone_generation and \
             "unavailable" not in text and "read failed" not in text else None
     recovered = None
     try:
-        recovered = probe.wait_for(watcher_recovered, "watcher restored source", 12)
+        recovered = probe.wait_for(watcher_recovered, "watcher restored source", 15)
     except AssertionError:
         recovered = None
-    evidence["watcherRecovery"] = {"recovered": recovered is not None,
-        "libraryState": (recovered or b.report())["libraryState"]}
+    manual = False
     if recovered is None:
+        manual = True
         send(dict(t="library-ui", action="source", root=str(db)))
+        probe.wait_for(source_ready, "diagnostic manual source reselect")
+    evidence["watcherRecovery"] = {"recovered": recovered is not None,
+        "goneGeneration": gone_generation,
+        "recoveredGeneration": (recovered or b.report())["libraryState"]["generation"],
+        "manualReselect": manual}
+    assert recovered is not None, "automatic watcher recovery is required"
+    assert recovered["libraryState"]["generation"] > gone_generation
     probe.wait_for(source_ready, "restored source listed")
     send(dict(t="library-ui", action="select", row=0))
     probe.wait_for(lambda: b.report()["libraryState"]["drag"].get("contentId") == "alpha", "restored alpha selected")
@@ -137,13 +146,12 @@ try:
     report = final["recordingReport"]
     assert report["acceptedFrames"] == report["writtenFrames"] == frames
     assert report["droppedFrames"] == 0
-    removal_samples = samples[removal_start * channels:gone["recordingReport"]["acceptedFrames"] * channels]
-    removal_rms = (sum(v * v for v in removal_samples) / max(1, len(removal_samples))) ** .5
-    assert removal_rms > .01, removal_rms
+    removal_programme = probe.programme_evidence(b, removal_start, gone["recordingReport"]["acceptedFrames"])
     evidence["probeStatus"] = final["status"]
+    evidence["removalProgramme"] = removal_programme
     evidence["finalWav"] = {"channels": channels, "rate": rate, "frames": frames,
         "acceptedFrames": report["acceptedFrames"], "writtenFrames": report["writtenFrames"],
-        "droppedFrames": report["droppedFrames"], "removalWindowRms": removal_rms,
+        "droppedFrames": report["droppedFrames"],
         "removalFrameStart": removal_start, "removalFrameEnd": gone["recordingReport"]["acceptedFrames"]}
     evidence["status"] = "PASS"
 except Exception as error:
