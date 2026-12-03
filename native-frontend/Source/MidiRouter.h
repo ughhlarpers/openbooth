@@ -91,10 +91,17 @@ class MidiRouter {
     }
 
     template<class Predicate>
-    void releaseBindings(Predicate belongs){
+    void releaseBindings(Predicate belongs,bool keepPendingPickup=false){
         std::erase_if(pairs,[&](const auto& entry){return belongs(entry.first);});
         std::erase_if(pressed,[&](const auto& entry){return belongs(entry.first);});
-        std::erase_if(positions,[&](const auto& entry){return belongs(entry.first);});
+        for(auto it=positions.begin();it!=positions.end();){
+            if(!belongs(it->first)){++it;continue;}
+            if(keepPendingPickup&&bindings[it->first].mode!="jog-position14"){
+                // A missing input does not cancel pickup or supply a crossing sample.
+                it->second=-1;
+                ++it;
+            }else it=positions.erase(it);
+        }
         for(auto it=activeJogTargets.begin();it!=activeJogTargets.end();){
             if(!belongs(it->first)){++it;continue;}
             const auto targetId=it->second;
@@ -162,7 +169,7 @@ public:
         };
         std::erase_if(values,[&](const auto& entry){return entry.first.first==inputId;});
         std::erase_if(physicalPresses,[&](const auto& entry){return entry.first.first==inputId;});
-        releaseBindings(belongs);
+        releaseBindings(belongs,true);
     }
     void switchBank(const juce::String& which){
         auto next=layers;
