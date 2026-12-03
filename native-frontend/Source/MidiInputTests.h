@@ -612,8 +612,8 @@ struct MidiInputTests {
         savedCdj.fixedDeck=true;
         panel.router.bind(savedCdj);
         panel.refreshTable();
-        check("Connected input shows the selected saved CDJ assignment",
-              panel.inputRoute.getText()=="Connected  |  CDJ deck D");
+        check("Connected input shows all fixed decks for its selected port",
+              panel.inputRoute.getText()=="Connected  |  CDJ decks A, D");
         if(port){port->enqueue({1,0,20,110});panel.drain();}
         check("Banked level waits for pickup before unplug",bankedLevel.getValue()==.5);
         if(port){port->enqueue({0,0,6,127});panel.drain();}
@@ -623,7 +623,7 @@ struct MidiInputTests {
               wasHeld&&!a.cueHeld&&!a.playing&&panel.isTimerRunning()&&panel.ports.empty()
               &&panel.wantsReconnect(controller.identifier)&&panel.connect.getButtonText()=="CANCEL RECONNECT");
         check("Missing input shows its deck as saved while waiting to reconnect",
-              panel.inputRoute.getText()=="Waiting to reconnect  |  Saved CDJ deck D");
+              panel.inputRoute.getText()=="Waiting to reconnect  |  Saved CDJ decks A, D");
         panel.reconcileInputs({sameName},open);
         panel.device.setSelectedId(1,juce::dontSendNotification);
         panel.device.onChange();
@@ -645,7 +645,7 @@ struct MidiInputTests {
         check("Returning input reopens exactly once with clean held state",
               port&&openAttempts==3&&!a.cueHeld&&!a.playing);
         check("Returning input shows the active saved CDJ route",
-              panel.inputRoute.getText()=="Connected  |  CDJ deck D");
+              panel.inputRoute.getText()=="Connected  |  CDJ decks A, D");
         if(port){port->enqueue({1,0,20,15});panel.drain();}
         check("Reconnected input keeps pending pickup without using its old position",bankedLevel.getValue()==.5);
         if(port){port->enqueue({1,0,20,90});panel.drain();}
