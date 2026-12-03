@@ -387,8 +387,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     std::function<void(bool,bool,double,bool)> onJog;
     bool hasLoop=false,minusHeld=false,plusHeld=false;
     int loopAdjust=0,gestureKind=0;
-    double jogDisplayUntil=0,gestureBase=0;
-    syzygy::Grid gestureGrid;
+    double jogDisplayUntil=0,gestureBase=0,gestureGridDelta=0;
     std::array<TextButton,8> hot;
     std::array<std::optional<double>,8> hotLoopEnds;
     static std::array<Colour,8> defaultHotColors(){return {Colour(0xffe7463d),Colour(0xfff28c32),Colour(0xffffd85a),Colour(0xfff2e9c8),Colour(0xff5db1d1),Colour(0xff3567ad),Colour(0xff65528d),Colour(0xff4e8b78)};}
@@ -456,8 +455,21 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         jog.command=[this](bool active,bool scratch,double hand,bool deadStop){jogDisplayUntil=Time::getMillisecondCounterHiRes()+250;if(onJog)onJog(active,scratch,hand,deadStop);load.setEnabled(!playing&&!active);unload.setEnabled(!playing&&!active);usb.setEnabled(!playing&&!active);};
         minus.onStateChange=[this]{if(minusHeld==minus.isDown())return;minusHeld=minus.isDown();nudge(-1,minusHeld,ModifierKeys::getCurrentModifiersRealtime().isShiftDown());};plus.onStateChange=[this]{if(plusHeld==plus.isDown())return;plusHeld=plus.isDown();nudge(1,plusHeld,ModifierKeys::getCurrentModifiersRealtime().isShiftDown());};
         loopIn.onClick=[this]{manualIn();};loopOut.onClick=[this]{manualOut();};
-        wave.onGestureStart=[this]{if(!track)return false;if(loopAdjust){gestureKind=2;gestureBase=loopAdjust==1?wave.loopStart:wave.loopEnd;return true;}if(gridOpen){gestureKind=1;gestureGrid=grid.value;grid.remember();return true;}if(!engineReady)return false;gestureKind=0;jog.beginScrub(Time::getMillisecondCounterHiRes());return true;};
-        wave.onGestureChange=[this](double delta){if(gestureKind==1){grid.value=gestureGrid;grid.value.origin+=delta;for(auto& beat:grid.value.beats)beat+=delta;settingGrid=true;grid.notify();settingGrid=false;if(onGridLiveEdit)onGridLiveEdit();}else if(gestureKind==2)adjustBoundary(gestureBase+delta);else jog.scrubTo(delta,Time::getMillisecondCounterHiRes());};
+        wave.onGestureStart=[this]{if(!track)return false;if(loopAdjust){gestureKind=2;gestureBase=loopAdjust==1?wave.loopStart:wave.loopEnd;return true;}if(gridOpen){gestureKind=1;gestureGridDelta=0;grid.remember();return true;}if(!engineReady)return false;gestureKind=0;jog.beginScrub(Time::getMillisecondCounterHiRes());return true;};
+        wave.onGestureChange=[this](double delta){
+            if(gestureKind==1){
+                // The pointer reports distance from mouse-down. Apply only
+                // the new motion so a peer's recent grid edit stays in place.
+                const auto step=delta-gestureGridDelta;
+                gestureGridDelta=delta;
+                if(step==0)return;
+                grid.value.origin+=step;
+                for(auto& beat:grid.value.beats)beat+=step;
+                {ScopedValueSetter<bool> setting(settingGrid,true);grid.notify();}
+                if(onGridLiveEdit)onGridLiveEdit();
+            }else if(gestureKind==2)adjustBoundary(gestureBase+delta);
+            else jog.scrubTo(delta,Time::getMillisecondCounterHiRes());
+        };
         wave.onGestureEnd=[this]{if(gestureKind==1){if(onGridEdit)onGridEdit();}else if(gestureKind==0&&jog.scrubbing())jog.end(Time::getMillisecondCounterHiRes(),true);};
         play.onClick=[this]{
             if(cueHeld&&playing){cueWasPlaying=true;return;}

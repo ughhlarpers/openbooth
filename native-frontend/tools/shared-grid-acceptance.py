@@ -173,6 +173,18 @@ try:
   command('b',{'t':'monitor','field':'cue','deck':0,'on':True})
   wait(lambda:report('b')['privateCue'][0] and not report('a')['privateCue'][0])
  command('a',{'t':'load','deck':0,'source':str(source),'preparation':prepared});wait(lambda:all(d(n)['ready'] for n in clients));command('a',{'t':'seek','deck':0,'position':5.});wait(lambda:all(abs(deck(n)['position']-5)<.02 for n in clients));command('a',{'t':'play','deck':0});wait(lambda:all(deck(n)['nativePlaying'] for n in clients));time.sleep(.4);capture('baseline');baseline={n:stamp(n) for n in clients};expected=(120.,0.,a.scenario=='variable',170 if a.scenario=='variable' else 0);assert same(expected)
+ input('a','dragStart')
+ input('a','drag',.02)
+ wait(lambda:same((120.,.02,expected[2],expected[3])))
+ patch('b',132,.1)
+ packets=deck('a')['gridPackets']
+ input('a','drag',.04)
+ input('a','dragEnd')
+ wait(lambda:deck('a')['gridPackets']>packets and grid('a')==grid('b'))
+ evidence['concurrentDragResult']={n:report(n) for n in clients}
+ assert same((132.,.12,False,0)),{n:grid(n) for n in clients}
+ fixed('concurrentDragRetainsRemoteGridEdit',baseline)
+ input('a','reset');wait(lambda:same(expected))
  if a.scenario=='constant':
   input('a','bpm','124.');wait(lambda:same((124.,0.,False,0)));assert deck('a')['gridText']=='124.';input('b','earlier');wait(lambda:same((124.,-.001,False,0)));input('b','earlier',fine=True);wait(lambda:same((124.,-.0011,False,0)));input('a','later',fine=True);wait(lambda:same((124.,-.001,False,0)));input('a','later');wait(lambda:same((124.,0.,False,0)));fixed('buttonsPreserveTransport',baseline)
   input('b','beatOne');wait(lambda:deck('a')['gridOrigin']>5 and grid('a')==grid('b'));saved=grid('a');input('a','reset');wait(lambda:same((120.,0.,False,0)));input('a','undo');wait(lambda:same(saved));input('b','half');wait(lambda:deck('a')['gridBpm']==62 and grid('a')==grid('b'));input('b','double');wait(lambda:deck('a')['gridBpm']==124);input('a','reset');wait(lambda:same((120.,0.,False,0)));fixed('resetUndoPreserveTransport',baseline)
@@ -213,7 +225,7 @@ try:
    channels,rate=struct.unpack_from('<HI',chunks[b'fmt '],2)
    assert channels==2
    recordings[n]['liveDragAudio']=check_drag_audio(values,rate,evidence['dragRecordingFrames'][n])
- labels=['baseline','buttonsPreserveTransport','resetUndoPreserveTransport','futureUnaffected','liveLoopGrid','coldRecovery','newPeerRecovery','successorNewLoad'] if a.scenario=='constant' else ['baseline','variableShiftPreservesTransport','variableConversionUndo','coldRecovery','newPeerRecovery','successorNewLoad']
+ labels=['baseline','concurrentDragRetainsRemoteGridEdit','buttonsPreserveTransport','resetUndoPreserveTransport','futureUnaffected','liveLoopGrid','coldRecovery','newPeerRecovery','successorNewLoad'] if a.scenario=='constant' else ['baseline','concurrentDragRetainsRemoteGridEdit','variableShiftPreservesTransport','variableConversionUndo','coldRecovery','newPeerRecovery','successorNewLoad']
  result={'status':'PASS','scenario':a.scenario,'recordings':recordings,
          'maximumSteadyNativeDifferenceMs':max(row['differenceMs'] for k in labels for row in evidence[k] if row['eligible']),
          'noPrivateGridWrites':True,'sourceSoftware':a.source_software,
