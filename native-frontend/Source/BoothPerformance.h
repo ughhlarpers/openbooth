@@ -32,7 +32,7 @@ juce::var Booth::performanceReport(){
     return report;
 }
 void Booth::showPerformance(){
-    if(!performanceWindow){performanceWindow=std::make_unique<syzygy::PerformanceWindow>();performanceWindow->setLookAndFeel(&skin);auto* panel=performanceWindow->panel;
+    if(!performanceWindow){performanceWindow=std::make_unique<syzygy::PerformanceWindow>(syzygy::EngineFileHost::sourceOnly?&render:nullptr);performanceWindow->setLookAndFeel(&skin);auto* panel=performanceWindow->panel;
         panel->reducedWaveforms.setToggleState(reduceMovingWaveformDetail,dontSendNotification);
         panel->reducedWaveforms.onClick=[this,panel]{
             const bool enabled=panel->reducedWaveforms.getToggleState();

@@ -864,7 +864,7 @@ public:
     Label masterLabel,phonesLabel,mixLabel;
     syzygy::LevelMeter masterMeter;
     std::array<std::shared_ptr<std::atomic_bool>,4> cancelled;
-    TextButton render{"EXPORT TEST"},recordButton{"REC"},takeButton{"TAKE"};
+    TextButton render{"Export 8s deck preview"},recordButton{"REC"},takeButton{"TAKE"};
     std::unique_ptr<syzygy::RecordingWindow> recordingWindow;
     std::unique_ptr<FileChooser> recordingFolderChooser;
     std::unique_ptr<FileChooser> recordingRecoveryChooser;
@@ -1200,17 +1200,12 @@ public:
         masterLabel.setText("MASTER",dontSendNotification);phonesLabel.setText("CUE LEVEL",dontSendNotification);mixLabel.setText("CUE / MIX",dontSendNotification);
         master.onValueChange=phonesLevel.onValueChange=phonesMix.onValueChange=[this]{applyMonitoring();};
         master.setTooltip("Local master output level");phonesLevel.setTooltip("Local headphone level on outputs 3-4");phonesMix.setTooltip("Headphones: selected CUE to shared master, equal-power blend");
-        refreshAudioSummary();applyMonitoring();render.setTooltip("Eight-second deck-only file test; excludes live mixer EQ and headphone routing");
+        refreshAudioSummary();applyMonitoring();
         addAndMakeVisible(programmeButton);programmeButton.onClick=[this]{showProgrammeOutput();};
         addAndMakeVisible(recordButton);recordButton.setEnabled(false);recordButton.setTooltip("Record the programme to stereo Float32 WAV; excludes local master and private CUE");recordButton.onClick=[this]{if(recording)finishRecording();else startRecording();};
         addAndMakeVisible(takeButton);takeButton.setTooltip("Check this take and find its recording file");
         takeButton.onClick=[this]{showRecording();};
-        addChildComponent(render);
-        if constexpr(syzygy::EngineFileHost::sourceOnly){
-            render.setButtonText("RENDER 8s");
-            render.setTooltip("Render the loaded decks to a file using Classic Master Tempo. Live audio is unavailable in this build.");
-            render.setVisible(true);
-        }
+        render.setTooltip("Writes an eight-second stereo Float32 deck preview to Documents/Syzygy Native Renders.");
         render.onClick=[this]{renderProgramme();};addAndMakeVisible(performanceButton);performanceButton.onClick=[this]{showPerformance();};addAndMakeVisible(roomButton);addAndMakeVisible(roomState);roomButton.onClick=[this]{showRoom();};roomState.setText("Offline Solo",dontSendNotification);setSize(1440,900);beginMidiPick(false);refreshSyncControls();
     }
     ~Booth() override {
@@ -2357,10 +2352,8 @@ public:
         auto monitor=area.removeFromTop(42);performanceButton.setBounds(monitor.removeFromRight(66).reduced(2,7));roomButton.setBounds(monitor.removeFromRight(75).reduced(2,7));roomState.setBounds(monitor.removeFromRight(190).reduced(3,8));masterLabel.setBounds(monitor.removeFromLeft(60));master.setBounds(monitor.removeFromLeft(42));phonesLabel.setBounds(monitor.removeFromLeft(78));phonesLevel.setBounds(monitor.removeFromLeft(42));mixLabel.setBounds(monitor.removeFromLeft(78));phonesMix.setBounds(monitor.removeFromLeft(42));masterMeter.setBounds(monitor.reduced(10,13));
         if(fxOpen){fx.setBounds(area.removeFromTop(72));area.removeFromTop(4);}
         auto footer=area.removeFromBottom(26);
-        if constexpr(syzygy::EngineFileHost::sourceOnly){
-            render.setBounds(footer.removeFromRight(100).reduced(2));
+        if constexpr(syzygy::EngineFileHost::sourceOnly)
             crossfader.setBounds(footer.removeFromRight(480));
-        }
         status.setBounds(footer);
         midiPicker.instructionBounds=footer;
         const bool gridEditing=std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
@@ -3763,7 +3756,7 @@ public:
                 &&depthEntry>=0&&booth->midiPicker.entries[static_cast<size_t>(depthEntry)].target=="mx@djm-a9:fx.depth";
             const auto instructions=booth->midiPicker.instructionBounds;
             const bool clearFooter=!instructions.isEmpty()&&booth->status.getBounds().contains(instructions)&&
-                !instructions.intersects(booth->crossfader.getBounds())&&!instructions.intersects(booth->render.getBounds());
+                !instructions.intersects(booth->crossfader.getBounds());
             if(fxNavigation){
                 FileOutputStream png(out.getSiblingFile(out.getFileNameWithoutExtension()+"-fx-picker.png"));
                 PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
@@ -4289,8 +4282,19 @@ public:
             const auto regular=Window::fittedBounds(large,frame);
             const bool fitsWorkArea=laptop.contains(frame.addedTo(fitted))&&large.contains(frame.addedTo(regular))
                 &&fitted.getWidth()==1264&&fitted.getHeight()==638&&regular.getWidth()==1440&&regular.getHeight()==900;
-            pass&=focusSwitchesAllDecks&&fitsWorkArea;
-            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid}}));if(!pass)setApplicationReturnValue(1);quit();return;
+            const bool previewOffBooth=booth->render.getParentComponent()==nullptr;
+            booth->showPerformance();
+            auto* diagnostics=booth->performanceWindow->panel;
+            const bool previewInDiagnostics=syzygy::EngineFileHost::sourceOnly
+                ?booth->render.getParentComponent()==diagnostics&&booth->render.isShowing()
+                    &&diagnostics->getLocalBounds().contains(booth->render.getBounds())
+                    &&!booth->render.getBounds().isEmpty()&&static_cast<bool>(booth->render.onClick)
+                :booth->render.getParentComponent()==nullptr;
+            const auto performanceImage=out.getSiblingFile(out.getFileNameWithoutExtension()+"-performance.png");
+            {FileOutputStream png(performanceImage);PNGImageFormat().writeImageToStream(diagnostics->createComponentSnapshot(diagnostics->getLocalBounds()),png);}
+            booth->performanceWindow->closeButtonPressed();
+            pass&=focusSwitchesAllDecks&&fitsWorkArea&&previewOffBooth&&previewInDiagnostics;
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics}}));if(!pass)setApplicationReturnValue(1);quit();return;
         }
         if(args.size()==2&&args[0]=="--library-drag-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());auto& library=booth->library;const File output(args[1]);
