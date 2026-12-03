@@ -53,6 +53,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/room-transport-acceptance.py --exe "$exe" --out ci-evidence/room
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check Solo cue persistence across relaunches
+        run: |
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          python native-frontend/tools/solo-cue-persistence-acceptance.py --exe "$exe" --out ci-evidence/solo-cues
+          exit $LASTEXITCODE
       - name: Verify compact and standard mixer layouts
         run: |
           New-Item -ItemType Directory -Path ci-evidence/layout | Out-Null
@@ -84,6 +89,11 @@ jobs:
               $true -cne $result.recoveredRecording) {
             throw 'Playback, CUE or recording recovery was not verified without a physical audio device'
           }
+          foreach ($field in @('takeOpeningRejected', 'takeIncompleteVisible', 'takeSavedVisible')) {
+            if ($result.$field -isnot [bool] -or -not $result.$field) {
+              throw "Missing recording status check: $field"
+            }
+          }
       - name: Verify two native booths over direct loopback
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
@@ -104,4 +114,5 @@ jobs:
             ci-evidence/shared-direct/a.json
             ci-evidence/shared-direct/b.json
             ci-evidence/decoder/result.json
+            ci-evidence/solo-cues/*.json
           retention-days: 7
