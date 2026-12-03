@@ -421,6 +421,67 @@ struct MidiInputTests {
         const auto* closed=closedReport["packets"].getArray();
         check("Closing MIDI stops and flushes capture",
               !booth.midiWindow->isVisible()&&panel.captureTicket.load()==0&&closed&&closed->size()==1);
+       #if JUCE_WINDOWS || JUCE_MAC
+        panel.disconnect();
+        panel.router.bindings.clear();
+       #if JUCE_WINDOWS
+        const juce::MidiDeviceInfo controller{"Controller",R"(\\?\usb#controller\global)"};
+        const juce::MidiDeviceInfo sameName{"Controller",R"(\\?\usb#other\global)"};
+        check("Numbered driver IDs require explicit reconnection",
+              !panel.stableInputId(controller.withIdentifier(controller.identifier+"-2")));
+       #else
+        const juce::MidiDeviceInfo controller{"Controller","7913"};
+        const juce::MidiDeviceInfo sameName{"Controller","7914"};
+       #endif
+        check("Only stable operating-system IDs qualify for reconnection",
+              panel.stableInputId(controller)&&!panel.stableInputId({"Controller","Controller"}));
+        MidiBinding cue;
+        cue.target="d0@cdj-3000x:cue";
+        cue.source={0,0,6,0};
+        cue.inputId=controller.identifier;
+        panel.router.bind(cue);
+        int openAttempts=0;
+        bool availableToOpen=true;
+        const auto open=[&](const juce::MidiDeviceInfo& info){
+            ++openAttempts;
+            if(!availableToOpen)return false;
+            panel.ports.push_back(std::make_unique<MidiPanel::InputPort>(panel,info.identifier));
+            return true;
+        };
+        panel.reconnectInputs.add(controller);
+        panel.reconcileInputs({controller},open);
+        panel.reconcileInputs({controller},open);
+        auto* port=panel.findPort(controller.identifier);
+        check("Polling a connected input never opens another handle",port&&openAttempts==1);
+        if(port){port->enqueue({0,0,6,127});panel.drain();}
+        const bool wasHeld=a.cueHeld;
+        panel.reconcileInputs({},open);
+        check("Unplug releases held CUE and leaves a cancelable reconnect",
+              wasHeld&&!a.cueHeld&&!a.playing&&panel.isTimerRunning()&&panel.ports.empty()
+              &&panel.wantsReconnect(controller.identifier)&&panel.connect.getButtonText()=="CANCEL RECONNECT");
+        panel.reconcileInputs({sameName},open);
+        check("Another device with the same name cannot receive the mappings",
+              panel.ports.empty()&&openAttempts==1);
+        panel.status.setText("Mapping another input",juce::dontSendNotification);
+        panel.reconcileInputs({sameName},open);
+        check("Unchanged reconnect status leaves another input's feedback visible",
+              panel.status.getText()=="Mapping another input");
+        availableToOpen=false;
+        panel.reconcileInputs({controller},open);
+        check("Temporarily busy input remains pending",panel.ports.empty()&&openAttempts==2);
+        availableToOpen=true;
+        panel.reconcileInputs({controller},open);
+        port=panel.findPort(controller.identifier);
+        check("Returning input reopens exactly once with clean held state",
+              port&&openAttempts==3&&!a.cueHeld&&!a.playing);
+        if(port){port->enqueue({0,0,6,127});panel.drain();}
+        check("The saved mapping works on the reconnected port",a.cueHeld&&a.playing);
+        panel.reconcileInputs({},open);
+        panel.forgetInput(controller.identifier);
+        panel.reconcileInputs({controller},open);
+        check("Cancel stops polling and prevents the returning input from reopening",
+              !panel.isTimerRunning()&&panel.ports.empty()&&openAttempts==3&&!a.cueHeld);
+       #endif
         return object({{"status",passed?"PASS":"FAIL"},{"checks",checks},{"capture",report},{"audioDeviceOpened",false},{"midiDeviceOpened",false}});
     }
 };
