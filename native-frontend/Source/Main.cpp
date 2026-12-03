@@ -1723,7 +1723,12 @@ public:
             engine.send(syzygy::object({{"t","mute"},{"on",false}}));for(size_t i=0;i<4;++i)upload(i);}
         if(recording&&engine.recorder.failed())finishRecording();tickSoloSync();tickAudioPlays();for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();
         for(size_t i=0;i<4;++i)channels[i].meter.update(s.channelPeaks[i]);masterMeter.update(s.peak*master.getValue());
-        bool moving=false;const auto nowMs=Time::getMillisecondCounterHiRes();for(size_t i=0;i<4;++i){auto& d=decks[i];d.jog.tick(nowMs);if(d.engineReady&&(d.playing||sharedJogBusy(i)||d.jog.active()||nowMs<d.jogDisplayUntil)){moving=true;d.setPosition(position(i));if(d.playing&&d.wave.position>=d.wave.duration-.001&&!d.jog.active()&&!sharedJogBusy(i))d.transport(d.wave.duration,false,false);}}
+        bool moving=false;const auto nowMs=Time::getMillisecondCounterHiRes();
+        const auto deckMoving=[this,nowMs](size_t i){
+            const auto& d=decks[i];
+            return d.engineReady&&(d.playing||sharedJogBusy(i)||d.jog.active()||nowMs<d.jogDisplayUntil);
+        };
+        for(size_t i=0;i<4;++i){auto& d=decks[i];d.jog.tick(nowMs);if(deckMoving(i)){moving=true;d.setPosition(position(i));if(d.playing&&d.wave.position>=d.wave.duration-.001&&!d.jog.active()&&!sharedJogBusy(i))d.transport(d.wave.duration,false,false);}}
         if(sharedTrackMode()&&!shared->clock.synced())fxGridSent=false;
         if(audioReady){const auto i=static_cast<size_t>(jlimit(0,3,fx.source.getSelectedId()-1));const auto bpm=decks[i].grid.value.bpm*std::abs(decks[i].playbackRate);fx.updateTempo(bpm>0?bpm:120);if(!fxGridSent||std::abs(lastFxBpm-fx.effectiveBpm())>.0001)sendFxGrid();}
         if(sharedTrackMode())for(size_t i=0;i<4;++i)applySharedTransport(i);
@@ -1731,7 +1736,15 @@ public:
         tickSharedJog();
         tickSharedServo();
         if(!sharedTrackMode())for(size_t i=0;i<4;++i)moving|=soloTimeline.pending(static_cast<int>(i),engine.nowNs()*1e-6).has_value()||!soloLoopStages[i].empty();
-        moving|=std::any_of(pendingAudioPlays.begin(),pendingAudioPlays.end(),[](const auto& p){return p.has_value();});if(audioReady&&!moving)startTimer(250);}
+        moving|=std::any_of(pendingAudioPlays.begin(),pendingAudioPlays.end(),[](const auto& p){return p.has_value();});
+        if(audioReady){
+            // A scheduled peer launch may become active in this tick, after
+            // positions were updated. Use the new state before choosing idle.
+            for(size_t i=0;!moving&&i<decks.size();++i)moving=deckMoving(i);
+            const int interval=moving?16:250;
+            if(getTimerInterval()!=interval)startTimer(interval);
+        }
+    }
     File recordingDestination()const{
         return recordingFolder==File{}?File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("Syzygy Recordings"):recordingFolder;
     }
