@@ -72,7 +72,7 @@ void Booth::reconcileSharedDeck(size_t i){
         const auto previous=requestedAssets.find(key);if(previous!=requestedAssets.end()&&peers.contains(previous->second))return;
         const auto origin=load["peer"].toString();const auto provider=peers.contains(origin)?origin:peers[0];if(shared->requestTrack(provider,load["identity"].toString(),load["analysisHash"].toString())){requestedAssets[key]=provider;if(receiveRequestForTest)receiveRequestForTest(syzygy::object({{"deck",static_cast<int>(i)},{"peer",provider},{"identity",load["identity"]},{"analysisHash",load["analysisHash"]}}));}return;
     }
-    auto& asset=found->second;if(!asset.failure.isEmpty()){auto& d=decks[i];d.wave.status=asset.failure;d.metadata.setText("Shared track unavailable | retry transfer",dontSendNotification);d.metadata.setTooltip(asset.failure);d.retryTransfer.setVisible(true);d.repaint();return;}
+    auto& asset=found->second;if(!asset.failure.isEmpty()){auto& d=decks[i];d.wave.status=asset.failure;d.metadata.setText("Shared track unavailable",dontSendNotification);d.metadata.setTooltip(asset.failure);d.showTransferRetry(true);d.repaint();return;}
     if(asset.owner){
         if(installedAsset[i]!=key||decks[i].track!=asset.owner){installedAsset[i]=key;appliedTransport[i].clear();submittedTransports[i].clear();submittedLoops[i].clear();loopProjection[i].clear();decks[i].show(asset.owner);cueProjection[i].clear();gridProjection[i].clear();decks[i].engineReady=false;if(audioReady)upload(i);}
         applySharedCues(i);applySharedGrid(i);applySharedTransport(i);return;
@@ -103,7 +103,7 @@ bool Booth::retrySharedTrack(size_t i){
     const auto previous=requestedAssets.find(key);const auto origin=load["peer"].toString();const auto provider=previous!=requestedAssets.end()&&peers.contains(previous->second)?previous->second:peers.contains(origin)?origin:peers[0];
     if(found->second.cancel)found->second.cancel->store(true);sharedAssets.erase(found);requestedAssets[key]=provider;
     if(!shared->retryTrack(provider,load["identity"].toString(),load["analysisHash"].toString())){sharedAssets[key].failure="Cannot queue transfer retry";for(size_t d=0;d<4;++d)reconcileSharedDeck(d);return false;}
-    for(size_t d=0;d<4;++d)if(assetKey(shared->timelines.load(static_cast<int>(d)))==key){decks[d].retryTransfer.setVisible(false);decks[d].wave.status="Retrying shared track...";decks[d].metadata.setText("Receiving shared track",dontSendNotification);decks[d].metadata.setTooltip({});decks[d].repaint();}
+    for(size_t d=0;d<4;++d)if(assetKey(shared->timelines.load(static_cast<int>(d)))==key){decks[d].showTransferRetry(false);decks[d].wave.status="Retrying shared track...";decks[d].metadata.setText("Receiving shared track",dontSendNotification);decks[d].metadata.setTooltip({});decks[d].repaint();}
     return true;
 }
 void Booth::publishSharedLoop(size_t i,const String& kind){
