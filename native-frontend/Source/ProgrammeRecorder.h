@@ -75,19 +75,26 @@ class ProgrammeRecorder {
     juce::AudioBuffer<float> samples;
     juce::WaitableEvent wake;
     std::thread disk;
-    std::atomic<bool> active{false},stopping{false};
+    enum class Input { closed, prepared, accepting };
+    std::atomic<Input> input{Input::closed};
+    std::atomic<bool> stopping{false};
     std::atomic<unsigned> producers{0};
     std::atomic<uint64_t> epoch{0};
     std::atomic<juce::int64> accepted{0},written{0},dropped{0},rejected{0};
     std::atomic<int> fault{0};
-    void fail(int reason,juce::int64 count=0,bool signalConsumer=true){int expected=0;fault.compare_exchange_strong(expected,reason);dropped+=count;active=false;stopping=true;if(signalConsumer)wake.signal();}
+    void fail(int reason,juce::int64 count=0,bool signalConsumer=true){int expected=0;fault.compare_exchange_strong(expected,reason);dropped+=count;input=Input::closed;stopping=true;if(signalConsumer)wake.signal();}
     void rejectInput(int reason,int count,bool signalConsumer){
         rejected+=count;
         fail(reason,count,signalConsumer);
     }
 public:
     ~ProgrammeRecorder(){stop();}
-    bool running()const{return active.load();}
+    enum class StartInput { immediate, deferred };
+    bool running()const{return input.load()==Input::accepting;}
+    bool beginInput(){
+        auto expected=Input::prepared;
+        return input.compare_exchange_strong(expected,Input::accepting);
+    }
     bool failed()const{return fault.load()!=0;}
     juce::int64 framesAccepted()const{return accepted.load();}
     juce::var report()const{const int code=fault.load();const char* why=code==1?"Recording queue overflow":code==2?"Recording write or flush failed":code==3?"Invalid programme samples":code==4?"Programme source interrupted; recording incomplete":"";
@@ -100,21 +107,22 @@ public:
             {"error",why},{"sourceInterrupted",code==4},{"takeIncomplete",code!=0},{"lossCountKnown",code==0}});}
     // A broken child/tap source can truncate a valid WAV without losing any
     // already accepted frames. Preserve them, but never report a complete take.
-    void sourceFailed(){if(active.load())fail(4);}
-    void start(const juce::File& file,double rate){
+    void sourceFailed(){if(running())fail(4);}
+    void sourceFailedBeforeInput(){if(input.load()==Input::prepared)fail(4);}
+    void start(const juce::File& file,double rate,StartInput admission=StartInput::immediate){
         validateDestination(file.getParentDirectory(),rate);
-        if(!startNewFile(file,rate))throw std::runtime_error("Recording destination already exists");
+        if(!startNewFile(file,rate,admission))throw std::runtime_error("Recording destination already exists");
     }
-    juce::File startUnique(const juce::File& folder,const juce::String& stem,double rate){
+    juce::File startUnique(const juce::File& folder,const juce::String& stem,double rate,StartInput admission=StartInput::immediate){
         validateDestination(folder,rate);
         for(int attempt=0;attempt<100;++attempt){
             const auto file=folder.getNonexistentChildFile(stem,".wav");
-            if(startNewFile(file,rate))return file;
+            if(startNewFile(file,rate,admission))return file;
         }
         throw std::runtime_error("Cannot reserve a unique recording filename");
     }
     void startWriter(std::unique_ptr<juce::AudioFormatWriter> writer) {
-        startWriterWithStatus(std::move(writer), {});
+        startWriterWithStatus(std::move(writer), {}, StartInput::immediate);
     }
 
 private:
@@ -122,7 +130,7 @@ private:
         if(!std::isfinite(rate)||rate<8000||rate>384000)throw std::runtime_error("Invalid recording sample rate");
         if(folder.createDirectory().failed())throw std::runtime_error("Cannot create recording directory");
     }
-    bool startNewFile(const juce::File& file,double rate){
+    bool startNewFile(const juce::File& file,double rate,StartInput admission){
         // Reserve the filename across app instances before opening the JUCE
         // writer, which otherwise opens an existing file in append mode.
        #if JUCE_WINDOWS
@@ -145,19 +153,19 @@ private:
        #endif
         auto stream=std::make_unique<juce::FileOutputStream>(file,0);
         if(!stream->openedOk()||stream->getPosition()!=0)throw std::runtime_error("Cannot open an empty recording file");
-        startWav(std::move(stream),rate);
+        startWav(std::move(stream),rate,admission);
         return true;
     }
-    void startWav(std::unique_ptr<juce::OutputStream> sink, double rate) {
+    void startWav(std::unique_ptr<juce::OutputStream> sink, double rate, StartInput admission=StartInput::immediate) {
         const auto failed = std::make_shared<bool>(false);
         std::unique_ptr<juce::OutputStream> stream = std::make_unique<CheckedWavOutput>(std::move(sink), failed, static_cast<int>(rate));
         juce::WavAudioFormat format;
         auto writer = format.createWriterFor(stream, juce::AudioFormatWriterOptions{}
             .withSampleRate(rate).withNumChannels(2).withBitsPerSample(32));
         if (!writer || *failed) throw std::runtime_error("Cannot write stereo Float32 WAV header");
-        startWriterWithStatus(std::move(writer), failed);
+        startWriterWithStatus(std::move(writer), failed, admission);
     }
-    void startWriterWithStatus(std::unique_ptr<juce::AudioFormatWriter> writer, std::shared_ptr<bool> outputFailed) {
+    void startWriterWithStatus(std::unique_ptr<juce::AudioFormatWriter> writer, std::shared_ptr<bool> outputFailed, StartInput admission) {
         stop();
         if(!writer||writer->getNumChannels()!=2)throw std::runtime_error("Recording requires a stereo writer");
         const auto rate=writer->getSampleRate();
@@ -168,7 +176,8 @@ private:
         samples.setSize(2,slots);
         samples.clear();
         fifo.setTotalSize(slots);
-        accepted=0;written=0;dropped=0;rejected=0;fault=0;stopping=false;++epoch;active=true;
+        accepted=0;written=0;dropped=0;rejected=0;fault=0;stopping=false;++epoch;
+        input=admission==StartInput::deferred?Input::prepared:Input::accepting;
         try{disk=std::thread([this,writer=std::move(writer),outputFailed=std::move(outputFailed)]()mutable{juce::int64 flushed=0;try{
             while(!stopping||producers.load()!=0||fifo.getNumReady()>0){int a=0,n=0,b=0,m=0;fifo.prepareToRead(8192,a,n,b,m);
                 if(!n&&!m){wake.wait(20);continue;}
@@ -181,12 +190,12 @@ private:
             }catch(...){fail(2);}
             writer.reset();
             if(outputFailed&&*outputFailed)fail(2);
-            active=false;
+            input=Input::closed;
         });}catch(...){stop();throw;}}
 public:
-    void push(const float* left,const float* right,int count,bool signalConsumer=true){if(count<=0)return;const auto generation=epoch.load();if(!active)return;++producers;
+    void push(const float* left,const float* right,int count,bool signalConsumer=true){if(count<=0)return;const auto generation=epoch.load();if(!running())return;++producers;
         struct Release {std::atomic<unsigned>& value;~Release(){--value;}} release{producers};
-        if(!active||epoch.load()!=generation)return;
+        if(!running()||epoch.load()!=generation)return;
         if(fifo.getFreeSpace()<count){rejectInput(1,count,signalConsumer);return;}
         for(int i=0;i<count;++i)if(!std::isfinite(left[i])||!std::isfinite(right[i])){rejectInput(3,count,signalConsumer);return;}
         int a=0,n=0,b=0,m=0;fifo.prepareToWrite(count,a,n,b,m);
@@ -195,7 +204,7 @@ public:
         fifo.finishedWrite(count);accepted+=count;if(signalConsumer)wake.signal();}
     // Close sample admission now; draining/joining remains a disk-worker job.
     // A producer already admitted before this boundary may finish its block.
-    void endInput(){active=false;++epoch;stopping=true;wake.signal();}
+    void endInput(){input=Input::closed;++epoch;stopping=true;wake.signal();}
     void stop(){endInput();while(producers.load()!=0)std::this_thread::yield();if(disk.joinable())disk.join();samples.setSize(0,0);}
 };
 }
