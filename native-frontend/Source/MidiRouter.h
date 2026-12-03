@@ -62,6 +62,17 @@ class MidiRouter {
     // Keep ownership through a deck reassignment so only affected gestures end.
     std::set<std::pair<size_t,juce::String>> activeJogTargets;
 
+    juce::String routeWithBank(const juce::String& value,const std::array<int,2>& bank)const{
+        if(!layered)return value;
+        for(int side=0;side<2;++side){
+            const auto from=juce::String(side),to=juce::String(bank[static_cast<size_t>(side)]);
+            if(value.startsWith("d"+from+"@"))return "d"+to+value.substring(2);
+            if(value.startsWith("midi:d"+from+"."))return "midi:d"+to+value.substring(7);
+            if(value.startsWith("mx@djm-a9:ch"+from+"."))return "mx@djm-a9:ch"+to+value.substring(13);
+        }
+        return value;
+    }
+
     static int assignedCdjDeck(const MidiBinding& binding){
         if(!binding.fixedDeck||binding.inputId.isEmpty()
             ||!binding.target.startsWithChar('d')||!binding.target.substring(2).startsWith("@cdj-3000x:"))
@@ -119,14 +130,10 @@ public:
     std::function<void(const Event&)> emit;
     std::function<void(int)> onCdjDeckAssigned;
     const MidiTarget* target(const juce::String& id)const{static const auto all=midiTargets();for(const auto& t:all)if(t.id==id)return &t;return nullptr;}
-    juce::String route(juce::String value)const{if(!layered)return value;for(int d=0;d<2;++d){const auto n=juce::String(d),r=juce::String(layers[static_cast<size_t>(d)]);
-        if(value.startsWith("d"+n+"@"))return "d"+r+value.substring(2);
-        if(value.startsWith("midi:d"+n+"."))return "midi:d"+r+value.substring(7);
-        if(value.startsWith("mx@djm-a9:ch"+n+"."))return "mx@djm-a9:ch"+r+value.substring(13);}
-        return value;}
+    juce::String route(const juce::String& value)const{return routeWithBank(value,layers);}
     juce::String bindingTarget(const MidiBinding& binding)const{return binding.fixedDeck?binding.target:route(binding.target);}
     void output(const juce::String& targetId,const juce::String& kind,double value=0){if(emit)emit({targetId,kind,value});}
-    void releaseAll(bool keepModifierState=false){auto jogs=std::move(activeJogTargets);activeJogTargets.clear();for(const auto& jog:jogs)output(jog.second,"up");auto old=std::move(held);held.clear();for(const auto& [id,h]:old)output(h.target,"up");if(!keepModifierState){values.clear();physicalPresses.clear();}pairs.clear();pressed.clear();positions.clear();}
+    void releaseAll(){auto jogs=std::move(activeJogTargets);activeJogTargets.clear();for(const auto& jog:jogs)output(jog.second,"up");auto old=std::move(held);held.clear();for(const auto& [id,h]:old)output(h.target,"up");values.clear();physicalPresses.clear();pairs.clear();pressed.clear();positions.clear();}
     void releaseInput(const juce::String& inputId,bool legacyInput){
         const auto belongs=[&](size_t index){
             const auto& owner=bindings[index].inputId;
@@ -136,7 +143,19 @@ public:
         std::erase_if(physicalPresses,[&](const auto& entry){return entry.first.first==inputId;});
         releaseBindings(belongs);
     }
-    void switchBank(const juce::String& which){releaseAll(true);if(which=="left")layers[0]=layers[0]==0?2:0;else if(which=="right")layers[1]=layers[1]==1?3:1;else {const bool upper=layers[0]==0&&layers[1]==1;layers={upper?2:0,upper?3:1};}}
+    void switchBank(const juce::String& which){
+        auto next=layers;
+        if(which=="left")next[0]=layers[0]==0?2:0;
+        else if(which=="right")next[1]=layers[1]==1?3:1;
+        else next=layers==std::array<int,2>{0,1}?std::array<int,2>{2,3}:std::array<int,2>{0,1};
+        // The held actions still own their original destinations. Preserve
+        // physical press and modifier state until the controller releases them.
+        releaseBindings([&](size_t i){
+            const auto& binding=bindings[i];
+            return !binding.fixedDeck&&route(binding.target)!=routeWithBank(binding.target,next);
+        });
+        layers=next;
+    }
     static double relative(const juce::String& mode,int v){if(mode=="relative-offset")return v-64;if(mode=="relative-signed")return v<64?v:-(v-64);return v<64?v:v-128;}
     void accept(const MidiPacket& m,const juce::String& inputId={},bool legacyInput=true){
         const auto belongs=[&](const MidiBinding& binding){

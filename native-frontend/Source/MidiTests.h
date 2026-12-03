@@ -20,6 +20,61 @@ inline juce::var midiRouterTests(){juce::Array<juce::var> rows;const auto all=[&
     all("Cancelled inverted CC button retains its original release threshold",[&]{MidiRouter r;std::vector<MidiRouter::Event> events;r.emit=[&](const auto& e){events.push_back(e);};auto plain=bind("d0@cdj-3000x:play",1,22);plain.threshold=64;plain.invert=true;r.bind(plain);auto cue=plain;cue.target="d0@cdj-3000x:cue";cue.modifier=MidiPacket{0,0,63,1};r.bind(cue);r.accept({0,0,63,127});r.accept({1,0,22,0});r.accept({0,0,63,0});r.accept({1,0,22,1});require(events.size()==2,"Inverted held CC fell through after SHIFT");r.accept({1,0,22,127});r.accept({1,0,22,0});require(events.size()==3&&events.back().target==plain.target,"Inverted CC release did not allow next press");});
     all("Full input reset clears physical press ownership",[&]{MidiRouter r;std::vector<MidiRouter::Event> events;r.emit=[&](const auto& e){events.push_back(e);};r.bind(bind("d0@cdj-3000x:cue",0,60));r.accept({0,0,60,127});r.releaseAll();r.accept({0,0,60,127});require(events.size()==3&&events.back().kind=="down","Reconnected input inherited old physical latch");r.accept({0,0,60,0});require(events.size()==4&&events.back().kind=="up","Reconnected release lost");});
     all("SYNC and tempo-master targets follow deck banks",[&]{MidiRouter r;r.layered=true;std::vector<MidiRouter::Event> events;r.emit=[&](const auto& e){events.push_back(e);};r.bind(bind("d0@cdj-3000x:sync",0,60));r.bind(bind("d0@cdj-3000x:master",0,61));r.bind(bind("midi:deck-left",0,62));r.accept({0,0,62,127});r.accept({0,0,62,0});require(events.size()==1&&events[0].target=="midi:deck-left"&&events[0].kind=="up","Bank release missing");events.clear();r.accept({0,0,60,127});r.accept({0,0,60,0});r.accept({0,0,61,127});require(events.size()==3&&events[0].target=="d2@cdj-3000x:sync"&&events[0].kind=="down"&&events[1].kind=="up"&&events[2].target=="d2@cdj-3000x:master","SYNC/master bank mapping failed");});
+    all("Single-side bank change preserves other held controls",[&]{
+        MidiRouter r;r.layered=true;
+        std::vector<MidiRouter::Event> events;
+        r.emit=[&](const auto& event){events.push_back(event);};
+        auto left=bind("d0@cdj-3000x:cue",0,60);
+        auto right=bind("d1@cdj-3000x:cue",0,61);
+        auto bank=bind("midi:deck-left",0,62);
+        bank.modifier=MidiPacket{0,0,63,1};
+        auto fixed=bind("d0@cdj-3000x:jog/touch",0,60);
+        fixed.fixedDeck=true;
+        fixed.inputId="fixed-player";
+        for(const auto& binding:{left,right,bank,fixed})r.bind(binding);
+        r.accept({0,0,60,127});
+        r.accept({0,0,61,127});
+        r.accept({0,0,60,127},fixed.inputId,false);
+        r.accept({0,0,63,127});
+        events.clear();
+        r.accept({0,0,62,127});
+        require(r.layers==std::array<int,2>{2,1},"Left bank changed the right deck");
+        require(events.size()==1&&events[0].target==left.target&&events[0].kind=="up",
+                "Left bank change released an unrelated CUE or jog touch");
+        r.accept({0,0,60,127});
+        require(events.size()==1,"A duplicate old CUE press reached the new deck");
+        r.accept({0,0,61,0});
+        r.accept({0,0,60,0},fixed.inputId,false);
+        require(events.size()==3&&events[1].target==right.target&&events[1].kind=="up"
+                &&events[2].target==fixed.target&&events[2].kind=="up","Unchanged controls lost their physical releases");
+        r.accept({0,0,60,0});
+        r.accept({0,0,60,127});
+        require(events.size()==4&&events.back().target=="d2@cdj-3000x:cue","Fresh CUE did not reach deck C");
+    });
+    all("Pair bank change keeps unrelated encoder state",[&]{
+        MidiRouter r;r.layered=true;
+        std::vector<MidiRouter::Event> events;
+        r.emit=[&](const auto& event){events.push_back(event);};
+        auto jog=bind("d1@cdj-3000x:jogtop",2,0,"jog-position14");
+        auto master=bind("control:master.gain",1,16,"cc14");
+        master.lsb=48;
+        for(const auto& binding:{jog,master})r.bind(binding);
+        r.accept({2,0,0,4096});
+        r.accept({2,0,0,4224});
+        r.accept({1,0,16,64});
+        r.accept({1,0,48,0});
+        events.clear();
+        r.switchBank("pair");
+        require(r.layers==std::array<int,2>{2,3}&&events.size()==1&&events.back().target==jog.target
+                &&events.back().kind=="up","Changing both banks failed to release the old jog");
+        r.accept({2,0,0,5000});
+        require(events.size()==1,"New deck inherited the old jog position");
+        r.accept({2,0,0,5128});
+        r.accept({1,0,48,127});
+        require(events.size()==3&&events[1].target=="d3@cdj-3000x:jogtop"&&events[1].value==1.
+                &&events[2].target==master.target&&std::abs(events[2].value-8319./16383.)<1e-9,
+                "Pair switch reset unrelated master CC state or lost the new jog route");
+    });
     all("Encoder encodings",[&]{require(MidiRouter::relative("relative-2c",127)==-1&&MidiRouter::relative("relative-2c",1)==1&&MidiRouter::relative("relative-2c",0)==0,"Two's complement");require(MidiRouter::relative("relative-offset",63)==-1&&MidiRouter::relative("relative-offset",65)==1,"Offset");require(MidiRouter::relative("relative-signed",65)==-1&&MidiRouter::relative("relative-signed",1)==1,"Signed magnitude");});
     all("CC14 waits for both halves / inversion",[&]{MidiRouter r;std::vector<MidiRouter::Event> events;r.emit=[&](const auto& e){events.push_back(e);};auto b=bind("control:master.gain",1,1,"cc14");b.lsb=33;r.bind(b);r.accept({1,0,1,127});require(events.empty(),"CC14 dispatched incomplete value");r.accept({1,0,33,127});require(events.size()==1&&events.back().value==1,"CC14 maximum");b.invert=true;r.bind(b);r.accept({1,0,33,127});r.accept({1,0,1,127});require(events.back().value==0,"CC14 inversion");});
     all("CC14 overlap rejects without changing profile",[&]{MidiRouter r;auto b=bind("control:master.gain",1,1,"cc14");b.lsb=33;r.bind(b);bool rejected=false;try{r.bind(bind("d0@cdj-3000x:tempo",1,33,"absolute"));}catch(...){rejected=true;}require(rejected&&r.bindings.size()==1,"Overlapping LSB mapping accepted");});
