@@ -3,11 +3,15 @@
 The source-software run loads a shared synthetic track and measures EQ and Echo
 from both finished recordings. The legacy run uses independent generated tracks.
 """
-import argparse,array,ctypes,hashlib,importlib,json,math,os,pathlib,shutil,struct,subprocess,tempfile,time
+import argparse,array,ctypes,hashlib,importlib,json,math,os,pathlib,shutil,struct,subprocess,tempfile,time,urllib.request
 p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path)
 p.add_argument('--source-software',action='store_true',help='Use native source audio without opening a device')
-a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
-service=subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW)
+p.add_argument('--delayed-relay',action='store_true',help='Use an isolated relay with 75 ms delay and up to 20 ms variation')
+a=p.parse_args();exe=a.exe.resolve();out=a.out.resolve();root=pathlib.Path(__file__).resolve().parents[2]
+if a.delayed_relay and not a.source_software:p.error('--delayed-relay needs --source-software')
+out.mkdir(parents=True,exist_ok=False)
+fixture_flags=['--delayed-relay','--metrics'] if a.delayed_relay else []
+service=subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs'),*fixture_flags],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW)
 clients={};commands={};marks={};evidence={}
 def wait(f,seconds=12):
  end=time.monotonic()+seconds
@@ -49,11 +53,25 @@ def launch(name,mode,code=None):
  print('ready',name,flush=True)
 def window(name,label,start,end):marks.setdefault(name,{})[label]=(start,end)
 
-def programme_window(label):
+def programme_window(label,length=19200):
     starts={name:frames(name)+9600 for name in ('a','b')}
-    wait(lambda:all(frames(name)>=start+19200 for name,start in starts.items()))
+    wait(lambda:all(frames(name)>=start+length for name,start in starts.items()))
     for name,start in starts.items():
-        window(name,label,start,start+19200)
+        window(name,label,start,start+length)
+
+def measured_fader_edges(samples,windows,rate):
+    block=rate//200 # Five millisecond full-block scan, on the programme WAV timeline.
+    def edge(start,end,audible):
+        for at in range(start,end-block+1,block):
+            peak=max(map(abs,samples[2*at:2*(at+block)]))
+            if (audible and peak>.01) or (not audible and peak<.0001):
+                return at
+        raise AssertionError(f'No expected programme transition between frames {start} and {end}')
+    onset=edge(0,windows['baseline'][0],True)
+    return {name:(at-onset)*1000/rate for name,at in (
+        ('mute',edge(windows['baseline'][1],windows['closed-faders'][0]+block,False)),
+        ('restore',edge(windows['closed-faders'][1],windows['restored-master-local-zero'][0]+block,True)),
+    )}
 
 def start_source_tracks():
     make_track=importlib.import_module("mixed-analysis-playback-acceptance").make_track
@@ -64,8 +82,25 @@ def start_source_tracks():
     wait(lambda:all(report(n)['decks'][0]['ready'] and report(n)['decks'][0]['identity']==identity
                     for n in ('a','b')))
     assert report('b')['decks'][0]['sharedAnalysis']
-    command('a',{'t':'play','deck':0})
+    # Start both recordings' programme reference at a shared future deadline.
+    # Aligning an immediate Play's onsets could subtract its relay delay.
+    start_at=state('a')['sessionNow']+1200
+    command('a',{'t':'scheduled-transport','deck':0,'pos':0,'rate':1,'playing':True,
+                 'launch':False,'seamless':False,'ramp':False,'at':start_at})
+    wait(lambda:all(any(f['t']=='deck-transport' and f['at']==start_at and f['playing']
+                         for f in state(n)['deckFacts']) for n in ('a','b')))
+    assert all(state(n)['sessionNow']<start_at and not report(n)['decks'][0]['nativePlaying'] for n in ('a','b'))
     wait(lambda:all(report(n)['decks'][0]['nativePlaying'] for n in ('a','b')))
+
+def check_repaired_fader():
+    command('b',{'t':'reconnect'})
+    wait(lambda:state('b')['phase']=='reconnecting')
+    ui('a','ch0.fader',0)
+    wait(lambda:state('b')['phase']=='joined' and state('b')['compatiblePeers']==1 and same({'ch0.fader':0}))
+    programme_window('source-repaired-mute')
+    ui('b','ch0.fader',.7)
+    wait(lambda:same({'ch0.fader':.7}))
+    programme_window('source-repaired-restore')
 
 def check_source_dsp():
     levels={f'ch{i}.fader': .7 if i==0 else 0 for i in range(4)}
@@ -104,13 +139,18 @@ def leave(name):
  finally:kernel.CloseHandle(handle)
  wait(lambda:not state(name)['networkWorkerRunning'])
 try:
- url=json.loads(service.stdout.readline())['url'];launch('a','host');code=state('a')['room'];launch('b','join',code)
+ fixture=json.loads(service.stdout.readline());url=fixture['url'];launch('a','host');code=state('a')['room'];launch('b','join',code)
  wait(lambda:state('a')['compatiblePeers']==state('b')['compatiblePeers']==1 and state('b')['clockSynced'])
  strip_paths={f'ch{i}.{name}' for i in range(4) for name in ('trim','eqHi','eqMidHi','eqLo','color','fader')}
  assert all(strip_paths<=values(n).keys() for n in ('a','b'))
  if a.source_software:start_source_tracks()
- base={n:frames(n) for n in ('a','b')};time.sleep(.7)
- for n in base:window(n,'baseline',base[n]+9600,frames(n))
+ base={n:frames(n) for n in ('a','b')}
+ if a.source_software:
+  # Compare whole repeats of the half-second fixture, regardless of its current phase.
+  programme_window('baseline',24000)
+ else:
+  time.sleep(.7)
+  for n in base:window(n,'baseline',base[n]+9600,frames(n))
  zero={f'ch{i}.fader':0 for i in range(4)}
  for path,v in zero.items():ui('a',path,v)
  wait(lambda:same(zero));start={n:frames(n) for n in base};time.sleep(.8)
@@ -121,10 +161,16 @@ try:
  command('a',{'t':'monitor','field':'master','value':0});command('a',{'t':'monitor','field':'phones','value':.2});command('a',{'t':'monitor','field':'mix','value':.8});command('a',{'t':'monitor','field':'cue','deck':0,'on':True})
  restored={f'ch{i}.fader':.7 for i in range(4)}
  for path,v in restored.items():ui('b',path,v)
- wait(lambda:same(restored));wait(lambda:report('a')['master']==0 and abs(report('a')['phonesLevel']-.2)<1e-9 and abs(report('a')['phonesMix']-.8)<1e-9);start={n:frames(n) for n in base};time.sleep(.8)
- for n in base:window(n,'restored-master-local-zero',start[n]+9600,frames(n))
+ wait(lambda:same(restored));wait(lambda:report('a')['master']==0 and abs(report('a')['phonesLevel']-.2)<1e-9 and abs(report('a')['phonesMix']-.8)<1e-9)
+ if a.source_software:programme_window('restored-master-local-zero',24000)
+ else:
+  start={n:frames(n) for n in base};time.sleep(.8)
+  for n in base:window(n,'restored-master-local-zero',start[n]+9600,frames(n))
  assert abs(report('b')['master']-.8)<1e-9 and not any(report('b')['privateCue']) and abs(report('b')['phonesLevel']-.7)<1e-9 and report('b')['phonesMix']==0
- if a.source_software:check_source_dsp()
+ if a.source_software:
+  # Check fader repair before enabling Echo, whose tail continues after a channel mute.
+  check_repaired_fader()
+  check_source_dsp()
  expected={}
  for i in range(4):
   for field,value in [('trim',.6),('eqHi',.25),('eqMidHi',.35),('eqLo',.45),('color',.55),('fader',.4)]:expected[f'ch{i}.{field}']=value;ui('a',f'ch{i}.{field}',value)
@@ -139,7 +185,7 @@ try:
  leave('b');wait(lambda:state('c')['authority']=='cccc');assert stamp('c','ch0.eqLo')==before;ui('c','ch0.fader',.91);wait(lambda:abs(values('c')['ch0.fader']-.91)<1e-9);print('authority succession preserved winning metadata',flush=True)
  evidence['networkAtAcceptance']={n:state(n) for n in clients};evidence['markers']=marks;(out/'events.json').write_text(json.dumps(evidence,indent=2))
  for name,proc in clients.items():assert proc.wait(timeout=40)==0,(name,proc.returncode)
- audioRows={}
+ audioRows={};faderEdges={}
  for name in clients:
   r=report(name);assert r['status']=='CAPTURED' and not r['errors'],r
   if a.source_software:assert r['sourceSoftware'] and not r['audioDeviceOpened'],r
@@ -162,6 +208,9 @@ try:
    assert left_channel['source-master-echo'] > left_channel['source-dry']*1.1,left_channel
    assert left_channel['source-echo-tail'] > left_channel['source-dry']*1.1,left_channel
    assert .9 < left_channel['source-echo-off']/left_channel['source-dry'] < 1.1,left_channel
+   assert left_channel['source-repaired-mute'] < left_channel['source-dry']*.001,left_channel
+   assert left_channel['source-repaired-restore'] > .02,left_channel
+   faderEdges[name]=measured_fader_edges(samples,marks[name],rate)
   audioRows[name]={'frames':n,'droppedFrames':0,'rms':measurements,'sourceLeftRms':left_channel}
  result={'status':'PASS','nativeClients':3,'clockPolicy':'Differentially tested separately; four-timestamp sampling and native scheduled mixer controls active here','checks':['24 shared mixer controls across four decks','simultaneous edits / tie-break','clock-step ordering conflict','reconnect fact repair','host handoff retains offset and stamps','new join restores all controls','host succession preserves winning metadata','private monitor state stays local; stereo CUE guard retained','independent actual programme WAVs track shared faders','leaving stops the network worker while native audio continues'],
          'audio':audioRows,'scope':'Same Windows PC, isolated application relay, locally generated tracks playing independently, native speaker gates hold=0/mainOut=0; no audible playback','musicalTimelineShared':False,'trackTransferTested':False,'WANTested':False}
@@ -169,7 +218,19 @@ try:
   result['scope']='Same Windows PC, isolated relay and source-engine software output. No audio or MIDI device opened.'
   result['musicalTimelineShared']=True
   result['trackTransferTested']=True
-  result['checks']+=['Remote low EQ changes recorded programme','Shared master Echo changes recorded programme']
+  result['checks']+=['Remote low EQ changes recorded programme','Shared master Echo changes recorded programme',
+                     'Both recordings follow the channel mute repaired during reconnect']
+  result['programmeFaderEdgesMs']={
+      'guestAfterHostMute':faderEdges['b']['mute']-faderEdges['a']['mute'],
+      'hostAfterGuestRestore':faderEdges['a']['restore']-faderEdges['b']['restore'],
+      'windowMs':5,
+      'perBoothFromProgrammeStart':faderEdges,
+  }
+ if a.delayed_relay:
+  request=urllib.request.Request(url+'/v1/metrics',headers={'Authorization':'Bearer '+fixture['metricsToken']})
+  with urllib.request.urlopen(request,timeout=5) as response:metrics=json.load(response)
+  assert metrics['network']['delayed']>0 and metrics['traffic']['binaryRelayPayloadBytes']>0
+  result['relayTestNetwork']={**fixture['testNetwork'],**metrics['network']}
  (out/'result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
 except Exception as error:
  (out/'result.json').write_text(json.dumps({'status':'FAIL','error':repr(error)},indent=2),encoding='utf-8')
