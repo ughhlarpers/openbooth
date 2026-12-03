@@ -349,14 +349,47 @@ std::shared_ptr<Track> prepareRoomM4a(const File& source,const File& temporary,
     return track;
 }
 
+class AppTextLookAndFeel : public LookAndFeel_V4 {
+    std::array<Typeface::Ptr,4> textFaces{
+        Typeface::createSystemTypefaceFor(SyzygyFontData::ChakraPetchRegular_ttf,SyzygyFontData::ChakraPetchRegular_ttfSize),
+        Typeface::createSystemTypefaceFor(SyzygyFontData::ChakraPetchItalic_ttf,SyzygyFontData::ChakraPetchItalic_ttfSize),
+        Typeface::createSystemTypefaceFor(SyzygyFontData::ChakraPetchBold_ttf,SyzygyFontData::ChakraPetchBold_ttfSize),
+        Typeface::createSystemTypefaceFor(SyzygyFontData::ChakraPetchBoldItalic_ttf,SyzygyFontData::ChakraPetchBoldItalic_ttfSize)};
+public:
+    Typeface::Ptr getTypefaceForFont(const Font& font) override {
+        if(font.getTypefaceName()==Font::getDefaultSansSerifFontName()||font.getTypefaceName()==Font::getSystemUIFontName()){
+            const auto& face=textFaces[static_cast<size_t>(font.isBold()?2:0)+static_cast<size_t>(font.isItalic())];
+            if(face)return face;
+        }
+        return LookAndFeel_V4::getTypefaceForFont(font);
+    }
+};
+
 class Skin : public LookAndFeel_V4 {
 public:
+    static constexpr juce_wchar playSymbol=0xe037, pauseSymbol=0xe034, recordSymbol=0xe061;
+    const Typeface::Ptr symbols=Typeface::createSystemTypefaceFor(
+        SyzygyFontData::MaterialSymbolsRoundedRegular_ttf,SyzygyFontData::MaterialSymbolsRoundedRegular_ttfSize);
     Font getTextButtonFont(TextButton&,int height)override{return Font(FontOptions(jlimit(10.f,16.f,height*.46f)));}
     Font getComboBoxFont(ComboBox& box)override{return Font(FontOptions(jlimit(10.f,14.f,box.getHeight()*.48f)));}
     void drawButtonText(Graphics& g,TextButton& button,bool,bool)override{
-        g.setFont(getTextButtonFont(button,button.getHeight()));
+        const auto face=getTextButtonFont(button,button.getHeight());
+        const auto label=button.getButtonText();
+        auto bounds=button.getLocalBounds().reduced(3,2);
         g.setColour(button.findColour(button.getToggleState()?TextButton::textColourOnId:TextButton::textColourOffId).withMultipliedAlpha(button.isEnabled()?1.f:.5f));
-        g.drawFittedText(button.getButtonText(),button.getLocalBounds().reduced(3,2),Justification::centred,1,.8f);
+        const juce_wchar icon=label=="PLAY"?playSymbol:label=="PAUSE"?pauseSymbol:label=="REC"?recordSymbol:0;
+        if(icon!=0&&symbols){
+            const int iconSize=jmin(16,bounds.getHeight());
+            const int textWidth=GlyphArrangement::getStringWidthInt(face,label);
+            if(bounds.getWidth()>=iconSize+5+textWidth){
+                bounds=bounds.withSizeKeepingCentre(iconSize+5+textWidth,bounds.getHeight());
+                g.setFont(Font(FontOptions(symbols).withHeight(static_cast<float>(iconSize))));
+                g.drawText(String::charToString(icon),bounds.removeFromLeft(iconSize),Justification::centred,false);
+                bounds.removeFromLeft(5);
+            }
+        }
+        g.setFont(face);
+        g.drawFittedText(label,bounds,Justification::centred,1,.8f);
     }
     Skin() { setColour(TextButton::buttonColourId, Colour(0xff25282b));
         setColour(TextButton::textColourOffId, Colour(0xffd5d8dc));
@@ -2516,9 +2549,8 @@ public:
     const String getApplicationName() override{return "Syzygy Native Preview";}
     const String getApplicationVersion() override{return SYZYGY_VERSION;}
     void initialise(const String& commandLine) override {
-        auto typeface=Typeface::createSystemTypefaceFor(SyzygyFontData::DotGothic16Regular_ttf,
-                                                       SyzygyFontData::DotGothic16Regular_ttfSize);
-        LookAndFeel::getDefaultLookAndFeel().setDefaultSansSerifTypeface(std::move(typeface));
+        textLookAndFeel=std::make_unique<AppTextLookAndFeel>();
+        LookAndFeel::setDefaultLookAndFeel(textLookAndFeel.get());
         StringArray args;args.addTokens(commandLine,true);args.trim();for(auto& a:args)a=a.unquoted();
         // Explicit acceptance modes never fall through to the user's profile.
         const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--musical-loop-boundaries-test","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--file-picker-test","--m4a-reject-retry-test","--room-m4a-guard-test","--probe-writer-test","--probe-writer-failure-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-recover-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--source-pcm-retirement-test","--source-preparation-test","--wave-columns","--wave-raster-tests","--wave-window-profile","--library-window-profile","--library-source-profile","--room-code-copy-test"};
@@ -4217,8 +4249,17 @@ public:
         if(args.size()==2&&args[0]=="--mixer-layout-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);Array<var> rows;bool pass=true;
             const auto uiFont=booth->skin.getTextButtonFont(booth->midiButton,30).getTypefacePtr()->getName();
-            const auto titleFont=Font(FontOptions(20.f,Font::bold)).getTypefacePtr()->getName();
-            pass&=uiFont=="DotGothic16"&&titleFont==uiFont;
+            const auto titleFace=Font(FontOptions(20.f,Font::bold)).getTypefacePtr();
+            const auto titleFont=titleFace->getName();
+            const auto italicFace=Font(FontOptions(14.f,Font::italic)).getTypefacePtr();
+            const auto boldItalicFace=Font(FontOptions(14.f,Font::bold|Font::italic)).getTypefacePtr();
+            const auto& symbols=booth->skin.symbols;
+            const bool transportSymbols=symbols&&symbols->getNominalGlyphForCodepoint(Skin::playSymbol)
+                &&symbols->getNominalGlyphForCodepoint(Skin::pauseSymbol)
+                &&symbols->getNominalGlyphForCodepoint(Skin::recordSymbol);
+            pass&=uiFont=="Chakra Petch"&&titleFont==uiFont&&titleFace->getStyle()=="Bold"
+                &&italicFace->getName()==uiFont&&italicFace->getStyle()=="Italic"
+                &&boldItalicFace->getName()==uiFont&&boldItalicFace->getStyle()=="Bold Italic"&&transportSymbols;
             for(const auto size:std::array<Point<int>,4>{{{1024,650},{1366,768},{1440,900},{1920,1080}}})for(bool single:{false,true})for(bool grid:{false,true})for(bool effects:{false,true})for(bool library:{false,true}){
                 booth->libraryOpen=library;booth->fxOpen=effects;booth->fx.setVisible(effects);booth->singleDeck=single;booth->focused=0;booth->decks[0].gridOpen=grid;booth->decks[0].grid.setVisible(grid);booth->setSize(size.x,size.y);booth->resized();for(auto& d:booth->decks)d.resized();
                 const std::array<Component*,10> toolbar{&booth->heading,&booth->programmeButton,&booth->recordButton,&booth->takeButton,&booth->midiButton,&booth->fxButton,&booth->layoutButton,&booth->audioSettingsButton,&booth->libraryButton,&booth->audioSummary};
@@ -4444,7 +4485,7 @@ public:
                     PNGImageFormat().writeImageToStream(browser.createComponentSnapshot(browser.getLocalBounds()),png);
                 }
             }
-            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics}}));if(!pass)setApplicationReturnValue(1);quit();return;
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics}}));if(!pass)setApplicationReturnValue(1);quit();return;
         }
         if(args.size()==2&&args[0]=="--library-drag-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());auto& library=booth->library;const File output(args[1]);
@@ -4770,7 +4811,7 @@ public:
             else Timer::callAfterDelay(500,capture);
         }
     }
-    void shutdown() override{frameProfiler.reset();waveWindowProfiler.reset();libraryWindowProfiler.reset();librarySourceProfiler.reset();deckStateProbe.reset();testTimer.reset();roomProbe.reset();probe.reset();window.reset();if(temporaryTestProfile!=File{}&&temporaryTestProfile.getParentDirectory()==File::getSpecialLocation(File::tempDirectory)&&temporaryTestProfile.getFileName().startsWith("SyzygyNative-acceptance-")&&!temporaryTestProfile.isSymbolicLink())temporaryTestProfile.deleteRecursively();}
+    void shutdown() override{frameProfiler.reset();waveWindowProfiler.reset();libraryWindowProfiler.reset();librarySourceProfiler.reset();deckStateProbe.reset();testTimer.reset();roomProbe.reset();probe.reset();window.reset();LookAndFeel::setDefaultLookAndFeel(nullptr);textLookAndFeel.reset();if(temporaryTestProfile!=File{}&&temporaryTestProfile.getParentDirectory()==File::getSpecialLocation(File::tempDirectory)&&temporaryTestProfile.getFileName().startsWith("SyzygyNative-acceptance-")&&!temporaryTestProfile.isSymbolicLink())temporaryTestProfile.deleteRecursively();}
 private:
 
     std::unique_ptr<FrameProfile> frameProfiler;
@@ -4936,6 +4977,7 @@ private:
                 };testTimer->startTimer(100);write("RUNNING");
             }catch(const std::exception& e){syzygy::writeJson(out,syzygy::object({{"status","FAIL"},{"message",String(e.what())}}));setApplicationReturnValue(1);quit();}return;
     }
+    std::unique_ptr<AppTextLookAndFeel> textLookAndFeel;
     File temporaryTestProfile;
     std::unique_ptr<syzygy::DeckStateProbe> deckStateProbe;
     std::unique_ptr<Window> window;std::unique_ptr<EventLoopProbe> probe;std::unique_ptr<CallbackTimer> testTimer;std::unique_ptr<syzygy::RoomBridge> roomProbe;
