@@ -44,13 +44,17 @@ public:
           record(recorder), programme(feed) {}
 
     void audioDeviceAboutToStart(juce::AudioIODevice* device) override {
-        const auto buffer = device->getCurrentBufferSizeSamples();
-        if(device->getCurrentSampleRate()!=rate || device->getActiveOutputChannels().countNumberOfSetBits()!=channels ||
-           buffer<=0 || static_cast<std::size_t>(buffer)>experimental::SourceOutputRouter::maxFrames)
-            failed = true;
+        checkDeviceFormat(device->getCurrentSampleRate(),
+                          device->getActiveOutputChannels().countNumberOfSetBits(),
+                          device->getCurrentBufferSizeSamples());
     }
-    void audioDeviceStopped() override { failed = true; }
-    void audioDeviceError(const juce::String&) override { failed = true; }
+    void checkDeviceFormat(double deviceRate,int outputChannels,int bufferFrames) noexcept {
+        if(deviceRate!=rate||outputChannels!=channels) noteFault(Fault::formatChanged);
+        else if(bufferFrames<=0||static_cast<std::size_t>(bufferFrames)>experimental::SourceOutputRouter::maxFrames)
+            noteFault(Fault::unsupportedBuffer);
+    }
+    void audioDeviceStopped() override { noteFault(Fault::stopped); }
+    void audioDeviceError(const juce::String&) override { noteFault(Fault::driverError); }
 
     void audioDeviceIOCallbackWithContext(const float* const*, int, float* const* output, int outputs,
                                          int frames, const juce::AudioIODeviceCallbackContext&) override {
@@ -61,12 +65,12 @@ public:
     // Test output supplies the synthetic callback's intended cadence. The
     // device callback above retains its measured local monotonic timestamp.
     void renderAt(float* const* output,int outputs,int frames,juce::int64 began) {
-        if(failed.load()){
+        if(fault.load()!=Fault::none){
             experimental::SourceOutputRouter::clear(output,outputs,frames);
             return;
         }
         if(!route.process(output,outputs,frames)){
-            failed = true;
+            noteFault(Fault::renderRejected);
             return;
         }
         // The existing pre-output taps use bounded SPSC buffers. Their
@@ -82,9 +86,26 @@ public:
     }
 
     bool pop(Report& report) noexcept { return reports.pop(report); }
-    bool faulted() const noexcept { return failed.load(); }
+    const char* faultMessage() const noexcept {
+        switch(fault.load()){
+            case Fault::none: return nullptr;
+            case Fault::stopped: return "Audio output stopped.";
+            case Fault::formatChanged: return "The output sample rate or channel count changed.";
+            case Fault::unsupportedBuffer: return "The output buffer size is unsupported.";
+            case Fault::driverError: return "The audio driver reported an error.";
+            case Fault::renderRejected: return "Audio rendering stopped after an invalid output block.";
+        }
+        return nullptr;
+    }
 
 private:
+    enum class Fault { none, stopped, formatChanged, unsupportedBuffer, driverError, renderRejected };
+    static_assert(std::atomic<Fault>::is_always_lock_free);
+    void noteFault(Fault reason) noexcept {
+        // The driver can report a stop after an error. Keep the earlier cause.
+        auto expected=Fault::none;
+        fault.compare_exchange_strong(expected,reason);
+    }
     experimental::SourcePlayback& engine;
     experimental::SourceOutputRouter route;
     const int channels;
@@ -92,7 +113,7 @@ private:
     ProgrammeRecorder& record;
     ProgrammeOutput& programme;
     experimental::RenderHandoff<Report,64> reports;
-    std::atomic<bool> failed{false};
+    std::atomic<Fault> fault{Fault::none};
 
     static double peak(const float* left,const float* right,int frames) noexcept {
         float value=0;
