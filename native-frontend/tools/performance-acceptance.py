@@ -107,7 +107,11 @@ try:
    assert link['helloSent'] is a.direct and link['helloReceived'] is a.direct
    if a.direct:
     connection=link['connection']
-    assert set(connection)=={'role','localDescription','remoteDescription','localCandidates','remoteCandidates','openChannels','closeReason'}
+    assert set(connection)=={
+     'role','localDescription','remoteDescription','localCandidates','remoteCandidates',
+     'rejectedCandidates','openChannels','closeReason'}
+    rejected=connection['rejectedCandidates']
+    assert type(rejected) is int and rejected>=0, 'invalid rejected ICE candidate count'
     assert connection['localDescription'] and connection['remoteDescription'] and connection['openChannels']==2
     assert r['network']['transport']=='Native direct peer'
    else:

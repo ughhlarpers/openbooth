@@ -167,7 +167,12 @@ jobs:
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           python native-frontend/tools/recording-folder-acceptance.py --exe "$exe" --out ci-evidence/recording-folder
-          exit $LASTEXITCODE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path $PWD 'ci-evidence/recorder-profile'
+          $out = Join-Path $PWD 'ci-evidence/recorder/result.json'
+          $proc = Start-Process -FilePath $exe -ArgumentList @('--recorder-tests', ('"' + $out + '"')) -WindowStyle Hidden -PassThru
+          if (-not $proc.WaitForExit(45000)) { $proc.Kill(); throw 'Recorder tests timed out' }
+          exit $proc.ExitCode
       - name: Recover WAV audio left after an interrupted process
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
@@ -339,6 +344,7 @@ jobs:
             ci-evidence/solo-cues/*.json
             ci-evidence/midi/*.json
             ci-evidence/recording-folder/*.json
+            ci-evidence/recorder/result.json
             ci-evidence/usb/result.json
             ci-evidence/analysis-cache/result.json
             ci-evidence/fallback-variable-room/result.json
