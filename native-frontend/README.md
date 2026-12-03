@@ -161,7 +161,7 @@ Build from the repository root with JUCE 8.0.12, VS2022 C++ tools and CMake. Use
 
     python native-frontend/tools/build.py --source-only --juce <JUCE checkout> --node <Node executable> --build builds/windows-preview
 
-Supply `--redist` with the VC143 x64 CRT directory for the three app-local DLLs. To make a release archive, build with the maintainer's identity policy and use the same policy when running `native-frontend/tools/package.py`. The build manifest lists each runtime file and its SHA-256.
+Supply `--redist` with the VC143 x64 CRT directory to bundle the app-local runtime, including the C++ atomic-wait DLL. To make a release archive, build with the maintainer's identity policy and use the same policy when running `native-frontend/tools/package.py`. The build manifest lists each runtime file and its SHA-256.
 
 Build and packaging enforce the separate development-only source identity policy at provenance/product-identity-policy.json. Native product text and filenames must pass before compilation; packaging repeats the scan and requires matching policy evidence. The policy and historical reference trees are not shipped. Binary contents are excluded from this text check; the hash-pinned engine still requires separate binary identity cleanup before a complete branding claim.
 

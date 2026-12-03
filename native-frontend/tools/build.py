@@ -1,6 +1,7 @@
 """Build the native migration candidate; never replace the Electron baseline."""
 import argparse, hashlib, json, pathlib, shutil, subprocess, sys
 from network_runtime import prepare_macos_rtc, stage_network
+from windows_runtime import required_windows_crt
 
 NATIVE=pathlib.Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser()
@@ -20,6 +21,7 @@ if not mac and sys.platform!='win32':
  raise SystemExit('The native desktop builder supports Windows and macOS')
 if mac and (not a.source_only or a.redist):
  p.error('macOS requires --source-only and supports no Windows redistributables')
+crt_files=required_windows_crt(a.redist.resolve()) if a.redist else ()
 node_source=a.node.resolve()
 try:
  node_version=subprocess.check_output([str(node_source),'--input-type=module','-e',
@@ -80,9 +82,8 @@ if a.engine:
  shutil.copy2(a.engine,output/'syzygy-engine-x64.exe')
 node=runtime_dir/('node' if mac else 'node.exe')
 shutil.copy2(node_source,node)
-if a.redist:
- for name in ('vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll'):
-  shutil.copy2(a.redist/name,output/name)
+for file in crt_files:
+ shutil.copy2(file,output/file.name)
 shutil.copy2(NATIVE/'tools/analyze.cjs',output/'analyze.cjs')
 shutil.copy2(NATIVE/'tools/usb-library.mjs',output/'usb-library.mjs')
 shutil.copy2(NATIVE/'tools/collection-library.mjs',output/'collection-library.mjs')
