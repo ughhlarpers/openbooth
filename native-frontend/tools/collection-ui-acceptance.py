@@ -7,8 +7,13 @@ with wave.open(str(audio),'wb') as f:f.setnchannels(2);f.setsampwidth(2);f.setfr
 db=write_fixture(out/'collection-a',audio);db_b=write_fixture(out/'collection-b',audio);clients={};commands={};events={};service=None
 
 def report(n):
- try:return json.loads((out/(n+'.json')).read_text(encoding='utf-8'))
- except (OSError,ValueError):return {}
+ path=out/(n+'.json')
+ # A Windows reader can briefly lose access while the probe replaces its snapshot.
+ for attempt in range(5):
+  try:return json.loads(path.read_text(encoding='utf-8'))
+  except (FileNotFoundError,PermissionError,json.JSONDecodeError):
+   if attempt<4:time.sleep(.025)
+ return {}
 def wait(test,seconds=12):
  end=time.monotonic()+seconds
  while time.monotonic()<end:
