@@ -566,6 +566,36 @@ void mobiusBeatEffect() {
     require(std::abs(left-.25f-expected.front())<1e-7f&&
             std::abs(right+.125f-expected.front())<1e-7f,
             "Mobius adds its generated return without replacing dry input");
+
+    // At 44.1 kHz the minimum 25 ms sweep lasts 1102.5 frames.
+    // Every second octave handoff lands exactly on an integer sample.
+    const auto shortSweep=[](double rate,unsigned quantum,std::uint64_t gridFrame,double phase) {
+        BeatDelay sweep(rate);
+        BeatDelay::Settings shortSettings;
+        shortSettings.mode=BeatDelay::Mode::mobius;
+        shortSettings.on=true;
+        shortSettings.beats=1./16;
+        shortSettings.time=0;
+        shortSettings.depth=1;
+        shortSettings.gridFrame=gridFrame;
+        shortSettings.phase=phase;
+        shortSettings.assignments=shortSettings.bands=0;
+        std::array<float,16384> output{};
+        for(unsigned frame=0;frame<output.size();++frame){
+            if(frame%quantum==0)require(sweep.prepare(shortSettings,frame),"Prepare short Mobius sweep");
+            float rightSample=0;
+            sweep.addReturn(output[frame],rightSample,0,0);
+        }
+        return output;
+    };
+    for(const auto rate:{44100.,48000.,96000.}){
+        const auto perSample=shortSweep(rate,1,0,0);
+        for(const auto quantum:{127u,128u,480u})
+            require(shortSweep(rate,quantum,0,0)==perSample,
+                    "Short Mobius octave handoff is independent of render block size");
+    }
+    require(shortSweep(44100,128,4096,.1625)==shortSweep(44100,1,4096,.1625),
+            "Short Mobius sweep is independent of render block size before and after the grid origin");
 }
 
 void vinylBrake() {
