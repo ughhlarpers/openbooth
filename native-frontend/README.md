@@ -78,6 +78,8 @@ Load a track and press PLAY: the chosen native output opens and waits for buffer
 
 Syzygy remembers the output device and listening setup in its local profile. If the chosen device is missing, connect it and use Refresh devices, or explicitly select a different output. Choosing Default system output follows the operating system's current default.
 
+Stopping local audio ends a held transport CUE locally. Press PLAY to reopen the output. A queued room launch keeps its original time when you reopen audio.
+
 ## Crossfader
 
 Source-engine previews put X-FADER along the bottom of the booth. Set each deck to Left, Thru or Right. Thru is the default and keeps that deck independent of the crossfader. Choose Sharp, Medium or Smooth beside the slider. The crossfader changes the programme and Beat FX sends while keeping the private CUE tap pre-fader. MIDI Learn can highlight the slider, curve and assignments. Reapply the DJM-A9 preset to add its six crossfader controls without replacing custom mappings. In a room the controls are available when all connected clients support them. An older client keeps the room compatible with the crossfader bypassed.
