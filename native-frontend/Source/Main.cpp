@@ -1059,13 +1059,18 @@ public:
             if(library.isVisible()){
                 libraryOpen=false;
                 resized();
-                return;
+            }else{
+                if(libraryNeedsDeckFocus()){
+                    const auto editing=std::find_if(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
+                    if(editing!=decks.end())focusDeck(static_cast<int>(editing-decks.begin()));
+                }
+                showLibrary();
             }
-            if(libraryNeedsDeckFocus()){
-                const auto editing=std::find_if(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
-                if(editing!=decks.end())focusDeck(static_cast<int>(editing-decks.begin()));
+            if(midiPicker.isVisible()){
+                midiPicker.hovered=-1;
+                midiPicker.repaint();
+                midiPicker.grabKeyboardFocus();
             }
-            showLibrary();
         };
         layoutButton.onClick=[this]{setSingleDeck(!singleDeck);};
         addChildComponent(deckFocus);
@@ -1707,14 +1712,16 @@ public:
             }};
             midiWindow=std::make_unique<MidiWindow>();midiPanel=new syzygy::MidiPanel();midiPanel->setLookAndFeel(&skin);midiPanel->pickControl=[this]{beginMidiPick();};midiPanel->router.emit=[this](const syzygy::MidiRouter::Event& event){midiAction(event);};midiWindow->setContentOwned(midiPanel,true);midiWindow->centreWithSize(900,570);}}
     void showMidi(){ensureMidiPanel();midiWindow->setVisible(true);midiWindow->toFront(true);}
-    void beginMidiPick(bool show=true){midiPicker.entries.clear();midiPicker.navigation={&layoutButton,&deckFocus,&fxButton};const auto add=[this](Component& c,const String& target){midiPicker.entries.push_back({&c,target});};
+    void beginMidiPick(bool show=true){midiPicker.entries.clear();midiPicker.navigation={&layoutButton,&deckFocus,&fxButton,&libraryButton};const auto add=[this](Component& c,const String& target){midiPicker.entries.push_back({&c,target});};
         for(size_t i=0;i<4;++i){auto& d=decks[i];auto& c=channels[i];midiPicker.navigation.push_back(&d.deckPanel);const auto deck="d"+String(static_cast<int>(i))+"@cdj-3000x:";const auto strip="mx@djm-a9:ch"+String(static_cast<int>(i))+".";add(d.syncButton,deck+"sync");add(d.masterButton,deck+"master");
             add(d.play,deck+"play");add(d.cueButton,deck+"cue");add(d.quantize,deck+"quantize");add(d.quantizeDivision,"midi:d"+String(static_cast<int>(i))+".quantize-division");add(mt[i],deck+"mastertempo");add(rate[i],deck+"tempo");add(tempoRange[i],deck+"temporange");add(tempoReset[i],deck+"temporeset");add(d.loop,deck+"reloop");add(d.loopHalf,"midi:d"+String(static_cast<int>(i))+".loop-half");add(d.loopTwice,"midi:d"+String(static_cast<int>(i))+".loop-double");add(d.minus,deck+"nudgeback");add(d.plus,deck+"nudgefwd");add(d.vinyl,deck+"jogmode/toggle");add(d.wave,deck+"jogtop");add(d.loopIn,deck+"loopin");add(d.loopOut,deck+"loopout");add(d.jumpBack,deck+"beatjumpl");add(d.jumpForward,deck+"beatjumpr");add(d.edit,deck+"screen/view=grid");add(d.grid.earlier,deck+"screen/grid=back");add(d.grid.later,deck+"screen/grid=forward");add(d.grid.reset,deck+"screen/grid=reset");
             const auto localTarget="midi:d"+String(static_cast<int>(i))+".";
+            add(d.usb,localTarget+"browse");
             add(d.autoLoop,localTarget+"auto-loop");add(d.loopSize,localTarget+"loop-size");
             add(d.jumpSize,localTarget+"jump-size");
             for(size_t h=0;h<8;++h)add(d.hot[h],deck+"hotcue"+String(static_cast<int>(h)));
             add(c.trim,strip+"trim");add(c.hi,strip+"eqHi");add(c.mid,strip+"eqMid");add(c.low,strip+"eqLo");add(c.filter,strip+"color");add(c.fader,strip+"fader");add(c.cue,strip+"cue");}
+        add(library.table,"midi:library.step");add(library.load,"midi:library.load");
         add(master,"control:master.gain");add(phonesLevel,"mx@djm-a9:hpa.level");add(phonesMix,"mx@djm-a9:hpa.mix");add(fx.effect,"mx@djm-a9:fx.select");add(fx.on,"mx@djm-a9:fx.onoff");add(fx.time,"mx@djm-a9:fx.time");add(fx.depth,"mx@djm-a9:fx.depth");add(fx.earlier,"mx@djm-a9:fx.beatl");add(fx.later,"mx@djm-a9:fx.beatr");add(fx.automatic,"mx@djm-a9:fx.autotap");add(fx.tap,"mx@djm-a9:fx.tap");
         for(size_t i=0;i<5;++i)add(fx.assign[i],i==4?"mx@djm-a9:fx.mst":"mx@djm-a9:fx.ch"+String(static_cast<int>(i)));
         add(fx.color.parameter,"mx@djm-a9:scfx.param");for(size_t i=0;i<fx.color.select.size();++i)add(fx.color.select[i],"mx@djm-a9:scfx."+String(syzygy::colorControlNames[i]));
@@ -1734,6 +1741,14 @@ public:
             if(b.getToggleState()!=desired){b.setToggleState(desired,dontSendNotification);if(b.onClick)b.onClick();}
         };
         if(e.target=="control:master.gain"){axis(master);return;}
+        if(e.target=="midi:library.step"){
+            if(e.kind=="rel"&&library.isVisible())library.stepSelection(e.value);
+            return;
+        }
+        if(e.target=="midi:library.load"){
+            if(down&&library.isVisible())library.loadSelected();
+            return;
+        }
         if(e.target.startsWith("d")&&e.target.contains("@cdj-3000x:")){const int i=e.target.substring(1,2).getIntValue();if(i<0||i>3)return;auto& d=decks[static_cast<size_t>(i)];const auto key=e.target.fromFirstOccurrenceOf(":",false,false);
             if(key=="jog/touch"){if(d.gridOpen||d.loopAdjust){midiJogTouch[static_cast<size_t>(i)]=down;if(up)midiGridAt[static_cast<size_t>(i)]=0;return;}if(down&&d.engineReady){midiJogTouch[static_cast<size_t>(i)]=true;d.jog.input(0,d.vinyl.getToggleState(),Time::getMillisecondCounterHiRes(),true);}else if(up){midiJogTouch[static_cast<size_t>(i)]=false;if(d.jog.external())d.jog.end(Time::getMillisecondCounterHiRes(),true);}return;}
             if(key=="jog"||key=="jogtop"){if(d.gridOpen||d.loopAdjust){if(up){midiGridAt[static_cast<size_t>(i)]=0;return;}if(e.kind=="rel"||e.kind=="speed"){const auto now=Time::getMillisecondCounterHiRes();auto& last=midiGridAt[static_cast<size_t>(i)];const bool first=last==0||now-last>300;const auto dt=last?jlimit(.001,.1,(now-last)/1000):.016;const auto delta=e.kind=="rel"?e.value*.001:e.value*.2*dt;last=now;
@@ -1762,6 +1777,7 @@ public:
             else if(key=="screen/view=grid")d.edit.onClick();else if(key=="screen/grid=back")d.grid.earlier.onClick();else if(key=="screen/grid=forward")d.grid.later.onClick();else if(key=="screen/grid=reset")d.grid.reset.onClick();
             else if(key.startsWith("hotcue")){const int slot=key.substring(6).getIntValue();if(slot>=0&&slot<8)d.activateHot(static_cast<size_t>(slot));}return;}
         if(e.target.startsWith("midi:d")){const auto i=static_cast<size_t>(e.target.substring(6,7).getIntValue());if(i>=4)return;auto& d=decks[i];const auto key=e.target.fromFirstOccurrenceOf(".",false,false);
+            if(key=="browse"){if(down&&d.onUsb)d.onUsb();return;}
             if(key=="quantize-division"){const int id=e.kind=="rel"?d.quantizeDivision.getSelectedId()+static_cast<int>(e.value):1+static_cast<int>(std::round(e.value*5));d.quantizeDivision.setSelectedId(jlimit(1,6,id),sendNotificationSync);return;}
             if(key=="jump-size"&&e.kind=="rel"){
                 auto& remainder=jumpEncoderRemainder[i];
@@ -3705,6 +3721,9 @@ public:
                 loads.push_back(root==booth->tempRoot&&deck==3?id:-1);
             };
             library.table.selectRow(1);
+            const bool returnHandled=static_cast<ListBox&>(library.table).keyPressed(KeyPress(KeyPress::returnKey));
+            const bool keyboardLoadsSelectedTrack=returnHandled&&loads==std::vector<int>{22};
+            loads.clear();
             library.search.setText("Beta",false);library.filter();library.loadSelected();
             const bool searchKeepsSelectedTrack=library.table.getSelectedRow()==0&&loads==std::vector<int>{22};
             SparseSet<int> selected;selected.addRange({0,1});const auto payload=library.getDragSourceDescription(selected);
@@ -3753,12 +3772,77 @@ public:
             auto& d=booth->decks[0];const auto generation=d.generation;d.playing=true;
             d.itemDropped({payload,&library.table,{20,20}});const bool protectedDeck=d.generation==generation&&booth->status.getText().startsWith("Pause this deck");d.playing=false;
             const bool invalid=!d.isInterestedInDragSource({"unrelated",&library.table,{}})&&library.getDragSourceDescription({}).isVoid();
+            syzygy::MidiRouter libraryMidi;
+            syzygy::MidiBinding stepBinding,loadBinding,browseBinding;
+            stepBinding.target="midi:library.step";stepBinding.source={1,0,30,0};
+            stepBinding.mode="relative-2c";stepBinding.sensitivity=.5;
+            loadBinding.target="midi:library.load";loadBinding.source={0,0,31,0};
+            browseBinding.target="midi:d0.browse";browseBinding.source={0,0,32,0};
+            libraryMidi.bind(stepBinding);libraryMidi.bind(loadBinding);libraryMidi.bind(browseBinding);
+            libraryMidi.emit=[booth](const auto& event){booth->midiAction(event);};
+            libraryMidi.layered=true;libraryMidi.layers={2,3};
+            libraryMidi.accept({0,0,32,127});libraryMidi.accept({0,0,32,0});
+            const bool midiBrowseFollowsBank=library.isVisible()&&library.target.getSelectedId()==3;
+            library.loadRequested=[&](File root,int id,int deck,String contentId){
+                loads.push_back(root==otherRoot&&deck==2&&contentId==(id==11?"alpha":"beta")?id:-1);
+            };
+            loads.clear();
+            library.table.selectRow(0);
+            libraryMidi.accept({1,0,30,1});
+            const bool fractionalStepWaits=library.table.getSelectedRow()==0;
+            libraryMidi.accept({1,0,30,1});
+            libraryMidi.accept({1,0,30,2});
+            const bool midiStepsAndClamps=fractionalStepWaits&&library.table.getSelectedRow()==1;
+            libraryMidi.accept({0,0,31,127});libraryMidi.accept({0,0,31,127});libraryMidi.accept({0,0,31,0});
+            const bool midiLoadsOnce=loads==std::vector<int>{22};
+            libraryMidi.accept({1,0,30,126});
+            const bool midiStepsBack=library.table.getSelectedRow()==0;
+            library.search.setText("Beta",false);library.filter();
+            libraryMidi.accept({0,0,31,127});libraryMidi.accept({0,0,31,0});
+            const bool midiCannotLoadFilteredOut=loads==std::vector<int>{22}&&library.table.getSelectedRow()==-1;
+            libraryMidi.accept({1,0,30,2});
+            const bool midiStartsAtFirstResult=library.table.getSelectedRow()==0;
+            library.drives.setSelectedId(1,dontSendNotification);
+            static_cast<ListBox&>(library.table).keyPressed(KeyPress(KeyPress::returnKey));
+            libraryMidi.accept({0,0,31,127});libraryMidi.accept({0,0,31,0});
+            const bool keyboardAndMidiRejectStaleSource=loads==std::vector<int>{22};
+            library.drives.setSelectedId(2,dontSendNotification);
+            booth->libraryButton.onClick();
+            libraryMidi.accept({0,0,31,127});libraryMidi.accept({0,0,31,0});
+            const bool midiCannotLoadHidden=loads==std::vector<int>{22}&&!library.isVisible();
+            library.loadRequested=realLoad;
+            booth->showLibrary();
+            auto& activeDeck=booth->decks[2];activeDeck.playing=true;
+            const auto playbackGeneration=activeDeck.generation;
+            libraryMidi.accept({0,0,31,127});libraryMidi.accept({0,0,31,0});
+            const bool midiProtectsPlayingDeck=activeDeck.generation==playbackGeneration
+                &&booth->status.getText().startsWith("Pause this deck");
+            activeDeck.playing=false;
+            booth->beginMidiPick(false);
+            const auto toolbarPoint=booth->getLocalArea(&booth->libraryButton,booth->libraryButton.getLocalBounds()).getCentre();
+            const auto tablePoint=booth->getLocalArea(&library.table,library.table.getLocalBounds()).getCentre();
+            const auto loadPoint=booth->getLocalArea(&library.load,library.load.getLocalBounds()).getCentre();
+            const auto highlighted=[&](Point<int> point,const String& target){
+                booth->midiPicker.hoverAt(point);
+                const auto entry=booth->midiPicker.hovered;
+                return entry>=0&&booth->midiPicker.entries[static_cast<size_t>(entry)].target==target;
+            };
+            const bool pickerHighlightsLibrary=!booth->midiPicker.hitTest(toolbarPoint.x,toolbarPoint.y)
+                &&highlighted(tablePoint,"midi:library.step")&&highlighted(loadPoint,"midi:library.load");
             const bool pass=routed&&calls==4&&highlight&&protectedDeck&&invalid&&static_cast<int>(payload["trackId"])==22
                 &&searchKeepsSelectedTrack&&searchClearsHiddenTrack&&playlistKeepsSelectedTrack&&playlistClearsHiddenTrack
                 &&refreshKeepsSelectedTrack&&catalogSwitchClearsSelection&&staleSourceLoadBlocked&&staleSourceDragBlocked
-                &&newSourceLoads&&newSourceDragValid;
+                &&newSourceLoads&&newSourceDragValid&&keyboardLoadsSelectedTrack&&midiBrowseFollowsBank
+                &&midiStepsAndClamps&&midiLoadsOnce&&midiStepsBack&&midiCannotLoadFilteredOut&&midiStartsAtFirstResult
+                &&keyboardAndMidiRejectStaleSource&&midiCannotLoadHidden&&midiProtectsPlayingDeck&&pickerHighlightsLibrary;
             syzygy::writeJson(output,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"scope","Native library selection, load and drag/drop component handlers"},
                 {"filteredTrackIdentity",static_cast<int>(payload["trackId"])==22},{"allFourDeckTargets",routed&&calls==4},{"highlightCleared",highlight},
+                {"keyboardLoadsSelectedTrack",keyboardLoadsSelectedTrack},
+                {"midiBrowseFollowsBank",midiBrowseFollowsBank},{"midiStepsAndClamps",midiStepsAndClamps},
+                {"midiLoadsOnce",midiLoadsOnce},{"midiStepsBack",midiStepsBack},{"midiCannotLoadFilteredOut",midiCannotLoadFilteredOut},
+                {"midiStartsAtFirstResult",midiStartsAtFirstResult},{"keyboardAndMidiRejectStaleSource",keyboardAndMidiRejectStaleSource},
+                {"midiCannotLoadHidden",midiCannotLoadHidden},{"midiProtectsPlayingDeck",midiProtectsPlayingDeck},
+                {"pickerHighlightsLibrary",pickerHighlightsLibrary},
                 {"searchKeepsSelectedTrack",searchKeepsSelectedTrack},{"searchClearsHiddenTrack",searchClearsHiddenTrack},
                 {"playlistKeepsSelectedTrack",playlistKeepsSelectedTrack},{"playlistClearsHiddenTrack",playlistClearsHiddenTrack},
                 {"refreshKeepsSelectedTrack",refreshKeepsSelectedTrack},{"catalogSwitchClearsSelection",catalogSwitchClearsSelection},
@@ -4076,7 +4160,7 @@ private:
                         else if(t=="ui-control"){if(auto* slider=booth->sharedSlider(m["path"].toString()))slider->setValue(m["value"],sendNotificationSync);}
                         else if(t=="control")booth->shared->control(m["path"].toString(),m["value"],m["at"].isVoid()?std::nullopt:std::optional<double>{static_cast<double>(m["at"])});
                         else if(t=="performance-ui"){booth->showPerformance();const auto action=m["action"].toString();if(action=="show-booth")booth->getTopLevelComponent()->setVisible(true);else if(action=="close")booth->performanceWindow->closeButtonPressed();else if(action=="snapshot"){FileOutputStream image(out.getSiblingFile(out.getFileNameWithoutExtension()+"-performance.png"));image.setPosition(0);image.truncate();PNGImageFormat().writeImageToStream(booth->performanceWindow->panel->createComponentSnapshot(booth->performanceWindow->panel->getLocalBounds()),image);}}
-                        else if(t=="library-ui"){const auto action=m["action"].toString();auto& browser=booth->library;if(action=="source"){booth->libraryOpen=true;browser.setVisible(true);booth->resized();browser.setRoots({File(m["root"].toString())});}else if(action=="select")browser.table.selectRow(m["row"]);else if(action=="load"){browser.target.setSelectedId(static_cast<int>(m["deck"])+1);browser.loadSelected();}else if(action=="drop")booth->decks[static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])))].itemDropped({m["payload"],&browser.table,{20,20}});else if(action=="show-window")booth->getTopLevelComponent()->setVisible(true);else if(action=="hide"){booth->libraryOpen=false;browser.setVisible(false);booth->resized();}else if(action=="show")booth->showLibrary();}
+                        else if(t=="library-ui"){const auto action=m["action"].toString();auto& browser=booth->library;if(action=="source"){booth->libraryOpen=true;browser.setVisible(true);booth->resized();browser.setRoots({File(m["root"].toString())});}else if(action=="select")browser.table.selectRow(m["row"]);else if(action=="load"||action=="return"){browser.target.setSelectedId(static_cast<int>(m["deck"])+1);if(action=="return")static_cast<ListBox&>(browser.table).keyPressed(KeyPress(KeyPress::returnKey));else browser.loadSelected();}else if(action=="drop")booth->decks[static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])))].itemDropped({m["payload"],&browser.table,{20,20}});else if(action=="show-window")booth->getTopLevelComponent()->setVisible(true);else if(action=="hide"){booth->libraryOpen=false;browser.setVisible(false);booth->resized();}else if(action=="show")booth->showLibrary();}
                         else if(t=="room-ui"){booth->showRoom();auto* p=booth->roomWindow->panel;const auto inputs=m["config"];if(inputs.isObject()){p->djName.setText(inputs["name"].toString(),false);p->service.setText(inputs["service"].toString(),false);p->roomCode.setText(inputs["code"].toString(),false);}const auto action=m["action"].toString();if(action=="host")p->host.onClick();else if(action=="join")p->join.onClick();else if(action=="leave")p->leave.onClick();else if(action=="close")booth->roomWindow->closeButtonPressed();else if(action=="snapshot"){FileOutputStream image(out.getSiblingFile(out.getFileNameWithoutExtension()+"-room.png"));PNGImageFormat().writeImageToStream(p->createComponentSnapshot(p->getLocalBounds()),image);}}
                         else if(t=="enter-room"){const bool ok=booth->enterRoom(m["config"]);if(!ok&&!static_cast<bool>(m["expectRejected"]))checks->errors.add("Room entry rejected");}
                         else if(t=="leave-room"){const bool ok=booth->leaveShared();if(!ok&&!static_cast<bool>(m["expectRejected"]))checks->errors.add("Leave Room rejected");}

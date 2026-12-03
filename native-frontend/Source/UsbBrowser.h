@@ -14,6 +14,7 @@ inline bool isUsbTrackDrag(const juce::var& value){
 }
 class UsbBrowser final : public juce::Component, public juce::TableListBoxModel {
     juce::File catalogueSource;
+    double encoderRemainder=0;
 public:
     juce::ComboBox drives,playlists,target;
     juce::TextEditor search;
@@ -32,8 +33,13 @@ public:
     std::function<void(juce::File)> openRequested;
     std::function<void(juce::File,int,int,juce::String)> loadRequested;
     UsbBrowser(){for(auto* c:std::initializer_list<juce::Component*>{&drives,&playlists,&target,&search,&refresh,&choose,&load,&status,&table})addAndMakeVisible(c);
-        table.setModel(this);table.setMultipleSelectionEnabled(false);table.setTooltip("Drag a track onto a paused deck, or double-click to load the selected target");auto& h=table.getHeader();h.addColumn("TITLE",1,280);h.addColumn("ARTIST",2,200);h.addColumn("BPM",3,75);h.addColumn("KEY",4,60);
+        table.setModel(this);table.setMultipleSelectionEnabled(false);table.setTooltip("Enter or double-click to load. Drag a track onto a paused deck.");auto& h=table.getHeader();h.addColumn("TITLE",1,280);h.addColumn("ARTIST",2,200);h.addColumn("BPM",3,75);h.addColumn("KEY",4,60);
         search.setTextToShowWhenEmpty("Search library tracks...",juce::Colours::grey);search.onTextChange=[this]{filter();};
+        search.onReturnKey=[this]{
+            if(!search.hasKeyboardFocus(false)||!catalogueMatches(selectedSource())||getNumRows()==0)return;
+            if(table.getSelectedRow()<0)table.selectRow(0);
+            table.grabKeyboardFocus();
+        };
         target.addItemList({"DECK A","DECK B","DECK C","DECK D"},1);target.setSelectedId(1);
         refresh.onClick=[this]{if(refreshRequested)refreshRequested();};load.onClick=[this]{loadSelected();};choose.setTooltip("Locate your Rekordbox collection (master.db)");choose.onClick=[this]{if(chooseRequested)chooseRequested();};
         drives.onChange=[this]{const auto source=selectedSource();if(source!=juce::File{}&&openRequested)openRequested(source);};
@@ -104,6 +110,7 @@ public:
             playlists.addItem(name,i+2);}
         playlists.setSelectedId(1,juce::dontSendNotification);if(selectedPlaylist.isNotEmpty())if(auto* lists=catalog["playlists"].getArray())for(int i=0;i<lists->size();++i)if((*lists)[i]["contentId"].toString()==selectedPlaylist)playlists.setSelectedId(i+2,juce::dontSendNotification);filter();if(selectedTrack.isNotEmpty())if(auto* tracks=catalog["tracks"].getArray())for(int i=0;i<getNumRows();++i)if((*tracks)[visible[static_cast<size_t>(i)]]["contentId"].toString()==selectedTrack)table.selectRow(i);}
     void filter(){
+        encoderRemainder=0;
         // A table row is a position in the filtered view, not a track identity.
         const int previousRow=table.getSelectedRow();
         const int selectedIndex=previousRow>=0&&previousRow<getNumRows()?visible[static_cast<size_t>(previousRow)]:-1;
@@ -133,7 +140,22 @@ public:
         const auto& t=(*tracks)[visible[static_cast<size_t>(row)]];const char* key=column==1?"title":column==2?"artist":column==3?"bpm":"key";
         const auto text=column==3?juce::String(static_cast<double>(t[key]),2):t[key].toString();
         g.setColour(juce::Colour(0xffdedfe2));g.drawText(text,5,0,width-10,height,juce::Justification::centredLeft);}
-    void cellDoubleClicked(int,int,const juce::MouseEvent&)override{loadSelected();}
+    void cellDoubleClicked(int row,int,const juce::MouseEvent&)override{loadRow(row);}
+    void returnKeyPressed(int row)override{loadRow(row);}
+    void visibilityChanged()override{encoderRemainder=0;}
+    void stepSelection(double delta){
+        const auto count=getNumRows();
+        if(count==0||!catalogueMatches(selectedSource())||!std::isfinite(delta))return;
+        const double limit=count;
+        const double accumulated=encoderRemainder+juce::jlimit(-limit,limit,delta);
+        const auto whole=std::trunc(accumulated);
+        encoderRemainder=accumulated-whole;
+        if(whole==0)return;
+        const auto selected=table.getSelectedRow();
+        const auto start=selected>=0?selected:whole>0?-1:count;
+        const auto row=static_cast<int>(juce::jlimit(0.0,limit-1.0,start+whole));
+        table.selectRow(row);
+    }
     juce::var getDragSourceDescription(const juce::SparseSet<int>& selected)override{
         auto* tracks=catalog["tracks"].getArray();
         // The source selector updates immediately, while its callback and
@@ -148,11 +170,15 @@ public:
         return isUsbTrackDrag(value)?value:juce::var{};
     }
     bool mayDragToExternalWindows()const override{return false;}
-    void loadSelected(){auto* tracks=catalog["tracks"].getArray();const int row=table.getSelectedRow();
-        if(tracks&&row>=0&&row<getNumRows()&&catalogueMatches(selectedSource())&&loadRequested){
+    void loadSelected(){loadRow(table.getSelectedRow());}
+private:
+    void loadRow(int row){auto* tracks=catalog["tracks"].getArray();
+        const int deck=target.getSelectedId()-1;
+        if(tracks&&row>=0&&row<getNumRows()&&deck>=0&&deck<4&&catalogueMatches(selectedSource())&&loadRequested){
             const auto& track=(*tracks)[visible[static_cast<size_t>(row)]];
-            loadRequested(catalogueSource,track["id"],target.getSelectedId()-1,track["contentId"].toString());
+            loadRequested(catalogueSource,track["id"],deck,track["contentId"].toString());
         }}
+public:
     void resized()override{const bool compact=getHeight()<140;auto r=getLocalBounds().reduced(5,compact?2:5);
         auto top=r.removeFromTop(compact?26:30);drives.setBounds(top.removeFromLeft(210).reduced(2));refresh.setBounds(top.removeFromLeft(80).reduced(2));choose.setBounds(top.removeFromLeft(80).reduced(2));
         playlists.setBounds(top.removeFromLeft(200).reduced(2));target.setBounds(top.removeFromRight(100).reduced(2));load.setBounds(top.removeFromRight(130).reduced(2));search.setBounds(top.reduced(2));
