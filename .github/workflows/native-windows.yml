@@ -178,6 +178,11 @@ jobs:
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           python native-frontend/tools/mixed-room-acceptance.py delayed-relay --exe "$exe" --out ci-evidence/delayed-relay
           exit $LASTEXITCODE
+      - name: Verify quantized hot-cue timing over delayed relay
+        run: |
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          python native-frontend/tools/quantized-hot-acceptance.py --exe "$exe" --out ci-evidence/delayed-hot-cues --source-software --delayed-relay
+          exit $LASTEXITCODE
       - name: Verify recorded shared mixer EQ, faders and Echo
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
@@ -261,6 +266,7 @@ jobs:
             ci-evidence/delayed-relay/result.json
             ci-evidence/delayed-relay/host/result.json
             ci-evidence/delayed-relay/guest/result.json
+            ci-evidence/delayed-hot-cues/result.json
             ci-evidence/shared-cues/result.json
             ci-evidence/shared-mixer/result.json
             ci-evidence/shared-replacement/result.json
