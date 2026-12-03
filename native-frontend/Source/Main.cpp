@@ -372,7 +372,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             hot[i].setTooltip("Set or trigger cue; Ctrl replaces at playhead; Shift deletes");hot[i].onClick=[this,i]{
                 const auto modifiers=ModifierKeys::getCurrentModifiersRealtime();
                 activateHot(i,modifiers.isCtrlDown(),modifiers.isShiftDown());};}
-        unload.onClick=[this]{if(jog.active())return;pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();retryTransfer.setVisible(false);loadError.clear();metadata.setTooltip({});wave.endGesture();++generation;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();if(onUnload)onUnload();track.reset();playing=false;cueHeld=cueWasPlaying=false;engineReady=false;wave.clearWaveData();overview.clearWaveData();
+        unload.onClick=[this]{if(jog.active())return;pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();metadata.setTooltip({});wave.endGesture();++generation;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();if(onUnload)onUnload();track.reset();playing=false;cueHeld=cueWasPlaying=false;engineReady=false;wave.clearWaveData();overview.clearWaveData();
             wave.duration=overview.duration=0;wave.hotCues={};overview.hotCues={};hotLoopEnds={};hotLabels={};applyCuePoint(0);settingGrid=true;grid.setGrid({});settingGrid=false;grid.setEnabled(false);metadata.setText({},dontSendNotification);wave.loopActive=false;wave.status=syzygy::Waveform::dropHint;play.setButtonText("PLAY");title.setText("No track loaded",dontSendNotification);
             cue.setRange(0,1);cue.setValue(0,dontSendNotification);repaint();};
     }
@@ -497,7 +497,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     void applyLoopState(const var& state){if(!syzygy::validLoopState(state))return;wave.loopActive=state["active"];hasLoop=state["hasLoop"];wave.loopStart=state["start"];wave.loopEnd=state["end"];loopBeats=state["beats"];if(!wave.loopActive)loopAdjust=0;
         wave.loopInMark=state["pending"].isVoid()?std::nullopt:std::optional<double>{static_cast<double>(state["pending"])};overview.loopInMark=wave.loopInMark;overview.loopStart=wave.loopStart;overview.loopEnd=wave.loopEnd;overview.loopActive=wave.loopActive;refreshLoopButtons();wave.repaint();overview.repaint();}
     void sendLoop(String kind="edit"){if(wave.loopActive)hasLoop=true;else loopAdjust=0;refreshLoopButtons();overview.loopStart=wave.loopStart;overview.loopEnd=wave.loopEnd;overview.loopActive=wave.loopActive;overview.loopInMark=wave.loopInMark;wave.repaint();overview.repaint();if(onLoop)onLoop(kind);}
-    void show(std::shared_ptr<Track> value){pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();retryTransfer.setVisible(false);loadError.clear();wave.status.clear();wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);track=std::move(value);playing=false;cueHeld=cueWasPlaying=false;applyCuePoint(track->grid.origin>=0&&track->grid.origin<track->duration?track->grid.origin:0.);wave.loopActive=false;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();refreshLoopButtons();unload.setEnabled(true);load.setEnabled(true);usb.setEnabled(true);
+    void show(std::shared_ptr<Track> value){pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();wave.status.clear();wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);track=std::move(value);playing=false;cueHeld=cueWasPlaying=false;applyCuePoint(track->grid.origin>=0&&track->grid.origin<track->duration?track->grid.origin:0.);wave.loopActive=false;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();refreshLoopButtons();unload.setEnabled(true);load.setEnabled(true);usb.setEnabled(true);
         grid.setEnabled(true);
         hotColors={Colour(0xffe7463d),Colour(0xfff28c32),Colour(0xffffd85a),Colour(0xfff2e9c8),Colour(0xff5db1d1),Colour(0xff3567ad),Colour(0xff65528d),Colour(0xff4e8b78)};
         for(auto& h:hot)h.setTooltip("Set or trigger cue; Ctrl replaces at playhead; Shift deletes");
@@ -524,14 +524,25 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         g.setColour(color);g.drawFittedText(playing?"Pause this deck before loading":("Release to load: "+draggedTitle),box.reduced(8),Justification::centredLeft,1);
     }
     void paint(Graphics& g)override{g.setColour(Colour(0xff16181a));g.fillRoundedRectangle(getLocalBounds().toFloat(),5);g.setColour(Colour(0xff35383c));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(.5f),5,1);}
-    void resized()override{auto r=getLocalBounds().reduced(8);const bool compact=getHeight()<320;auto header=r.removeFromTop(compact?20:23);badge.setBounds(header.removeFromLeft(22));masterButton.setBounds(header.removeFromRight(64).reduced(1));syncButton.setBounds(header.removeFromRight(48).reduced(1));title.setBounds(header);metadata.setBounds(r.removeFromTop(compact?17:20));
+    void showTransferRetry(bool visible) {
+        if (retryTransfer.isVisible()==visible) return;
+        retryTransfer.setVisible(visible);
+        resized();
+    }
+    void resized()override{auto r=getLocalBounds().reduced(8);const bool compact=getHeight()<320;auto header=r.removeFromTop(compact?20:23);badge.setBounds(header.removeFromLeft(22));masterButton.setBounds(header.removeFromRight(64).reduced(1));syncButton.setBounds(header.removeFromRight(48).reduced(1));title.setBounds(header);
+        auto statusRow=r.removeFromTop(compact?17:20);
+        if (retryTransfer.isVisible()) {
+            retryTransfer.setBounds(statusRow.removeFromRight(jmin(126,statusRow.getWidth())).reduced(0,1));
+            statusRow.removeFromRight(4);
+        }
+        metadata.setBounds(statusRow);
         cue.setVisible(!compact);cueLabel.setVisible(!compact);if(!compact){auto position=r.removeFromBottom(25);cueLabel.setBounds(position.removeFromLeft(65));cue.setBounds(position);}
         auto transportRow=r.removeFromBottom(27);const int available=transportRow.getWidth();const double scale=std::min(1.,available/486.);const auto put=[&](Component& c,int width){c.setBounds(transportRow.removeFromLeft(static_cast<int>(width*scale)).reduced(1));};load.setButtonText("FILE");unload.setButtonText("EJECT");put(load,44);put(usb,38);put(unload,44);put(play,54);put(cueButton,44);put(edit,44);put(minus,28);put(plus,28);put(vinyl,58);put(jumpBack,28);put(jumpSize,48);put(jumpForward,28);
         auto hotRow=r.removeFromBottom(26);const double hotScale=std::min(1.,hotRow.getWidth()/555.);const auto hotPut=[&](Component& c,int width){c.setBounds(hotRow.removeFromLeft(static_cast<int>(width*hotScale)).reduced(1));};for(auto& b:hot)hotPut(b,24);
         hotPut(loopIn,32);hotPut(loopOut,32);hotPut(loop,58);hotPut(loopSize,72);hotPut(loopHalf,25);hotPut(loopTwice,25);hotPut(quantize,44);quantizeDivision.setBounds(hotRow.reduced(1));
         if(gridOpen)grid.setBounds(r.removeFromBottom(53));
         const int overviewHeight=compact?(gridOpen&&getHeight()<220?12:getHeight()<178?14:22):30;
-        overview.setBounds(r.removeFromBottom(overviewHeight).reduced(0,2));wave.setBounds(r.reduced(0,3));retryTransfer.setBounds(wave.getX()+8,wave.getBottom()-32,jmin(150,wave.getWidth()-16),24);retryTransfer.toFront(false);
+        overview.setBounds(r.removeFromBottom(overviewHeight).reduced(0,2));wave.setBounds(r.reduced(0,3));
     }
 };
 struct Job : ThreadPoolJob {
@@ -851,7 +862,7 @@ public:
         const auto cancellation=cancelled[index]=std::make_shared<std::atomic_bool>(false);
         auto& d=decks[index];const auto token=++d.generation;
         if(!sharedTrackMode()){soloImported[index]=false;soloLoopStages[index].clear();d.playbackRate=d.nominalRate=rate[index].getValue();soloTimeline.reset(static_cast<int>(index),token,0,d.playbackRate);soloProjectedAt[index]=0;}
-        d.pendingAnalysis.reset();d.analysisInFlight=true;d.analysisError.clear();d.retryTransfer.setVisible(false);d.grid.setEnabled(false);
+        d.pendingAnalysis.reset();d.analysisInFlight=true;d.analysisError.clear();d.showTransferRetry(false);d.grid.setEnabled(false);
         d.wave.status="Preparing track in background...";d.wave.clearWaveData();d.overview.clearWaveData();d.wave.hotCues={};d.overview.hotCues={};d.hotLoopEnds={};d.wave.duration=d.overview.duration=0;d.track.reset();d.refreshHot();d.setPosition(0);d.repaint();
         const auto root=tempRoot;
         preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),index,token,file,root,cancellation,preparation,usbRoot,usbId,contentId]()mutable {
@@ -2329,6 +2340,7 @@ public:
                 const std::array<Component*,9> toolbar{&booth->heading,&booth->programmeButton,&booth->recordButton,&booth->midiButton,&booth->fxButton,&booth->layoutButton,&booth->audioSettingsButton,&booth->libraryButton,&booth->audioSummary};
                 bool valid=true;for(size_t i=0;i<toolbar.size();++i){valid&=booth->getLocalBounds().contains(toolbar[i]->getBounds())&&!toolbar[i]->getBounds().isEmpty();for(size_t j=i+1;j<toolbar.size();++j)valid&=!toolbar[i]->getBounds().intersects(toolbar[j]->getBounds());}
                 int minFaderHeight=booth->channels[0].fader.getHeight();
+                bool retryPlacement=true;
                 for(size_t i=0;i<(single?1u:4u);++i){auto& d=booth->decks[i];auto& c=booth->channels[i];valid&=d.wave.getHeight()>=20&&c.fader.getHeight()>=32&&d.getLocalBounds().contains(d.wave.getBounds())&&c.getLocalBounds().contains(c.fader.getBounds());
                     minFaderHeight=juce::jmin(minFaderHeight,c.fader.getHeight());
                     valid&=c.meter.getHeight()==c.fader.getHeight()&&!c.fader.getBounds().intersects(c.meter.getBounds());
@@ -2338,7 +2350,17 @@ public:
                         valid&=footer[x]->isVisible()&&booth->getLocalBounds().contains(footer[x]->getBounds())&&!footer[x]->getBounds().isEmpty();
                         for(size_t y=x+1;y<footer.size();++y)valid&=!footer[x]->getBounds().intersects(footer[y]->getBounds());
                     }
-                    for(auto* component:std::initializer_list<Component*>{&d.title,&d.metadata,&d.hot[0],&d.hot[7],&d.play,&d.loopSize,&d.edit,&d.overview,&d.minus,&d.plus,&d.vinyl,&d.loopIn,&d.loopOut,&d.jumpBack,&d.jumpForward,&d.jumpSize})valid&=d.getLocalBounds().contains(component->getBounds());}
+                    for(auto* component:std::initializer_list<Component*>{&d.title,&d.metadata,&d.hot[0],&d.hot[7],&d.play,&d.loopSize,&d.edit,&d.overview,&d.minus,&d.plus,&d.vinyl,&d.loopIn,&d.loopOut,&d.jumpBack,&d.jumpForward,&d.jumpSize})valid&=d.getLocalBounds().contains(component->getBounds());
+                    const auto fullStatus=d.metadata.getBounds();
+                    d.showTransferRetry(true);
+                    const auto retry=d.retryTransfer.getBounds();
+                    retryPlacement&=d.retryTransfer.isVisible()&&retry.getWidth()>=100&&retry.getHeight()>=15
+                        &&fullStatus.contains(retry)&&!d.metadata.getBounds().intersects(retry)
+                        &&!d.wave.getBounds().intersects(retry)&&!d.play.getBounds().intersects(retry);
+                    d.showTransferRetry(false);
+                    retryPlacement&=d.metadata.getBounds()==fullStatus;
+                }
+                valid&=retryPlacement;
                 valid&=booth->getLocalBounds().contains(booth->library.getBounds())&&booth->getLocalBounds().contains(booth->outputDevice.getBounds());
                 if(booth->library.isVisible()){
                     const auto& table=booth->library.table;
@@ -2349,7 +2371,7 @@ public:
                     const auto snapshot=grid?out.withFileExtension("png"):out.getSiblingFile(out.getFileNameWithoutExtension()+"-library-fx.png");
                     FileOutputStream png(snapshot);PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
                 }
-                pass&=valid;rows.add(syzygy::object({{"fx",effects},{"width",size.x},{"height",size.y},{"single",single},{"grid",grid},{"pass",valid},{"waveHeight",booth->decks[0].wave.getHeight()},{"faderHeight",minFaderHeight}}));
+                pass&=valid;rows.add(syzygy::object({{"fx",effects},{"width",size.x},{"height",size.y},{"single",single},{"grid",grid},{"pass",valid},{"waveHeight",booth->decks[0].wave.getHeight()},{"faderHeight",minFaderHeight},{"retryPlacement",retryPlacement}}));
             }
             auto& deck=booth->decks[0];
             deck.wave.status.clear();

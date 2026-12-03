@@ -9,9 +9,12 @@ p.add_argument('--exe',required=True,type=pathlib.Path)
 p.add_argument('--out',required=True,type=pathlib.Path)
 p.add_argument('--source-software',action='store_true')
 p.add_argument('--direct',action='store_true',help='Require direct peers in the source software test, with loopback signaling and no STUN')
+p.add_argument('--retry-transfer',action='store_true',help='Interrupt and retry the first transfer in the source software test')
 p.add_argument('--mp3-encoder',type=pathlib.Path,help='Use this FFmpeg executable to encode the synthetic first track for a compressed-audio run')
 a=p.parse_args()
 if a.direct and not a.source_software:p.error('--direct requires --source-software')
+if a.retry_transfer and not a.source_software:p.error('--retry-transfer requires --source-software')
+retry_transfer=a.retry_transfer
 exe=a.exe.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
 source=out/'native-analysis-track.wav';data=array.array('h')
 for i in range(24000*24):
@@ -144,7 +147,21 @@ try:
  if direct:
   confirm_direct('beforeTransfer')
   transfer_before=local_service_traffic()
+ if retry_transfer:
+  command('b',{'t':'simulate-receive-failure','deck':0})
+  wait(lambda:report('b')['commandId']==len(commands['b']))
  command('a',{'t':'load','deck':0,'source':str(source)})
+ if retry_transfer:
+  wait(lambda:deck('b')['retryVisible'] and 'Interrupted receiving fixture' in deck('b')['status'])
+  evidence['failedFirstTransfer']=deck('b')
+  journal_keys=('deckFacts','cueFacts','gridFacts')
+  journals={key:state('b')[key] for key in journal_keys}
+  command('b',{'t':'capture-booth'})
+  wait(lambda:(out/'b-booth.png').is_file() and report('b')['commandId']==len(commands['b']))
+  command('b',{'t':'retry-transfer','deck':0})
+  wait(lambda:deck('b')['ready'] and not deck('b')['retryVisible'])
+  assert all(state('b')[key]==journals[key] for key in journal_keys)
+  evidence['retriedFirstTransfer']=deck('b')
  wait(lambda:deck('a')['ready'] and deck('b')['ready'] and deck('a')['identity']==deck('b')['identity']==identity,20)
  a,b=deck('a'),deck('b');assert a['analysisWorker'] and not b['analysisWorker'] and b['sharedAnalysis'],(a,b)
  assert a['analysisHash']==b['analysisHash'] and a['waveBytes']==b['waveBytes']>0 and a['gridBpm']==b['gridBpm']>0 and a['gridOrigin']==b['gridOrigin'] and b['gridBpm']!=90,(a,b)
@@ -265,6 +282,8 @@ try:
  if source!=reference:
   result['firstTrackFormat']='MP3'
   result['firstTrackSHA256']=identity
+ if retry_transfer:
+  result['checks'].append('transfer failure exposes Retry and recovery preserves shared journals')
  (out/'events.json').write_text(json.dumps(evidence,indent=2))
  (out/'result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
 except Exception as e:
