@@ -183,6 +183,35 @@ def main():
         assert report['gridBpm'] == 0 and digest(cached) == original
         rows.append({'case': 'legitimate-silence-reused-without-invented-grid', 'status': 'PASS'})
 
+        # The decode probe swaps only its private copy between hashing and decoding.
+        original_inputs = digest(source), digest(silent)
+        change_report = root / 'changed-during-decode.json'
+        changed = subprocess.run([str(exe), '--decode-file-test', str(source), str(change_report), str(silent)],
+                                 capture_output=True, timeout=25,
+                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        report = json.loads(change_report.read_text(encoding='utf-8'))
+        assert changed.returncode == 1 and report['status'] == 'FAIL' and report['audioDeviceOpened'] is False
+        assert report['message'] == 'Audio file changed while loading. Select it again.', report
+        assert not change_report.with_suffix('.f32').exists() and not list(root.glob('decode-test-*'))
+        assert original_inputs == (digest(source), digest(silent))
+        rows.append({'case': 'decode-rejects-same-size-same-mtime-file-replacement', 'status': 'PASS'})
+
+        same_path = root / 'same-path.wav'
+        shutil.copyfile(source, same_path)
+        profile = root / 'clean-profile'
+        report = capture('same-path-before', same_path, profile)
+        assert report['cacheHit'] is True and abs(report['gridBpm'] - 120) < .01
+        stamp = same_path.stat()
+        swap = same_path.with_suffix('.replacement')
+        shutil.copyfile(silent, swap)
+        os.utime(swap, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        os.replace(swap, same_path)
+        assert same_path.stat().st_size == stamp.st_size and same_path.stat().st_mtime_ns == stamp.st_mtime_ns
+        report = capture('same-path-after', same_path, profile)
+        assert report['cacheHit'] is False and report['analysisWorkerInvoked'] is True and report['gridBpm'] == 0
+        assert cache_path(same_path, profile).exists()
+        rows.append({'case': 'same-path-replacement-misses-old-analysis-cache', 'status': 'PASS'})
+
         for name, rate, bpm, intro, duration, break_at in (
             ('low-rate-beats', 8000, 120, 5.125, 32, None),
             ('48k-beats', 48000, 120, .125, 32, None),
