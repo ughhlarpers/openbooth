@@ -7,8 +7,10 @@ import argparse,array,hashlib,json,math,os,pathlib,struct,subprocess,time,wave
 p=argparse.ArgumentParser();p.add_argument('--exe',required=True,type=pathlib.Path);p.add_argument('--out',required=True,type=pathlib.Path)
 p.add_argument('--source-software',action='store_true',help='Use the compiled-in engine with no physical audio device')
 p.add_argument('--relay',action='store_true',help='Disable native direct peers in the local software-audio room')
+p.add_argument('--verify-private-cue',action='store_true',help='Measure the private software bus and verify it stays out of programme recordings')
 a=p.parse_args();exe=a.exe.resolve(strict=True);out=a.out.resolve()
-if a.relay and not a.source_software:p.error('--relay requires --source-software')
+if (a.relay or a.verify_private_cue) and not a.source_software:
+ p.error('--relay and --verify-private-cue require --source-software')
 if a.source_software and exe.with_name('syzygy-engine-x64.exe').exists():p.error('Use an isolated source-only runtime')
 out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
 expected_path='relay' if a.relay else 'direct'
@@ -88,6 +90,34 @@ def programme(label,names):
  for n in names:assert report(n)['capturedAudio']['finite'] and report(n)['capturedAudio']['rms']>.005
  capture(label,names)
 
+
+def verify_private_cue(names):
+ for n in names:command(n,dict(t='monitor',field='mix',value=0),ack=False)
+ command('a',dict(t='ui-control',path='ch0.fader',value=0))
+ wait(lambda:same_control('ch0.fader',0,names),'muted programme channel with private CUE')
+ time.sleep(.22)
+ for n in names:command(n,dict(t='capture-phones-peak'))
+ peaks={n:report(n)['capturedAudio']['phonesPeak'] for n in names}
+ assert peaks['a']>.01 and all(peaks[n]<1e-6 for n in names if n!='a'),peaks
+ programme('mutedDeckPrivateCue',names)
+ command('a',dict(t='monitor',field='cue',deck=0,on=False))
+ time.sleep(.12)
+ command('a',dict(t='capture-phones-peak'))
+ off=report('a')['capturedAudio']['phonesPeak']
+ assert off<1e-6,off
+ command('a',dict(t='ui-control',path='ch0.fader',value=.5))
+ wait(lambda:same_control('ch0.fader',.5,names),'restore shared fader')
+ return dict(active=peaks,afterCueOff=off)
+
+
+def tone_amplitude(stereo,channel,frequency):
+ signal=stereo[channel::2]
+ step=math.tau*frequency/48000
+ real=math.fsum(v*math.cos(i*step) for i,v in enumerate(signal))
+ imaginary=math.fsum(v*math.sin(i*step) for i,v in enumerate(signal))
+ return 2*math.hypot(real,imaginary)/len(signal)
+
+
 try:
  service=subprocess.Popen([str(exe.parent/'node.exe'),str(root/'native-frontend/tools/room-test-service.mjs'),'--four-dj'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(out/'service.log').open('w'),creationflags=subprocess.CREATE_NO_WINDOW)
  url=json.loads(service.stdout.readline())['url'];launch('a','host');code=state('a')['room']
@@ -124,6 +154,7 @@ try:
  capture('sharedEditsPrivateMonitoringValues',names)
  for i,n in enumerate(names):command(n,dict(t='quantize',deck=i,on=False));command(n,dict(t='play',deck=i))
  wait(lambda:all(all(d['nativePlaying'] for d in report(n)['decks']) for n in names),'four playing decks');command('d',dict(t='hot',deck=0,slot=0));wait(lambda:all(deck(n)['rawPosition']>=6. for n in names),'fourth DJ shared hot-cue trigger');time.sleep(.8);alignment('steadyFourClients',names);programme('fourIndependentProgrammeCaptures',names)
+ cue_bus=verify_private_cue(names) if a.verify_private_cue else None
  command('d',dict(t='reconnect'));wait(lambda:state('d')['phase']=='reconnecting','reconnect starts');wait(lambda:all(state(n)['compatiblePeers']==3 and state(n)['clockSettled'] and state(n)['transportPath']==expected_path for n in names),'four-peer recovery');time.sleep(.8);alignment('reconnectedFourClients',names);capture('reconnectRetainsState',names)
  command('a',dict(t='disconnect'));survivors=list('bcd');wait(lambda:all(state(n)['authority']=='bbbb' and state(n)['compatiblePeers']==2 for n in survivors),'host succession')
  launch('e','join',code);names=list('bcde');wait(lambda:all(all(d['ready'] and d['nativePlaying'] for d in report(n)['decks']) and state(n)['compatiblePeers']==3 and state(n)['clockSettled'] and state(n)['transportPath']==expected_path for n in names),'replacement fourth DJ cached source recovery',30)
@@ -134,6 +165,9 @@ try:
   assert not r['errors'] and r['mainsPeak']==0
   if a.source_software:assert r['sourceSoftware'] is True and r['audioDeviceOpened'] is False and r['engineSimulation'] is False
  window_rms={label:{} for label in programme_windows}
+ cue_tones={}
+ if a.verify_private_cue:
+  for n in clients:command(n,dict(t='finish-probe'),ack=False)
  for n,proc in clients.items():
   assert proc.wait(timeout=110)==0
   r=report(n);assert r['status']=='CAPTURED' and r['recordingReport']['status']=='PASS' and r['recordingReport']['droppedFrames']==0
@@ -149,8 +183,17 @@ try:
    rms=[math.sqrt(math.fsum(v*v for v in stereo[channel::2])/(end-begin)) for channel in range(2)]
    assert min(rms)>.005,(label,n,rms)
    window_rms[label][n]=rms
+   if a.verify_private_cue and label in ('fourIndependentProgrammeCaptures','mutedDeckPrivateCue'):
+    cue_tones.setdefault(n,{})[label]=dict(
+        deckA=[tone_amplitude(stereo,0,220),tone_amplitude(stereo,1,330)],
+        deckB=[tone_amplitude(stereo,0,330),tone_amplitude(stereo,1,440)])
+ if a.verify_private_cue:
+  for n,tones in cue_tones.items():
+   opened,muted=tones['fourIndependentProgrammeCaptures'],tones['mutedDeckPrivateCue']
+   assert min(opened['deckA'])>.01 and min(muted['deckB'])>.01,(n,tones)
+   assert all(after<before*.01 for before,after in zip(opened['deckA'],muted['deckA'])),(n,tones)
  assert [hashlib.sha256(s.read_bytes()).hexdigest() for s in sources]==digests
- (out/'result.json').write_text(json.dumps(dict(status='PASS',checks=list(evidence),alignmentMaxMs={k:max(max(r['differenceMs']) for r in rows) for k,rows in alignments.items()},recordings=len(clients),programmeWindowRms=window_rms,transport=expected_path,sourceSoftware=a.source_software,scope='Four simultaneous native Windows booths on one PC; four-deck transfer/playback, common-time native feedback, independent recordings, host succession and replacement. Software audio without physical devices.' if a.source_software else 'Four simultaneous native Windows booths on one PC; native test output with muted mains. No listening or hardware acceptance.'),indent=2));print('ALL PASS',flush=True)
+ (out/'result.json').write_text(json.dumps(dict(status='PASS',checks=list(evidence),alignmentMaxMs={k:max(max(r['differenceMs']) for r in rows) for k,rows in alignments.items()},recordings=len(clients),programmeWindowRms=window_rms,privateCueBus=cue_bus,privateCueProgrammeTones=cue_tones,transport=expected_path,sourceSoftware=a.source_software,scope='Four simultaneous native Windows booths on one PC; four-deck transfer/playback, common-time native feedback, independent recordings, host succession and replacement. Software audio without physical devices.' if a.source_software else 'Four simultaneous native Windows booths on one PC; native test output with muted mains. No listening or hardware acceptance.'),indent=2));print('ALL PASS',flush=True)
 except Exception as error:
  (out/'result.json').write_text(json.dumps(dict(status='FAIL',error=str(error),checks=list(evidence)),indent=2));raise
 finally:

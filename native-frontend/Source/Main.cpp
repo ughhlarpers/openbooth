@@ -3652,6 +3652,14 @@ private:
                         else if(t=="native-place")booth->engine.command(syzygy::object({{"t","transport"},{"deck",m["deck"]},{"pos",m["pos"]},{"rate",1.},{"playing",true},{"immediate",false},{"seamless",false},{"releaseJog",m["releaseJog"].isVoid()?var(true):m["releaseJog"]},{"at_ns",m["at_ns"].isVoid()?var(booth->engine.nowNs()+static_cast<int64>(static_cast<double>(m["delayMs"])*1e6)):m["at_ns"]}}));
                         else if(t=="servo-fault"){const auto i=static_cast<size_t>(jlimit(0,3,static_cast<int>(m["deck"])));booth->displayAnchors[i].valid=false;const auto observed=booth->engine.snapshot().decks[i];const auto at=booth->engine.nowNs();const auto pos=observed.pos+(at-observed.hostNs)*1e-9*booth->decks[i].playbackRate*booth->sharedServo[i].policy.clockTrim;booth->engine.command(syzygy::object({{"t","transport"},{"deck",static_cast<int>(i)},{"pos",pos+static_cast<double>(m["offset"])},{"at_ns",at},{"rate",booth->decks[i].playbackRate},{"playing",booth->decks[i].playing},{"immediate",false},{"seamless",false},{"releaseJog",false}}));}
                         else if(t=="servo-clock-step")booth->shared->lastClockStepPerf=syzygy::SharedSession::localNow();
+                       #if defined(SYZYGY_SOURCE_ONLY)
+                        else if(t=="capture-phones-peak"&&config["sourceSoftware"]==var(true))
+                            checks->capturedAudio=syzygy::object({{"phonesPeak",booth->engine.sourcePhonesPeak()}});
+                       #endif
+                        else if(t=="finish-probe"&&deviceFree){
+                            checks->finishing=true;
+                            booth->finishRecording();
+                        }
                         else if(t=="begin-capture")booth->engine.beginProgrammeCapture();
                         else if(t=="finish-capture"){const auto data=booth->engine.programmeCapture();if(m["save"].isBool()&&static_cast<bool>(m["save"])){FileOutputStream raw(out.getSiblingFile(out.getFileNameWithoutExtension()+"-capture.f32"));raw.setPosition(0);raw.truncate();for(float v:data)raw.writeFloat(v);}double sum=0,energy=0;bool finite=true;for(float v:data){sum+=v;energy+=v*v;finite&=std::isfinite(v);}const double mean=data.empty()?0:sum/data.size();checks->capturedAudio=syzygy::object({{"channels",1},{"sampleRate",booth->engine.snapshot().rate},{"scope","Diagnostic mono programme-left; stereo is in the recording"},{"frames",static_cast<int>(data.size())},{"finite",finite},{"mean",mean},{"rms",data.empty()?0:std::sqrt(energy/data.size())},{"acRms",data.empty()?0:std::sqrt(std::max(0.,energy/data.size()-mean*mean))}});}
                         else if(t=="native-jog")booth->engine.command(syzygy::object({{"t","jog"},{"deck",m["deck"]},{"active",m["active"]},{"scratch",m["scratch"]},{"hand",m["hand"]},{"deadStop",m["deadStop"]}}),static_cast<double>(m["delayMs"])*.001);
