@@ -33,7 +33,7 @@ class IdentityDigestMapTests(unittest.TestCase):
 
     def test_digest_map_values_are_ignored_but_keys_and_other_fields_are_scanned(self):
         evidence = {
-            'sourceFiles': {'allowed/track.js': DIGEST, 'malformed/track.js': LABEL + '-not-a-digest'},
+            'sourceFiles': {'allowed/track.js': DIGEST, 'malformed/track.js': LABEL + '-not-a-digest', 'newline/track.js': DIGEST + '\n'},
             'files': {'allowed/track.js': DIGEST, LABEL + '/track.js': CLEAN, 'allowed/upper.js': DIGEST.upper()},
             'analysisWorkerSHA256': DIGEST,
             'stage': LABEL + ' build',
@@ -51,6 +51,7 @@ class IdentityDigestMapTests(unittest.TestCase):
         files = {row['file'] for row in data['matches']}
         self.assertIn('files.' + LABEL + '/track.js', fields)
         self.assertIn('sourceFiles.malformed/track.js', fields)
+        self.assertIn('sourceFiles.newline/track.js', fields)
         self.assertIn('analysisWorkerSHA256', fields)
         self.assertIn('stage', fields)
         self.assertIn('notes.txt', files)
