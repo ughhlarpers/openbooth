@@ -25,6 +25,11 @@ if mac and (not a.source_only or a.redist or not a.juce_license or not a.node_li
  p.error('macOS requires --source-only, --juce-license and --node-license')
 crt_files=required_windows_crt(a.redist.resolve()) if a.redist else ()
 node_source=a.node.resolve()
+if mac:
+ node_license=a.node_license.resolve()
+ allowed={node_source.parent/'LICENSE',node_source.parent.parent/'LICENSE'}
+ if node_license not in allowed:
+  p.error('--node-license must be LICENSE from the same Node distribution as --node')
 try:
  node_version=subprocess.check_output([str(node_source),'--input-type=module','-e',
   "import {DatabaseSync} from 'node:sqlite'; new DatabaseSync(':memory:').close(); console.log(process.versions.node);"],

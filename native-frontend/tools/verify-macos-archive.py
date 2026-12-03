@@ -1,5 +1,5 @@
 """Verify a macOS archive's runtime identities, architectures and licenses."""
-import argparse, hashlib, json, pathlib, stat, struct, sys, zipfile
+import argparse, collections, hashlib, json, pathlib, stat, struct, sys, zipfile
 
 CPU = {0x0100000c: "arm64", 0x01000007: "x86_64", 0x0000000c: "arm", 0x00000007: "x86"}
 
@@ -55,7 +55,10 @@ def main():
     try:
         with zipfile.ZipFile(args.archive) as archive:
             assert archive.testzip() is None, "corrupt archive member"
-            names = set(archive.namelist())
+            entries = archive.namelist()
+            duplicates = [name for name, count in collections.Counter(entries).items() if count > 1]
+            assert not duplicates, "duplicate archive entry: " + duplicates[0]
+            names = set(entries)
             for name in runtime + licenses:
                 assert name in names, "missing required file: " + name
             for name in licenses:
@@ -64,6 +67,15 @@ def main():
             manifest = json.loads(archive.read(manifest_name))
             assert manifest.get("engineMode") == "source-only", "unexpected engine mode"
             assert manifest.get("chromium") is False, "Chromium runtime must not be bundled"
+            required_manifest = [
+                "Contents/MacOS/Syzygy Native Preview",
+                "Contents/MacOS/node",
+                "Contents/Resources/Network/vendor/rtc/node_modules/@node-datachannel/" + rtc_dir + "/node_datachannel.node",
+                "Contents/Resources/JUCE-LICENSE.md",
+                "Contents/Resources/NODE-LICENSE.txt",
+            ]
+            for name in required_manifest:
+                assert name in manifest["files"], "required file missing from manifest: " + name
             for name, expected in manifest["files"].items():
                 assert hashlib.sha256(archive.read(args.app + "/" + name)).hexdigest() == expected, name
             for name in ("MacOS/Syzygy Native Preview", "MacOS/node"):
@@ -78,6 +90,8 @@ def main():
                 assert isinstance(pin.get("integrity"), str) and pin["integrity"].startswith("sha512-"), f"invalid {key} native peer integrity pin"
             peer = json.loads(archive.read(prefix + "Resources/Network/vendor/rtc/node_modules/node-datachannel/package.json"))
             assert peer.get("version") == lock["version"], "bundled native peer version differs from the lock"
+            binding = json.loads(archive.read(prefix + "Resources/Network/vendor/rtc/node_modules/@node-datachannel/" + rtc_dir + "/package.json"))
+            assert binding.get("version") == lock["version"], "selected native binding version differs from the lock"
             assert manifest.get("nodeVersion", "").split(".")[0] == "24", "unexpected Node version evidence"
             checks = {
                 "MacOS/Syzygy Native Preview": args.arch,
@@ -92,7 +106,8 @@ def main():
             result.update(status="PASS", filesVerified=len(manifest["files"]),
                           licenses=[pathlib.PurePosixPath(name).name for name in licenses],
                           architectures=architectures,
-                          rtcVersion=lock["version"], nodeVersion=manifest.get("nodeVersion"))
+                          rtcVersion=lock["version"], bindingVersion=binding.get("version"),
+                          nodeVersion=manifest.get("nodeVersion"))
     except Exception as error:
         result["error"] = str(error)
         if args.report:
