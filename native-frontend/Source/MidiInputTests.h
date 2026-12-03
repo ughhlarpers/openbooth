@@ -423,6 +423,35 @@ struct MidiInputTests {
               a.cueHeld&&a.playing&&booth.channels[0].fader.getValue()==levelBeforeLearn);
         send("left",{0,0,6,0});
         check("Original input releases its CUE after learning",!a.cueHeld&&!a.playing);
+
+        const auto savedProfile=panel.profileFile;
+        const auto originalMappings=juce::JSON::toString(panel.router.save());
+        const auto savedBytes=savedProfile.loadFileAsString();
+        const auto eqBefore=booth.channels[0].hi.getValue();
+        send("left",{0,0,6,127});
+        panel.chooseTarget("mx@djm-a9:ch0.eqHi");
+        panel.profileFile=savedProfile.getChildFile("cannot-write-beneath-profile.json");
+        send("mixer",{1,0,7,127});
+        panel.profileFile=savedProfile;
+        check("MIDI Learn shows the save failure and keeps the old mapping",
+              panel.learning==0&&panel.status.getText().contains("Could not create MIDI profile folder")
+              &&juce::JSON::toString(panel.router.save())==originalMappings
+              &&savedProfile.loadFileAsString()==savedBytes);
+        send("mixer",{1,0,7,42});
+        check("A failed learn leaves the old control live and the other player's CUE held",
+              a.cueHeld&&a.playing&&std::abs(booth.channels[0].fader.getValue()-42./127)<.001
+              &&booth.channels[0].hi.getValue()==eqBefore);
+        panel.chooseTarget("mx@djm-a9:ch0.eqHi");
+        send("mixer",{1,0,7,127});
+        check("Successful retry reports the mapping without moving the knob",
+              panel.status.getText().startsWith("Mapped:")&&booth.channels[0].hi.getValue()==eqBefore);
+        send("mixer",{1,0,7,127});
+        check("The retried binding now drives EQ while CUE remains held",
+              a.cueHeld&&a.playing&&booth.channels[0].hi.getValue()==1);
+        {MidiPanel reloaded;check("The retried binding persists across opening a new panel",
+                                 juce::JSON::toString(reloaded.router.save())==juce::JSON::toString(panel.router.save()));}
+        check("Restore channel fader mapping for the remaining tests",learn(3,"mixer","mx@djm-a9:ch0.fader",1,7));
+        send("left",{0,0,6,0});
         select(1);
         send("left",{0,0,6,127});
         panel.pick.onClick();
