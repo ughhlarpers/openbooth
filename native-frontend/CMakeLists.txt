@@ -41,7 +41,7 @@ if(MSVC)
   target_compile_options(SyzygyNative PRIVATE /utf-8)
 endif()
 
-option(SYZYGY_SOURCE_ONLY "Build the desktop with the source-built audio engine" OFF)
+option(SYZYGY_SOURCE_ONLY "Build the desktop with the source-built audio engine" ON)
 if(SYZYGY_SOURCE_ONLY)
   target_sources(SyzygyNative PRIVATE Engine/FiniteRenderer.cpp)
   target_compile_definitions(SyzygyNative PRIVATE SYZYGY_SOURCE_ONLY=1)

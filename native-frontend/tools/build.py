@@ -1,4 +1,4 @@
-"""Build the native migration candidate; never replace the Electron baseline."""
+"""Build the standalone Syzygy desktop."""
 import argparse, hashlib, json, pathlib, shutil, subprocess, sys
 from network_runtime import prepare_macos_rtc, stage_network
 from windows_runtime import required_windows_crt
@@ -7,20 +7,21 @@ NATIVE=pathlib.Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser()
 p.add_argument('--juce',required=True,type=pathlib.Path)
 p.add_argument('--cmake',default='cmake')
-runtime=p.add_mutually_exclusive_group(required=True)
-runtime.add_argument('--engine',type=pathlib.Path)
-runtime.add_argument('--source-only',action='store_true',help='Build the desktop with source audio and no legacy engine executable')
+runtime=p.add_mutually_exclusive_group()
+runtime.add_argument('--engine',type=pathlib.Path,help='Build the Windows compatibility app with the pinned engine executable')
+runtime.add_argument('--source-only',action='store_true',help='Build with the source audio engine (the default)')
 p.add_argument('--node',required=True,type=pathlib.Path)
 p.add_argument('--redist',type=pathlib.Path,help='Optional Microsoft VC143 x64 CRT directory for app-local runtime DLLs')
 p.add_argument('--build',required=True,type=pathlib.Path)
 p.add_argument('--policy-tests',action='store_true',help='Also build the separate non-shipping policy test executable')
 p.add_argument('--source-policy',type=pathlib.Path,help='Identity policy for release archives and legacy-engine builds. Used by default when available.')
 a=p.parse_args(); build=a.build.resolve()
+source_only=a.engine is None
 mac=sys.platform=='darwin'
 if not mac and sys.platform!='win32':
  raise SystemExit('The native desktop builder supports Windows and macOS')
-if mac and (not a.source_only or a.redist):
- p.error('macOS requires --source-only and supports no Windows redistributables')
+if mac and (not source_only or a.redist):
+ p.error('macOS supports the source audio engine and does not accept --engine or --redist')
 crt_files=required_windows_crt(a.redist.resolve()) if a.redist else ()
 node_source=a.node.resolve()
 try:
@@ -35,8 +36,8 @@ product_dir=build/'SyzygyNative_artefacts'/'Release'
 package=product_dir/'Syzygy Native Preview.app' if mac else product_dir
 runtime_dir=package/'Contents'/'MacOS' if mac else package
 output=package/'Contents'/'Resources' if mac else package
-if not mac and a.source_only and (output/'syzygy-engine-x64.exe').exists():
- raise SystemExit('Choose a clean build path without a legacy engine for --source-only')
+if not mac and source_only and (output/'syzygy-engine-x64.exe').exists():
+ raise SystemExit('Choose a clean build path without a legacy engine for a source build')
 
 default_policy=NATIVE.parent/'provenance/product-identity-policy.json'
 policy=a.source_policy
@@ -71,7 +72,7 @@ if a.engine and engine_hash!='b51973375012e3370bdcbfa638c4898dae86e36ec43b34300f
  raise SystemExit('Refusing to bundle a changed native engine')
 generator=['-G','Xcode','-DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO'] if mac else ['-G','Visual Studio 17 2022','-A','x64']
 subprocess.run([a.cmake,'-S',str(NATIVE),'-B',str(build),
- *generator,f'-DJUCE_SOURCE_DIR={a.juce.resolve()}',f'-DSYZYGY_SOURCE_ONLY={"ON" if a.source_only else "OFF"}'],check=True)
+ *generator,f'-DJUCE_SOURCE_DIR={a.juce.resolve()}',f'-DSYZYGY_SOURCE_ONLY={"ON" if source_only else "OFF"}'],check=True)
 subprocess.run([a.cmake,'--build',str(build),'--config','Release','--parallel','4','--target','SyzygyNative',*(['SyzygyPolicyTests'] if a.policy_tests else [])],check=True)
 if mac:
  executable=runtime_dir/'Syzygy Native Preview'
@@ -99,8 +100,8 @@ worker=(NATIVE/'Library/analysis-worker.cjs').read_text(encoding='utf-8')
 (output/'build-evidence.json').write_text(json.dumps({'nativeJUCE':True,'chromium':False,
  'nodeVersion':node_version,
  'juceCommit':subprocess.check_output(['git','-C',str(a.juce),'rev-parse','HEAD'],text=True).strip(),
- 'engineMode':'source-only' if a.source_only else 'pinned-live','engineSHA256':engine_hash,'analysisWorkerSHA256':hashlib.sha256(worker.encode()).hexdigest(),
+ 'engineMode':'source-only' if source_only else 'pinned-live','engineSHA256':engine_hash,'analysisWorkerSHA256':hashlib.sha256(worker.encode()).hexdigest(),
  'sourceFiles':sources,'sourceIdentity':source_identity,
- 'stage':'native desktop with the source-built audio engine and JUCE device output; physical audio acceptance pending' if a.source_only else 'native audio diagnostics checkpoint 0.10.1: fixed-size engine starvation/lost-time/stretch counters and explicit stereo quality evidence; native syncui-18/service 21, runtime DSP/clock/servo unchanged. Known held-scratch DC and stereo nudge quality remain open',
+ 'stage':'native desktop with the source-built audio engine and JUCE device output; physical audio acceptance pending' if source_only else 'native audio diagnostics checkpoint 0.10.1: fixed-size engine starvation/lost-time/stretch counters and explicit stereo quality evidence; native syncui-18/service 21, runtime DSP/clock/servo unchanged. Known held-scratch DC and stereo nudge quality remain open',
  'files':{f.relative_to(package).as_posix():hashlib.sha256(f.read_bytes()).hexdigest() for f in package.rglob('*') if f.is_file() and f.name!='build-evidence.json'}},indent=2),encoding='utf-8')
 print(package)

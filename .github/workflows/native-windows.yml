@@ -39,7 +39,7 @@ jobs:
           $node = (Get-Command node.exe).Source
           node --input-type=module -e "import {DatabaseSync} from 'node:sqlite'; new DatabaseSync(':memory:').close();"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python native-frontend/tools/build.py --source-only --juce ci-juce --node "$node" --build ci-native --policy-tests
+          python native-frontend/tools/build.py --juce ci-juce --node "$node" --build ci-native --policy-tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $app = 'ci-native/SyzygyNative_artefacts/Release'
           $evidence = Get-Content "$app/build-evidence.json" -Raw | ConvertFrom-Json
