@@ -990,6 +990,7 @@ public:
     Label status, heading;
     // Keep read-only library/device work independent of long preparation jobs.
     ThreadPool jobs{1};
+    ThreadPool outputScanJobs{1};
     ThreadPool preparationJobs{1};
     ThreadPool analysisJobs{1};
     ThreadPool saves{1};
@@ -1233,6 +1234,7 @@ public:
         for(auto& flag:cancelled)if(flag)flag->store(true);
         for(auto& deck:decks)deck.cancelActiveAnalysis();
         for(size_t i=0;i<4;++i)cancelLoadPreflight(i);
+        outputScanJobs.removeAllJobs(true,190000);
         recordingJobs.removeAllJobs(true,190000);engine.recorder.stop();preparationJobs.removeAllJobs(true,190000);analysisJobs.removeAllJobs(true,190000);jobs.removeAllJobs(true,190000);const auto wait=Time::getMillisecondCounter();while(saves.getNumJobs()>0&&Time::getMillisecondCounter()-wait<2000)Thread::sleep(5);saves.removeAllJobs(true,2000);setLookAndFeel(nullptr);
         // This generated application-owned directory is the only recursive target.
         if(tempRoot.getParentDirectory()==File::getSpecialLocation(File::tempDirectory)&&tempRoot.getFileName().startsWith("SyzygyNative-")&&!tempRoot.isSymbolicLink())tempRoot.deleteRecursively();
@@ -2130,15 +2132,28 @@ public:
             outputDevice.setSelectedId(unavailableId,dontSendNotification);
         }
     }
-    void scanOutputs(){if(scanningOutputs)return;scanningOutputs=true;refreshDevice.setButtonText("Refreshing...");refreshAudioSummary();jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),scan=outputScannerForTest]{
-      #if defined(SYZYGY_SOURCE_ONLY)
-        const auto names=scan?scan():syzygy::LiveEngine::sourceDeviceNames();
-      #else
-        const auto names=scan?scan():syzygy::outputDevices();
-      #endif
-        MessageManager::callAsync([safe,names]{if(!safe)return;
-        safe->outputNames=names;safe->updateOutputChoices();safe->scanningOutputs=false;
-        safe->refreshDevice.setButtonText("Refresh devices");safe->refreshAudioSummary();});}),true);}
+    void scanOutputs(){
+        if(scanningOutputs)return;
+        scanningOutputs=true;
+        refreshDevice.setButtonText("Refreshing...");
+        refreshAudioSummary();
+        // A stalled library read must not delay recovering an audio output.
+        outputScanJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),scan=outputScannerForTest]{
+           #if defined(SYZYGY_SOURCE_ONLY)
+            const auto names=scan?scan():syzygy::LiveEngine::sourceDeviceNames();
+           #else
+            const auto names=scan?scan():syzygy::outputDevices();
+           #endif
+            MessageManager::callAsync([safe,names]{
+                if(!safe)return;
+                safe->outputNames=names;
+                safe->updateOutputChoices();
+                safe->scanningOutputs=false;
+                safe->refreshDevice.setButtonText("Refresh devices");
+                safe->refreshAudioSummary();
+            });
+        }),true);
+    }
    #if defined(SYZYGY_SOURCE_ONLY)
     bool startSourceSoftware(bool testRoom=false,bool measuredCallback=false){
         ++audioEpoch;
@@ -2621,6 +2636,16 @@ public:
             const String action=args[2],wanted="Fixture USB Interface",other="Fixture Laptop Speakers";
             bool pass=false,missingBlocked=false,reconnected=false,defaultAllowed=false;
             if(action=="refresh"){
+                struct LibraryWorkerGate{
+                    std::atomic<bool> waiting{false};
+                    WaitableEvent release;
+                };
+                auto libraryGate=std::make_shared<LibraryWorkerGate>();
+                booth->jobs.addJob(new Job([libraryGate]{
+                    libraryGate->waiting=true;
+                    libraryGate->release.wait(5000);
+                    libraryGate->waiting=false;
+                }),true);
                 booth->audioPreferences.device=wanted;
                 booth->outputNames={wanted};
                 booth->updateOutputChoices();
@@ -2630,7 +2655,7 @@ public:
                 auto checks=std::make_shared<RefreshChecks>();
                 const auto deadline=Time::getMillisecondCounterHiRes()+2000;
                 testTimer=std::make_unique<CallbackTimer>();
-                testTimer->action=[this,booth,out,wanted,other,checks,deadline]{
+                testTimer->action=[this,booth,out,wanted,other,checks,deadline,libraryGate]{
                     const bool selected=booth->outputDevice.getText()==wanted&&booth->audioPreferences.device==wanted;
                     if(!checks->newOutput&&!booth->scanningOutputs&&booth->outputNames.contains(other)){
                         checks->newOutput=selected;
@@ -2644,10 +2669,12 @@ public:
                         &&!booth->outputNames.contains(other)&&selected;
                     if(!refreshedOnReopen&&Time::getMillisecondCounterHiRes()<deadline)return;
                     testTimer->stopTimer();
-                    const bool ok=refreshedOnReopen&&checks->visibleDidNotRefresh;
+                    const bool libraryWorkerHeld=libraryGate->waiting.load();
+                    libraryGate->release.signal();
+                    const bool ok=refreshedOnReopen&&checks->visibleDidNotRefresh&&libraryWorkerHeld;
                     syzygy::writeJson(out,syzygy::object({{"status",ok?"PASS":"FAIL"},{"newOutputVisible",checks->newOutput},
                         {"visiblePanelDidNotRescan",checks->visibleDidNotRefresh},{"removedOutputGoneOnReopen",refreshedOnReopen},
-                        {"savedOutputRetained",selected},{"audioDeviceOpened",false}}));
+                        {"savedOutputRetained",selected},{"libraryWorkerHeld",libraryWorkerHeld},{"audioDeviceOpened",false}}));
                     if(!ok)setApplicationReturnValue(1);
                     quit();
                 };
