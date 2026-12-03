@@ -14,6 +14,8 @@ Use LIBRARY to open or close the browser and make more room for the decks. At sh
 
 If the local room helper stops, the Room panel shows the failure. Use **Back to Solo** to keep the loaded decks and recording, then open a new room when the decks are paused.
 
+If the signaling connection stops responding, Syzygy reconnects to the same room while the local audio engine continues playing. The Room panel shows the connection status.
+
 Offline Solo grid edits take effect as you make them. Reloading the same audio uses the latest grid while Syzygy saves it in the background. These edits are stored in the Syzygy profile.
 
 Use the large LEVEL knob at the top of a mixer channel to set its level. Double-click for full level. Existing channel fader MIDI mappings operate the same level control.
