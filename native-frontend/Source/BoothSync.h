@@ -16,15 +16,21 @@ std::optional<double> Booth::quantizedPlacementAt(const syzygy::SyncPolicy& poli
     const auto i=static_cast<size_t>(policy.master);
     const auto& masterDeck=decks[i];
     const auto& grid=masterDeck.grid.value;
-    // Variable spacing needs a linear projection of the master playhead.
-    // Keep the established deadline basis during loops, jogs and pending transport.
+    // A jog or pending master event can change the path after this deadline
+    // is authored. Use the established basis while that path is unsettled.
     if(!grid.variable||grid.beats.size()<2||!policy.decks[i].playing||policy.decks[i].held
-        ||masterDeck.wave.loopActive||masterDeck.jog.active()||sharedJogBusy(i))return policy.scheduleAt(mode);
-    const bool loopPending=sharedTrackMode()
-        ? static_cast<bool>(shared->timelines.loopAt(policy.master,policy.now)["active"])
-            ||static_cast<bool>(shared->timelines.loop(policy.master)["active"])
-        : !soloLoopStages[i].empty();
-    return policy.scheduleAt(mode,loopPending?nullptr:&grid);
+        ||masterDeck.jog.active()||sharedJogBusy(i))return policy.scheduleAt(mode);
+    std::optional<syzygy::SyncLoopBounds> loop;
+    if(sharedTrackMode()){
+        const auto latest=shared->timelines.loop(policy.master);
+        if(latest.isObject()&&static_cast<double>(latest["at"])>policy.now)return policy.scheduleAt(mode);
+        const auto current=shared->timelines.loopAt(policy.master,policy.now);
+        if(static_cast<bool>(current["active"]))loop=syzygy::SyncLoopBounds{current["start"],current["end"]};
+    }else{
+        if(!soloLoopStages[i].empty())return policy.scheduleAt(mode);
+        if(masterDeck.wave.loopActive)loop=syzygy::SyncLoopBounds{masterDeck.wave.loopStart,masterDeck.wave.loopEnd};
+    }
+    return policy.scheduleAt(mode,&grid,loop);
 }
 bool Booth::applySoloManual(size_t i,const syzygy::SyncPlacement& placement,const var& geometry){
     if(i>=4||sharedTrackMode()||!audioReady||!decks[i].engineReady||(!geometry.isVoid()&&!syzygy::validLoopState(geometry)))return false;

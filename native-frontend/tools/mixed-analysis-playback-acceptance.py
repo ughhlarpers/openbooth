@@ -295,7 +295,7 @@ def main():
                 anchor = master["transportAtNow"]
                 result["variableQuantize"] = {}
 
-                def verify_placement(label, target):
+                def verify_placement(label, target, loop=None):
                     def placement(report):
                         return next((fact for fact in report["session"]["deckFacts"]
                                      if fact["deck"] == 1 and fact["t"] == "deck-loop"
@@ -305,11 +305,21 @@ def main():
                     remote = wait_for(lambda: placement(a.report()), f"{label} delivered")
                     assert own == remote
                     projected = anchor["pos"] + (own["at"] - anchor["at"]) * .001 * anchor["rate"]
-                    boundary = min((beat["timeSec"] for beat in beats), key=lambda point: abs(point-projected))
-                    evidence = dict(projectedMasterSeconds=projected, nearestBeatSeconds=boundary,
+                    audible = projected
+                    choices = [beat["timeSec"] for beat in beats]
+                    if loop:
+                        start, end = loop
+                        assert projected >= end
+                        length = end - start
+                        phase = (projected - start) % length
+                        audible = start if length - phase < 1e-7 else start + phase
+                        choices = [point for point in choices[::4] if start <= point < end]
+                    boundary = min(choices, key=lambda point: abs(point-audible))
+                    evidence = dict(projectedMasterSeconds=projected, audibleMasterSeconds=audible,
+                                    nearestBeatSeconds=boundary,
                                     deadline=own["at"], resolvedTargetSeconds=target)
                     result["variableQuantize"][label] = evidence
-                    assert abs(projected - boundary) < 1e-6, evidence
+                    assert abs(audible - boundary) < 1e-6, evidence
                     wait_for(lambda: both(lambda r: r["decks"][1]["nativePlaying"] and
                                           target <= r["decks"][1]["rawPosition"] < target + 1.),
                              f"both native decks apply {label}")
@@ -321,6 +331,20 @@ def main():
                 wait_for(lambda: both(lambda r: r["decks"][1]["cueA"] == 36.), "hot cue installed")
                 b.command(t="hot", deck=1, slot=0)
                 verify_placement("hot cue", 36.)
+                start, end = change_at, change_at + 1.25
+                a.command(t="loop-edit", deck=0,
+                          state=dict(active=True, hasLoop=True, start=start, end=end, beats=5./3, pending=None),
+                          placement=dict(pos=start + .375, rate=1., playing=True))
+                wait_for(lambda: both(lambda r: r["decks"][0]["loop"]["active"] and
+                                      end + .25 < r["decks"][0]["rawPosition"] < end + 2.5 and
+                                      start <= r["decks"][0]["renderedPosition"] < end),
+                         "master audibly wraps an irregular loop")
+                anchor = b.report()["decks"][0]["transportAtNow"]
+                assert anchor["pos"] == start + .375
+                b.command(t="quantize", deck=1, on=True, division=5)
+                wait_for(lambda: b.report()["commandId"] == len(b.commands), "bar quantize enabled")
+                b.command(t="seek", deck=1, position=42.)
+                verify_placement("bar seek across master loop wrap", 42., (start, end))
             metrics = {}
             for booth in booths:
                 rows = [row for row in samples if row["client"] == booth.name]
