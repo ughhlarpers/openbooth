@@ -372,6 +372,46 @@ struct MidiInputTests {
             passed&=ok;
             checks.add(object({{"case",label},{"status",ok?"PASS":"FAIL"}}));
         };
+        juce::Array<juce::MidiDeviceInfo> noInputs;
+        panel.setDeviceChoices(noInputs);
+        check("Empty MIDI input list explains no devices",
+              panel.device.getNumItems()==0
+              &&panel.device.getTextWhenNothingSelected()=="No MIDI inputs detected"
+              &&panel.device.getTextWhenNoChoicesAvailable()=="No MIDI inputs detected"
+              &&!panel.connect.isEnabled());
+        juce::Array<juce::MidiDeviceInfo> available;
+        available.add({"CDJ-3000","left"});
+        available.add({"DJM-A9","mixer"});
+        panel.setDeviceChoices(available);
+        check("Available MIDI inputs wait for an explicit selection",
+              panel.device.getNumItems()==2
+              &&panel.device.getSelectedId()==0
+              &&panel.device.getTextWhenNothingSelected()=="Select MIDI input"
+              &&!panel.connect.isEnabled());
+        panel.device.setSelectedId(2,juce::dontSendNotification);
+        panel.device.onChange();
+        check("Selected MIDI input enables CONNECT",
+              panel.device.getSelectedId()==2&&panel.connect.isEnabled());
+        auto rescanned=available;
+        rescanned.add({"CDJ-3000","right"});
+        panel.setDeviceChoices(rescanned);
+        check("Rescan retains the selected MIDI input",
+              panel.device.getSelectedId()==2&&panel.selectedPort()=="mixer");
+        panel.device.clear(juce::dontSendNotification);
+        panel.devices.clear();
+        panel.reconnectInputs.clear();
+        panel.reconnectInputs.add({"Remembered controller","remembered-port"});
+        juce::Array<juce::MidiDeviceInfo> pending;
+        pending.add({"Remembered controller (waiting for reconnect)","remembered-port"});
+        panel.setDeviceChoices(pending);
+        check("Pending reconnect selects a remembered input",
+              panel.device.getSelectedId()==1
+              &&panel.connect.getButtonText()=="CANCEL RECONNECT"
+              &&panel.connect.isEnabled());
+        panel.device.clear(juce::dontSendNotification);
+        panel.devices.clear();
+        panel.reconnectInputs.clear();
+        panel.device.onChange();
         const auto simulatedPort=[&](const juce::String& id,const juce::String& name){
             panel.devices.add({name,id});
             const int index=panel.devices.size();
