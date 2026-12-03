@@ -2,6 +2,7 @@
 
 import argparse
 import importlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -89,11 +90,13 @@ def main():
             assert stopped["decks"][0]["nativePlaying"] and stopped["recording"]
             assert stopped["decks"][0]["nativeTrackId"] == before["decks"][0]["nativeTrackId"]
 
+            leave_started=time.monotonic()
             guest.command(t="room-ui", action="leave")
             solo = probe.wait_for(lambda: (r if (r := read(guest))["session"]["phase"] == "offline" else None),
                                   "Back to Solo")
+            leave_ms=(time.monotonic()-leave_started)*1000
             evidence["solo"] = solo
-            assert solo["roomPanel"]["hostEnabled"] and solo["recording"] and solo["decks"][0]["nativePlaying"]
+            assert solo["roomPanel"]["connection"] == "Offline Solo" and solo["roomPanel"]["hostEnabled"] and solo["recording"] and solo["decks"][0]["nativePlaying"]
             assert solo["decks"][0]["nativeTrackId"] == before["decks"][0]["nativeTrackId"]
             assert solo["decks"][0]["cueBank"] == before["decks"][0]["cueBank"]
             assert solo["privateCue"] == before["privateCue"]
@@ -101,6 +104,13 @@ def main():
             evidence["transferAfterSolo"] = {"root": str(transfer_root), "files": [str(p.relative_to(transfer_root)) for p in solo_transfer_files]}
             assert not solo_transfer_files, f"transfer files survived Back to Solo: {solo_transfer_files}"
             assert cache_sentinel.read_bytes() == sentinel_bytes
+            quarantine_dirs=[p for p in guest_temp.glob("shared-transfers-failed-*") if p.is_dir()]
+            if quarantine_dirs:
+                probe.wait_for(lambda: not any(p.exists() for p in quarantine_dirs), "quarantine cleanup", 8)
+            assert not any(p.exists() for p in quarantine_dirs)
+            evidence["leave"]={"elapsedMs":leave_ms,"messageLoop":solo.get("messageLoop"),
+                "quarantineDirs":[str(p) for p in quarantine_dirs],
+                "cacheSentinelScope":"presence/bytes only; does not prove cache usability"}
             guest.command(t="seek", deck=0, position=8.0)
             probe.wait_for(lambda: abs(read(guest)["decks"][0]["position"] - 8.0) < .5 and
                            read(guest)["decks"][0]["nativePlaying"], "Solo seek after helper loss")
@@ -116,13 +126,26 @@ def main():
             assert rehosted["session"]["networkProcessId"] != helper and rehosted["recording"]
             assert rehosted["session"]["networkWorkerRunning"] and cache_sentinel.read_bytes() == sentinel_bytes
             new_transfer_root = Path(rehosted["temporaryDirectory"]) / "shared-transfers"
-            new_transfer_root.mkdir(parents=True, exist_ok=True)
-            marker = new_transfer_root / "new-helper-marker.bin"
-            marker.write_bytes(b"new-helper")
+            host.command(t="play", deck=0)
+            probe.wait_for(lambda: not read(host)["decks"][0]["nativePlaying"], "host paused for new room")
+            host.command(t="room-ui", action="leave")
+            probe.wait_for(lambda: read(host)["session"]["phase"] == "offline", "host left old room")
+            host.command(t="room-ui", action="join", config={"service": url, "name": "Host2",
+                                                                 "code": rehosted["session"]["room"]})
+            probe.wait_for(lambda: read(host)["session"]["phase"] == "joined" and
+                           read(host)["session"]["compatiblePeers"] == 1 and
+                           read(host)["session"]["clockSynced"] and read(guest)["session"]["clockSynced"],
+                           "host joined new room and clock aligned")
+            host.command(t="load", deck=1, source=str(original), preparation=prepared("Rehost transfer", 121))
+            probe.wait_for(lambda: read(guest)["decks"][1]["identity"] == hashlib.sha256(original.read_bytes()).hexdigest()
+                           and read(guest)["decks"][1]["ready"], "real transfer after rehost")
+            rehost_files = sorted(p for p in new_transfer_root.rglob("*") if p.is_file())
+            assert rehost_files and all(p.stat().st_size > 0 for p in rehost_files)
             time.sleep(.6)
-            assert marker.exists() and marker.read_bytes() == b"new-helper", "old cleanup raced the new helper"
+            assert all(p.exists() for p in rehost_files), "old cleanup raced the new helper transfer"
             evidence["rehost"] = {"oldTransferRoot": str(transfer_root), "newTransferRoot": str(new_transfer_root),
-                "helper": rehosted["session"]["networkProcessId"]}
+                "helper": rehosted["session"]["networkProcessId"],
+                "realTransferFiles": [{"name": str(p.relative_to(new_transfer_root)), "size": p.stat().st_size} for p in rehost_files]}
             for booth in booths:
                 assert booth.process.wait(timeout=38) == 0
                 assert booth.report()["status"] == "CAPTURED"
