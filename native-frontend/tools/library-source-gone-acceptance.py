@@ -37,8 +37,9 @@ def read_float_wav(path):
     samples.frombytes(payload[:len(payload) // 4 * 4])
     return channels, rate, samples
 
-audio = probe.make_track(out / "library-audio.wav", 24000, 20, 220)
 source = out / "collection"
+source.mkdir(parents=True, exist_ok=True)
+audio = probe.make_track(source / "library-audio.wav", 24000, 20, 220)
 hidden = out / "collection-away"
 db = collection_fixture.write_fixture(source, audio)
 b = None
@@ -75,23 +76,44 @@ try:
     original = {k: b.report()["decks"][0][k] for k in ("identity", "nativeTrackId", "gridBpm", "gridOrigin", "cueBank")}
     accepted = b.report()["recordingReport"]["acceptedFrames"]
 
+    removal_start = accepted
     source.rename(hidden)
-    assert not source.exists() and hidden.exists()
-    time.sleep(8.0)
-    gone = b.report()
+    assert not db.exists() and not audio.exists(), (db.exists(), audio.exists())
+    assert (hidden / "master.db").exists() and (hidden / "library-audio.wav").exists()
+    def unavailable_state():
+        row = b.report()
+        state = row["libraryState"]
+        if "unavailable" not in state["status"].lower() and "read failed" not in state["status"].lower():
+            return None
+        if db.exists() or audio.exists():
+            return None
+        return row if row["decks"][0]["nativePlaying"] and row["recording"] else None
+    gone = probe.wait_for(unavailable_state, "source unavailable while deck plays", 15)
     library_gone = gone["libraryState"]
-    assert "unavailable" in library_gone["status"].lower() or "read failed" in library_gone["status"].lower(), library_gone
     assert library_gone["tracks"] == 2, library_gone
-    assert gone["decks"][0]["nativePlaying"] and gone["recording"]
     assert gone["recordingReport"]["acceptedFrames"] > accepted
     assert {k: gone["decks"][0][k] for k in original} == original
     evidence["sourceGone"] = {"libraryState": gone["libraryState"],
         "deck0": {k: gone["decks"][0][k] for k in original},
-        "recordingFrames": gone["recordingReport"]["acceptedFrames"]}
+        "recordingFrames": gone["recordingReport"]["acceptedFrames"],
+        "removalFrameStart": removal_start}
 
     hidden.rename(source)
-    time.sleep(.4)
-    send(dict(t="library-ui", action="source", root=str(db)))
+    def watcher_recovered():
+        row = b.report()
+        state = row["libraryState"]
+        text = state["status"].lower()
+        return row if state["tracks"] == 2 and state["reading"] is False and \
+            "unavailable" not in text and "read failed" not in text else None
+    recovered = None
+    try:
+        recovered = probe.wait_for(watcher_recovered, "watcher restored source", 12)
+    except AssertionError:
+        recovered = None
+    evidence["watcherRecovery"] = {"recovered": recovered is not None,
+        "libraryState": (recovered or b.report())["libraryState"]}
+    if recovered is None:
+        send(dict(t="library-ui", action="source", root=str(db)))
     probe.wait_for(source_ready, "restored source listed")
     send(dict(t="library-ui", action="select", row=0))
     probe.wait_for(lambda: b.report()["libraryState"]["drag"].get("contentId") == "alpha", "restored alpha selected")
@@ -115,10 +137,14 @@ try:
     report = final["recordingReport"]
     assert report["acceptedFrames"] == report["writtenFrames"] == frames
     assert report["droppedFrames"] == 0
+    removal_samples = samples[removal_start * channels:gone["recordingReport"]["acceptedFrames"] * channels]
+    removal_rms = (sum(v * v for v in removal_samples) / max(1, len(removal_samples))) ** .5
+    assert removal_rms > .01, removal_rms
     evidence["probeStatus"] = final["status"]
     evidence["finalWav"] = {"channels": channels, "rate": rate, "frames": frames,
         "acceptedFrames": report["acceptedFrames"], "writtenFrames": report["writtenFrames"],
-        "droppedFrames": report["droppedFrames"]}
+        "droppedFrames": report["droppedFrames"], "removalWindowRms": removal_rms,
+        "removalFrameStart": removal_start, "removalFrameEnd": gone["recordingReport"]["acceptedFrames"]}
     evidence["status"] = "PASS"
 except Exception as error:
     evidence["error"] = repr(error)
