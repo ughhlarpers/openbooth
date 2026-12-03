@@ -152,7 +152,12 @@ test('rejoining guest can receive an offer before its direct peer is ready',asyn
     assert.equal(b.directPeers.get('aaaa')?.pc,undefined,'offer arrived before setup');
     assert.equal(b.directPeers.get('aaaa')?.earlyDescription?.type,'offer','early offer retained for this generation');
     resume();
-    await wait(()=>a.directPath()==='direct'&&b.directPath()==='direct');
+    try{
+      await wait(()=>a.directPath()==='direct'&&b.directPath()==='direct');
+    }catch(error){
+      const routes=[a,b].map(client=>({phase:client.phase,...client.transportEvidence()}));
+      assert.fail(`${error.message} after retained offer: ${JSON.stringify(routes)}`);
+    }
     assert.notEqual(b.directPeers.get('aaaa').pc.id,oldConnection);
   }finally{resume();a.stop(false);b.stop(false);await service.close();}
 });
