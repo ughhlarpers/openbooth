@@ -195,7 +195,7 @@ jobs:
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           python native-frontend/tools/shared-cue-acceptance.py --exe "$exe" --out ci-evidence/shared-cues --source-software
           exit $LASTEXITCODE
-      - name: Verify shared SYNC and tempo master with software audio
+      - name: Verify shared SYNC, tempo master and track endings with software audio
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           python native-frontend/tools/sync-controls-acceptance.py --exe "$exe" --out ci-evidence/shared-sync-controls

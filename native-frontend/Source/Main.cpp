@@ -1679,6 +1679,15 @@ public:
         const auto wrap=[&](double pos){const auto& w=decks[i].wave;if(sharedTrackMode())pos=syzygy::foldLoopPosition(pos,decks[i].playbackRate,loopState);else if(w.loopActive&&w.loopEnd>w.loopStart&&pos>=w.loopEnd)pos=w.loopStart+std::fmod(pos-w.loopStart,w.loopEnd-w.loopStart);return jlimit(0.0,w.duration,pos);};
         const auto& raw=s.servoLatest[i];if(sharedTrackMode()&&!gesture&&raw.correlated&&raw.trackId==engine.expectedTrackId(i)&&raw.renderHostNs>0){p.pos=raw.rawPosition;p.hostNs=static_cast<int64>(raw.renderHostNs);}
         const auto& jog=decks[i].jog;const auto velocity=sharedJogBusy(i)?(sharedJog[i].active?(sharedJog[i].scratch?sharedJog[i].hand:(decks[i].playing?decks[i].playbackRate*(1+sharedJog[i].hand*.08):0)):(decks[i].playing?decks[i].playbackRate:0)):(jog.active()?(jog.scratch()?jog.hand:(decks[i].playing?decks[i].playbackRate*(1+jog.hand*.08):0)):(decks[i].playing?decks[i].playbackRate:0));const auto actual=wrap(p.pos+jlimit(0.,.05,(now-p.hostNs)*1e-9)*velocity);auto& a=displayAnchors[i];
+        // At natural EOF the engine can stop before the UI reaches its last pixel.
+        // Use its terminal position only for the current track and transport.
+        const auto& native=s.decks[i];
+        const auto duration=decks[i].wave.duration;
+        const bool looping=sharedTrackMode()?static_cast<bool>(loopState["active"]):decks[i].wave.loopActive;
+        if(!gesture&&!looping&&duration>0&&!native.playing&&native.pos>=duration
+           &&native.trackId>0&&native.trackId==engine.expectedTrackId(static_cast<int>(i))
+           &&native.hostNs>0&&(!a.valid||(s.positionReports>a.report&&native.hostNs>=a.at)))
+            return duration;
         if(a.valid){const auto expected=wrap(a.pos+(now-a.at)*1e-9*a.rate);
             // Keep the immediate local line until fresh native telemetry confirms
             // it. Old reports must not visually undo a seek or hot-cue trigger.
