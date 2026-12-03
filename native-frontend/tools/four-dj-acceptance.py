@@ -15,6 +15,10 @@ if a.source_software and exe.with_name('syzygy-engine-x64.exe').exists():p.error
 out.mkdir(parents=True,exist_ok=False);root=pathlib.Path(__file__).resolve().parents[2]
 expected_path='relay' if a.relay else 'direct'
 clients={};commands={};evidence={};alignments={};programme_windows={};service=None
+transfer_bulk = {}
+continuity_windows = {}
+continuity = {}
+recording_frames = {}
 sources=[]
 for i in range(4):
  source=out/('track-'+str(i)+'.wav');cycle=b''.join(struct.pack('<hh',int(9000*math.sin(2*math.pi*(220+i*110)*j/24000)),int(7000*math.sin(2*math.pi*(330+i*110)*j/24000))) for j in range(24000))
@@ -91,6 +95,34 @@ def programme(label,names):
  capture(label,names)
 
 
+def programme_heads(names):
+    heads = {}
+    for name in names:
+        snapshot = report(name)
+        assert snapshot["recording"] and all(deck["nativePlaying"] for deck in snapshot["decks"]), name
+        heads[name] = snapshot["recordingReport"]["acceptedFrames"]
+    return heads
+
+
+def transition_window(label, starts):
+    if not starts:
+        return
+    ends = programme_heads(starts)
+    continuity_windows[label] = {name: (start, ends[name]) for name, start in starts.items()}
+
+
+def continuity_evidence(samples, begin, end, rate):
+    block = rate // 100
+    assert 0 <= begin < end <= len(samples) // 2 and end - begin >= 5 * block
+    peaks = [min(max(map(abs, samples[2*at+channel:2*(at+block):2]))
+                 for channel in range(2))
+             for at in range(begin, end - block + 1, block)]
+    minimum_peak = min(peaks)
+    assert minimum_peak > .005, f"Quiet 10 ms programme block (minimum stereo peak {minimum_peak})"
+    return {"startFrame": begin, "endFrame": end, "frames": end - begin,
+            "blocks": len(peaks), "minimumStereoBlockPeak": minimum_peak}
+
+
 def verify_private_cue(names):
  for n in names:command(n,dict(t='monitor',field='mix',value=0),ack=False)
  command('a',dict(t='ui-control',path='ch0.fader',value=0))
@@ -131,6 +163,16 @@ try:
    d=deck(n,i);assert d['identity']==digests[i] and d['prepared'] and not d['analysisWorker']
    if n!=names[i]:assert d['sharedAnalysis']
    assert all(deck(other,i)['analysisHash']==d['analysisHash'] for other in names)
+ if a.source_software:
+  for name in names: command(name,dict(t='transport-evidence'),ack=False)
+  required = expected_path + 'Bytes'
+  other = 'directBytes' if a.relay else 'relayBytes'
+  for index,name in enumerate(names):
+   transport = wait(lambda: report(name)['transportEvidence'], name+' bulk counters')
+   transfer_bulk[name] = transport['bulk']
+   expected_payload = sources[index].stat().st_size * (len(names) - 1)
+   assert transfer_bulk[name][required] >= expected_payload, (name, expected_payload, transfer_bulk)
+   assert transfer_bulk[name][other] == 0, (name, transfer_bulk)
  capture('concurrentFourSourceTransfers',names)
  for i,n in enumerate(names):command(n,dict(t='ui-control',path=f'ch{i}.fader',value=.5+i*.05),ack=False)
  wait(lambda:all(same_control(f'ch{i}.fader',.5+i*.05,names) for i in range(4)),'four authors mixer')
@@ -155,11 +197,18 @@ try:
  for i,n in enumerate(names):command(n,dict(t='quantize',deck=i,on=False));command(n,dict(t='play',deck=i))
  wait(lambda:all(all(d['nativePlaying'] for d in report(n)['decks']) for n in names),'four playing decks');command('d',dict(t='hot',deck=0,slot=0));wait(lambda:all(deck(n)['rawPosition']>=6. for n in names),'fourth DJ shared hot-cue trigger');time.sleep(.8);alignment('steadyFourClients',names);programme('fourIndependentProgrammeCaptures',names)
  cue_bus=verify_private_cue(names) if a.verify_private_cue else None
- command('d',dict(t='reconnect'));wait(lambda:state('d')['phase']=='reconnecting','reconnect starts');wait(lambda:all(state(n)['compatiblePeers']==3 and state(n)['clockSettled'] and state(n)['transportPath']==expected_path for n in names),'four-peer recovery');time.sleep(.8);alignment('reconnectedFourClients',names);capture('reconnectRetainsState',names)
- command('a',dict(t='disconnect'));survivors=list('bcd');wait(lambda:all(state(n)['authority']=='bbbb' and state(n)['compatiblePeers']==2 for n in survivors),'host succession')
+ before_reconnect = programme_heads(names) if a.source_software else {}
+ command('d',dict(t='reconnect'));wait(lambda:state('d')['phase']=='reconnecting','reconnect starts');wait(lambda:all(state(n)['compatiblePeers']==3 and state(n)['clockSettled'] and state(n)['transportPath']==expected_path for n in names),'four-peer recovery');time.sleep(.8);alignment('reconnectedFourClients',names)
+ transition_window('reconnect',before_reconnect)
+ capture('reconnectRetainsState',names)
+ survivors=list('bcd')
+ before_departure = programme_heads(survivors) if a.source_software else {}
+ command('a',dict(t='disconnect'));wait(lambda:all(state(n)['authority']=='bbbb' and state(n)['compatiblePeers']==2 for n in survivors),'host succession')
  launch('e','join',code);names=list('bcde');wait(lambda:all(all(d['ready'] and d['nativePlaying'] for d in report(n)['decks']) and state(n)['compatiblePeers']==3 and state(n)['clockSettled'] and state(n)['transportPath']==expected_path for n in names),'replacement fourth DJ cached source recovery',30)
  assert all(deck('e',i)['sharedAnalysis'] and deck('e',i)['identity']==digests[i] for i in range(4));assert deck('e')['cueBank'][0]['comment']=='Edited d' and report('e')['privateCue']==[False]*4
- command('e',dict(t='ui-control',path='ch3.eqLo',value=.44));wait(lambda:same_control('ch3.eqLo',.44,names),'new fourth DJ edits mixer');time.sleep(.8);alignment('successorFourClients',names);programme('successorProgrammeCaptures',names);capture('hostGoneReplacementFourthDj',names)
+ command('e',dict(t='ui-control',path='ch3.eqLo',value=.44));wait(lambda:same_control('ch3.eqLo',.44,names),'new fourth DJ edits mixer');time.sleep(.8);alignment('successorFourClients',names);programme('successorProgrammeCaptures',names)
+ transition_window('hostSuccession',before_departure)
+ capture('hostGoneReplacementFourthDj',names)
  for n in clients:
   r=report(n)
   assert not r['errors'] and r['mainsPeak']==0
@@ -175,6 +224,19 @@ try:
   while at+8<=len(data):key,size=struct.unpack_from('<4sI',data,at);chunks[key]=data[at+8:at+8+size];at+=8+size+(size&1)
   samples=array.array('f');samples.frombytes(chunks[b'data']);assert len(samples)>48000 and all(math.isfinite(v) for v in samples) and max(abs(v) for v in samples)>.01
   assert r['recordingReport']['acceptedFrames']==r['recordingReport']['writtenFrames']==len(samples)//2
+  recording_frames[n] = len(samples)//2
+  if a.source_software:
+   assert data[:4]==b'RIFF' and data[8:12]==b'WAVE'
+   tag, channels, rate, _, frame_size, bits = struct.unpack_from('<HHIIHH', chunks[b'fmt '])
+   assert (tag, channels, rate, frame_size, bits)==(3, 2, 48000, 8, 32)
+   assert len(samples)%2==0
+   for label, windows in continuity_windows.items():
+    if n not in windows:
+     continue
+    try:
+     continuity.setdefault(label, {})[n] = continuity_evidence(samples, *windows[n], rate)
+    except AssertionError as failure:
+     raise AssertionError(f'{label}/{n}: {failure}') from failure
   for label,windows in programme_windows.items():
    if n not in windows:continue
    begin,end=windows[n]
@@ -193,7 +255,7 @@ try:
    assert min(opened['deckA'])>.01 and min(muted['deckB'])>.01,(n,tones)
    assert all(after<before*.01 for before,after in zip(opened['deckA'],muted['deckA'])),(n,tones)
  assert [hashlib.sha256(s.read_bytes()).hexdigest() for s in sources]==digests
- (out/'result.json').write_text(json.dumps(dict(status='PASS',checks=list(evidence),alignmentMaxMs={k:max(max(r['differenceMs']) for r in rows) for k,rows in alignments.items()},recordings=len(clients),programmeWindowRms=window_rms,privateCueBus=cue_bus,privateCueProgrammeTones=cue_tones,transport=expected_path,sourceSoftware=a.source_software,scope='Four simultaneous native Windows booths on one PC; four-deck transfer/playback, common-time native feedback, independent recordings, host succession and replacement. Software audio without physical devices.' if a.source_software else 'Four simultaneous native Windows booths on one PC; native test output with muted mains. No listening or hardware acceptance.'),indent=2));print('ALL PASS',flush=True)
+ (out/'result.json').write_text(json.dumps(dict(status='PASS',checks=list(evidence),alignmentMaxMs={k:max(max(r['differenceMs']) for r in rows) for k,rows in alignments.items()},recordings=len(clients), recordingFrames=recording_frames, transferBulkBytes=transfer_bulk, programmeContinuity=continuity, programmeWindowRms=window_rms,privateCueBus=cue_bus,privateCueProgrammeTones=cue_tones,transport=expected_path,sourceSoftware=a.source_software,scope='Four simultaneous native Windows booths on one PC; four-deck transfer/playback, common-time native feedback, independent recordings, host succession and replacement. Software audio without physical devices.' if a.source_software else 'Four simultaneous native Windows booths on one PC; native test output with muted mains. No listening or hardware acceptance.'),indent=2));print('ALL PASS',flush=True)
 except Exception as error:
  (out/'result.json').write_text(json.dumps(dict(status='FAIL',error=str(error),checks=list(evidence)),indent=2));raise
 finally:
