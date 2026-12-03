@@ -141,6 +141,8 @@ jobs:
           python native-frontend/tools/room-entry-acceptance.py --exe "$exe" --out ci-evidence/room-entry --source-software
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/room-exit-acceptance.py --exe "$exe" --out ci-evidence/room-exit --source-software
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python native-frontend/tools/room-helper-loss-acceptance.py --exe "$exe" --out ci-evidence/helper-loss
           exit $LASTEXITCODE
       - name: Verify variable-grid FX, placement and remote track loading
         run: |
@@ -171,6 +173,7 @@ jobs:
             ci-evidence/shared-replacement/result.json
             ci-evidence/room-entry/result.json
             ci-evidence/room-exit/result.json
+            ci-evidence/helper-loss/result.json
             ci-evidence/decoder/result.json
             ci-evidence/solo-cues/*.json
             ci-evidence/midi/*.json

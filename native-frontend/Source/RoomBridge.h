@@ -90,12 +90,20 @@ public:
         cancelPendingUpdate();{std::scoped_lock lock(sendMutex);outgoing.clear();outgoingBytes=0;}{std::scoped_lock lock(receiveMutex);incoming.clear();incomingBytes=0;}
     }
 private:
-    void deactivate(){
-        {std::scoped_lock lock(sendMutex);active=false;}
+    bool deactivate(){
+        bool wasActive;
+        {std::scoped_lock lock(sendMutex);wasActive=active.exchange(false);}
         wake.notify_all();
+        return wasActive;
     }
-    void failure(const juce::String& message){if(stopping)return;deactivate();{
-            std::scoped_lock lock(receiveMutex);incoming.clear();incoming.push_back(object({{"t","error"},{"message",message}}));incomingBytes=message.getNumBytesAsUTF8()+64;}
+    void failure(const juce::String& message){
+        if(stopping||!deactivate())return;
+        {
+            std::scoped_lock lock(receiveMutex);
+            incoming.clear();
+            incoming.push_back(object({{"t","error"},{"message",message},{"bridgeStopped",true}}));
+            incomingBytes=message.getNumBytesAsUTF8()+80;
+        }
        #if JUCE_WINDOWS
         if(process)TerminateProcess(process,1);
        #elif JUCE_MAC || JUCE_LINUX
@@ -104,7 +112,12 @@ private:
         triggerAsyncUpdate();
     }
     bool receive(const juce::var& message,size_t bytes){
-        {std::scoped_lock lock(receiveMutex);if(incoming.size()>=256||incomingBytes+bytes>maxBytes)return false;incoming.push_back(message);incomingBytes+=bytes;}
+        {
+            std::scoped_lock lock(receiveMutex);
+            if(!active||incoming.size()>=256||incomingBytes+bytes>maxBytes)return false;
+            incoming.push_back(message);
+            incomingBytes+=bytes;
+        }
         triggerAsyncUpdate();return true;
     }
     void handleAsyncUpdate()override{

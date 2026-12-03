@@ -9,7 +9,11 @@ void SharedSession::observeAuthorSequence(const juce::var& fact){
 }
 void SharedSession::notify(){if(changed)changed();}
 void SharedSession::error(const juce::String& text){if(failed)failed(text);}
-void SharedSession::sendTo(const juce::String& peer,const juce::var& data){if(connected&&peers.contains(peer)&&!bridge.send(object({{"t","relay"},{"to",peer},{"data",data}})))error("Room control queue is full");}
+void SharedSession::sendTo(const juce::String& peer,const juce::var& data){
+    if(!connected||!peers.contains(peer)||!bridge.running())return;
+    if(!bridge.send(object({{"t","relay"},{"to",peer},{"data",data}}))&&bridge.running())
+        error("Room control queue is full");
+}
 void SharedSession::hello(const juce::String& peer,bool acknowledgement){
     auto data=object({{"t","native-hello"},{"version",1},{"capability","mixer-clock-decks-cues-loops-jog-mt-fx-color-grid-syncui-18"},{"sharedJogMode",true},{"ack",acknowledgement}});
 #if defined(SYZYGY_SOURCE_ONLY)
@@ -107,7 +111,22 @@ void SharedSession::wire(const juce::String& from,const juce::var& data){
         }
     }
 void SharedSession::message(const juce::var& event){
-        if(!enabled)return;const auto kind=event["t"].toString();if(kind=="ready"){helperProcessId=event["processId"];return;}if(kind=="error"){error(event["message"].toString());return;}
+        if(!enabled)return;
+        const auto kind=event["t"].toString();
+        if(kind=="ready"){helperProcessId=event["processId"];return;}
+        if(kind=="error"){
+            if(event["bridgeStopped"]==juce::var(true)){
+                // The bridge cannot reconnect after its worker exits. Keep the
+                // last clock and musical facts for playback and Back to Solo.
+                connected=false;
+                phase="failed";
+                directSetup=juce::var{};
+                memberNames=juce::var{};
+                cursors.clear();
+            }
+            error(event["message"].toString());
+            return;
+        }
         if(kind=="transport-evidence"){transportEvidence=event;return;}
         if(kind=="binary"){++binaryFallbackMessages;return;}
         if(kind.startsWith("track-")){if(kind!="track-offer"||(connected&&compatible.contains(event["from"].toString())))if(trackEvent)trackEvent(event);return;}
