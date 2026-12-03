@@ -188,8 +188,6 @@ with (out / "service.log").open("w", encoding="utf-8") as log:
         checks["restartOtherResumed"] = deck(guest, 1)["ready"] and deck(guest, 1)["nativePlaying"]
         if restarted["queuedStart"]:
             time.sleep(max(0.0, (queued_at - guest.report()["session"]["sessionNow"]) / 1000 + .5))
-        if restarted["queuedStart"]:
-            time.sleep(max(0.0, (queued_at - guest.report()["session"]["sessionNow"]) / 1000 + .5))
         checks["queuedOutgoingNeverPlayed"] = (not deck(guest)["nativePlaying"] and
                                                 deck(guest)["identity"] == ids[replacement])
         checks["queuedCleared"] = not deck(guest)["queuedStart"]
