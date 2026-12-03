@@ -684,7 +684,12 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         sendLoop("resize");
     }
     void resizeLoop(double factor){
-        if(std::isfinite(factor)&&factor>0)resizeBeatLoop(jlimit(1.0/32,512.0,loopBeats*factor));
+        if(!std::isfinite(factor)||factor<=0||loopBeats<=0)return;
+        const auto requested=jlimit(1.0/32,512.0,loopBeats*factor);
+        // A manual loop can fall outside the preset range. Do not resize
+        // against the direction requested by a button or the MIDI encoder.
+        if((factor<1&&requested<loopBeats)||(factor>1&&requested>loopBeats))
+            resizeBeatLoop(requested);
     }
     var loopRecord()const{return syzygy::object({{"active",wave.loopActive},{"hasLoop",hasLoop||wave.loopActive},{"start",hasLoop||wave.loopActive?wave.loopStart:0.},{"end",hasLoop||wave.loopActive?wave.loopEnd:0.},{"beats",loopBeats>0?loopBeats:4.},{"pending",wave.loopInMark?var(*wave.loopInMark):var{}}});}
     void applyLoopState(const var& state){if(!syzygy::validLoopState(state))return;wave.loopActive=state["active"];hasLoop=state["hasLoop"];wave.loopStart=state["start"];wave.loopEnd=state["end"];loopBeats=state["beats"];if(!wave.loopActive)loopAdjust=0;
@@ -2006,7 +2011,16 @@ public:
                 if(steps!=0)d.jumpSize.setSelectedId(jlimit(1,count,d.jumpSize.getSelectedId()+steps),sendNotificationSync);
                 return;
             }
-            if(key=="cue-set"&&down)d.setCueAtPlayhead();else if(key=="auto-loop"&&down)d.toggleLoop();else if(key=="loop-half"&&down)d.resizeLoop(.5);else if(key=="loop-double"&&down)d.resizeLoop(2);else if(key=="loop-size"&&e.kind=="rel"){loopEncoderRemainder[i]+=e.value;const auto whole=std::trunc(loopEncoderRemainder[i]);loopEncoderRemainder[i]-=whole;const auto steps=jlimit(-16.,16.,whole);if(steps!=0)d.resizeBeatLoop(jlimit(.125,64.,d.loopBeats*std::pow(2,steps)));}return;}
+            if(key=="cue-set"&&down)d.setCueAtPlayhead();else if(key=="auto-loop"&&down)d.toggleLoop();else if(key=="loop-half"&&down)d.resizeLoop(.5);else if(key=="loop-double"&&down)d.resizeLoop(2);else if(key=="loop-size"&&e.kind=="rel"){
+                auto& remainder=loopEncoderRemainder[i];
+                remainder+=e.value;
+                const auto whole=std::trunc(remainder);
+                remainder-=whole;
+                const auto steps=jlimit(-16.,16.,whole);
+                if(steps!=0)d.resizeLoop(std::exp2(steps));
+            }
+            return;
+        }
         if(!e.target.startsWith("mx@djm-a9:"))return;const auto key=e.target.substring(10);
         if(syzygy::crossfaderControlPath(key)){
             if constexpr(syzygy::EngineFileHost::sourceOnly){
@@ -3881,6 +3895,16 @@ public:
                 input(0,60,127);input(0,60,0);input(0,61,127);const bool cue=booth->decks[0].playing;input(0,61,0);const bool release=!booth->decks[0].playing;
                 input(0,61,127);input(0,60,127);input(0,60,0);input(0,61,0);const bool latch=booth->decks[0].playing;
                 input(1,20,127);const bool fader=booth->channels[0].fader.getValue()==1;input(1,10,1);input(1,10,1);input(0,63,127);input(0,63,0);const bool loop=booth->decks[0].wave.loopActive&&booth->decks[0].loopBeats==16&&booth->decks[0].wave.loopEnd-booth->decks[0].wave.loopStart>7.9;
+                auto& activeLoop=booth->decks[0];
+                activeLoop.resizeBeatLoop(1./16);
+                const auto loopStart=activeLoop.wave.loopStart;
+                input(1,10,127);
+                const bool shortLoop=activeLoop.loopBeats==1./32&&activeLoop.wave.loopActive
+                    &&activeLoop.wave.loopStart==loopStart&&std::abs(activeLoop.wave.loopEnd-loopStart-1./64)<1e-9;
+                input(1,10,127);
+                const bool lowerStop=activeLoop.loopBeats==1./32;
+                input(1,10,1);
+                const bool encoderLowerBound=shortLoop&&lowerStop&&activeLoop.loopBeats==1./16;
                 booth->channels[2].fader.setValue(0,sendNotificationSync);
                 auto& originalChannel=booth->channels[0];
                 auto& bankedChannel=booth->channels[2];
@@ -3893,6 +3917,14 @@ public:
                     input(1,30+static_cast<int>(i),110);
                 }
                 input(0,62,127);input(0,62,0);input(0,60,127);input(0,60,0);input(1,20,96);
+                auto& idleLoop=booth->decks[2];
+                idleLoop.resizeLoop(128.);
+                input(1,10,1);
+                const bool upperStop=idleLoop.loopBeats==512.;
+                input(1,10,127);
+                const bool upperShrink=idleLoop.loopBeats==256.;
+                input(1,10,1);
+                const bool encoderUpperBound=upperStop&&upperShrink&&idleLoop.loopBeats==512.&&!idleLoop.wave.loopActive;
                 bool bankKnobs=true;
                 for(size_t i=0;i<destinationKnobs.size();++i){
                     const auto number=30+static_cast<int>(i);
@@ -3916,8 +3948,8 @@ public:
                 input(0,67,127);input(0,62,127);const bool firstShift=p.router.layers[0]==0;input(0,62,127);const bool duplicateShift=p.router.layers[0]==0;input(0,62,0);input(0,62,127);input(0,62,0);input(1,20,64);input(1,20,96);const bool heldShift=firstShift&&duplicateShift&&p.router.layers[0]==2&&std::abs(booth->channels[2].fader.getValue()-96./127)<.001&&booth->channels[0].fader.getValue()==1;input(0,67,0);p.disconnect();
                 syzygy::MidiBinding plainPress;plainPress.target="d0@cdj-3000x:play";plainPress.source={0,0,68,0};p.router.bind(plainPress);auto shiftedPress=plainPress;shiftedPress.target="d0@cdj-3000x:cue";shiftedPress.modifier=syzygy::MidiPacket{0,0,67,1};p.router.bind(shiftedPress);booth->decks[2].transport(.5,false,true);
                 input(0,67,127);input(0,68,127);const bool chordAudition=booth->decks[2].playing&&booth->decks[2].cueHeld;input(0,67,0);const bool chordReleased=!booth->decks[2].playing&&!booth->decks[2].cueHeld;input(0,68,127);const bool duplicateCancelled=!booth->decks[2].playing&&!booth->decks[2].cueHeld;input(0,68,0);input(0,68,127);const bool chordOwnership=chordAudition&&chordReleased&&duplicateCancelled&&booth->decks[2].playing;input(0,68,0);p.disconnect();booth->decks[2].transport(.5,false,true);
-                const bool pass=play&&cue&&release&&latch&&fader&&loop&&bank&&bankLevelHeld&&bankMatchesQuietly&&bankKnobs&&disconnect&&cueSet&&color&&heldShift&&chordOwnership;testTimer->stopTimer();
-                Timer::callAfterDelay(400,[this,booth,out,pass,play,cue,release,latch,fader,loop,bank,bankLevelHeld,bankMatchesQuietly,bankKnobs,disconnect,cueSet,color,heldShift,chordOwnership]{booth->stopAudio();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"midiDeviceOpened",false},{"playDuplicateRelease",play},{"cueAudition",cue&&release},{"cuePlayLatch",latch},{"fader",fader},{"autoLoopEncoder",loop},{"deckBank",bank},{"bankLevelHeld",bankLevelHeld},{"bankMatchesQuietly",bankMatchesQuietly},{"bankedMixerKnobs",bankKnobs},{"disconnectReleasesCue",disconnect},{"bankedMainCueSet",cueSet},{"soundColorMidi",color},{"heldShiftDeckBanks",heldShift},{"modifierReleaseRetainsButtonOwnership",chordOwnership}}));if(!pass)setApplicationReturnValue(1);quit();});return;}
+                const bool pass=play&&cue&&release&&latch&&fader&&loop&&encoderLowerBound&&encoderUpperBound&&bank&&bankLevelHeld&&bankMatchesQuietly&&bankKnobs&&disconnect&&cueSet&&color&&heldShift&&chordOwnership;testTimer->stopTimer();
+                Timer::callAfterDelay(400,[this,booth,out,pass,play,cue,release,latch,fader,loop,encoderLowerBound,encoderUpperBound,bank,bankLevelHeld,bankMatchesQuietly,bankKnobs,disconnect,cueSet,color,heldShift,chordOwnership]{booth->stopAudio();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"midiDeviceOpened",false},{"playDuplicateRelease",play},{"cueAudition",cue&&release},{"cuePlayLatch",latch},{"fader",fader},{"autoLoopEncoder",loop},{"loopEncoderLowerBound",encoderLowerBound},{"loopEncoderUpperBound",encoderUpperBound},{"deckBank",bank},{"bankLevelHeld",bankLevelHeld},{"bankMatchesQuietly",bankMatchesQuietly},{"bankedMixerKnobs",bankKnobs},{"disconnectReleasesCue",disconnect},{"bankedMainCueSet",cueSet},{"soundColorMidi",color},{"heldShiftDeckBanks",heldShift},{"modifierReleaseRetainsButtonOwnership",chordOwnership}}));if(!pass)setApplicationReturnValue(1);quit();});return;}
                 if(Time::getMillisecondCounterHiRes()-started>12000){booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}};testTimer->startTimer(10);return;
         }
         if(args.size()==2&&(args[0]=="--mixer-controls-test"||args[0]=="--unsupported-cue-test")){
