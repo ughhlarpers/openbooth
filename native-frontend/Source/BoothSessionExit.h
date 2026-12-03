@@ -40,7 +40,9 @@ bool Booth::leaveShared(){
         soloImported[i]=true;soloImportAfter[i]=native;
     }
     sharedTracks=false;soloTimeline=std::move(imported);soloLoopStages=std::move(loops);soloProjectedAt={};
-    shared->disconnect();sharedAssets.clear();publications.clear();requestedAssets.clear();localPreparing={};pendingSharedGrids={};sharedJog={};localJog={};
+    shared->stop();sharedAssets.clear();publications.clear();requestedAssets.clear();localPreparing={};pendingSharedGrids={};sharedJog={};localJog={};
+    const auto transfers=tempRoot.getChildFile("shared-transfers");
+    if(transfers.isDirectory()&&!transfers.isSymbolicLink())transfers.deleteRecursively();
     {ScopedValueSetter<bool> suppress(applyingShared,true);for(auto& d:decks)if(!d.track)d.unload.onClick();}
     tickSoloSync();refreshSyncControls();fxGridSent=false;if(audioReady)startTimerHz(60);status.setText("Offline Solo - playback retained",dontSendNotification);return true;
 }
