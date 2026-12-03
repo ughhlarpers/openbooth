@@ -344,7 +344,11 @@ public:
             const auto input=selectedPort();
             router.releaseInput(input,input==legacyPort);
             learning=kind;
-            status.setText(kind==2?"Press the modifier/SHIFT button":"Move the physical control for the selected target",juce::dontSendNotification);
+            const auto selected=target.getSelectedItemIndex();
+            const bool button=selected>=0&&targets[static_cast<size_t>(selected)].button;
+            status.setText(kind==2?"Press the modifier/SHIFT button":
+                button?"Press the physical button for the selected target":"Move the physical control for the selected target",
+                juce::dontSendNotification);
         };
         learn.onClick=[arm]{arm(1);};learnModifier.onClick=[arm]{arm(2);};clearModifier.onClick=[this]{modifier.reset();modifierPort.clear();learnModifier.setButtonText("LEARN SHIFT");};cancel.onClick=[this]{learning=0;status.setText("Learn cancelled",juce::dontSendNotification);};
         pick.onClick=[this]{learning=0;if(pickControl)pickControl();};
@@ -450,13 +454,17 @@ public:
             try{
                 const auto i=target.getSelectedItemIndex();
                 if(i<0)return;
+                const auto& selected=targets[static_cast<size_t>(i)];
                 MidiBinding binding;
-                binding.target=targets[static_cast<size_t>(i)].id;
+                binding.target=selected.id;
                 binding.source=p;
                 binding.inputId=inputId;
                 binding.mode=mode.getText();
                 if(modifierPort==inputId)binding.modifier=modifier;
                 binding.invert=invert.getToggleState();
+                // A CC release has the same controller number as its press.
+                // Ignore inactive button values while learning, including active-low bindings.
+                if(p.type==1&&selected.button&&((p.value>=binding.threshold)==binding.invert))return;
                 binding.sensitivity=sensitivity.getValue();
                 if(binding.mode=="cc14"||(binding.mode=="jog-position14"&&p.type==1)){
                     if(p.number>31)throw std::runtime_error("Learn the MSB controller (0-31) for 14-bit CC");
@@ -466,7 +474,7 @@ public:
                 learning=0;
                 persist();
                 refreshTable();
-                status.setText("Mapped: "+targets[static_cast<size_t>(i)].label,juce::dontSendNotification);
+                status.setText("Mapped: "+selected.label,juce::dontSendNotification);
             }catch(const std::exception& e){status.setText(e.what(),juce::dontSendNotification);}
             return;
         }
