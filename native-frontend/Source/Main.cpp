@@ -733,6 +733,7 @@ public:
     std::unique_ptr<DocumentWindow> midiWindow;
     syzygy::MidiPanel* midiPanel=nullptr;
     std::array<double,4> loopEncoderRemainder{};
+    std::array<double,4> jumpEncoderRemainder{};
     std::array<bool,4> midiJogTouch{};
     syzygy::BeatFx fx;
     TextButton fxButton{"FX"};
@@ -1038,7 +1039,14 @@ public:
         }
         addChildComponent(midiPicker);midiPicker.chosen=[this](String target){midiPicker.setVisible(false);showMidi();midiPanel->chooseTarget(target);};midiPicker.cancelled=[this]{midiPicker.setVisible(false);showMidi();midiPanel->cancel.onClick();};
         addAndMakeVisible(midiButton);midiButton.onClick=[this]{showMidi();};
-        addAndMakeVisible(fxButton);addChildComponent(fx);fxButton.onClick=[this]{fxOpen=!fxOpen;fx.setVisible(fxOpen);resized();};
+        addAndMakeVisible(fxButton);addChildComponent(fx);fxButton.onClick=[this]{
+            fxOpen=!fxOpen;fx.setVisible(fxOpen);resized();
+            if(midiPicker.isVisible()){
+                midiPicker.hovered=-1;
+                midiPicker.repaint();
+                midiPicker.grabKeyboardFocus();
+            }
+        };
         fx.changed=[this]{if(sharedTrackMode())publishSharedFx();else applyFx();};
         fx.color.changed=[this]{if(sharedTrackMode())publishSoundColorFx();else applySoundColorFx();};
         addAndMakeVisible(heading);heading.setText("SYZYGY",dontSendNotification);
@@ -1696,11 +1704,12 @@ public:
             }};
             midiWindow=std::make_unique<MidiWindow>();midiPanel=new syzygy::MidiPanel();midiPanel->setLookAndFeel(&skin);midiPanel->pickControl=[this]{beginMidiPick();};midiPanel->router.emit=[this](const syzygy::MidiRouter::Event& event){midiAction(event);};midiWindow->setContentOwned(midiPanel,true);midiWindow->centreWithSize(900,570);}}
     void showMidi(){ensureMidiPanel();midiWindow->setVisible(true);midiWindow->toFront(true);}
-    void beginMidiPick(bool show=true){midiPicker.entries.clear();midiPicker.navigation={&layoutButton,&deckFocus};const auto add=[this](Component& c,const String& target){midiPicker.entries.push_back({&c,target});};
+    void beginMidiPick(bool show=true){midiPicker.entries.clear();midiPicker.navigation={&layoutButton,&deckFocus,&fxButton};const auto add=[this](Component& c,const String& target){midiPicker.entries.push_back({&c,target});};
         for(size_t i=0;i<4;++i){auto& d=decks[i];auto& c=channels[i];midiPicker.navigation.push_back(&d.deckPanel);const auto deck="d"+String(static_cast<int>(i))+"@cdj-3000x:";const auto strip="mx@djm-a9:ch"+String(static_cast<int>(i))+".";add(d.syncButton,deck+"sync");add(d.masterButton,deck+"master");
             add(d.play,deck+"play");add(d.cueButton,deck+"cue");add(d.quantize,deck+"quantize");add(d.quantizeDivision,"midi:d"+String(static_cast<int>(i))+".quantize-division");add(mt[i],deck+"mastertempo");add(rate[i],deck+"tempo");add(tempoRange[i],deck+"temporange");add(tempoReset[i],deck+"temporeset");add(d.loop,deck+"reloop");add(d.loopHalf,"midi:d"+String(static_cast<int>(i))+".loop-half");add(d.loopTwice,"midi:d"+String(static_cast<int>(i))+".loop-double");add(d.minus,deck+"nudgeback");add(d.plus,deck+"nudgefwd");add(d.vinyl,deck+"jogmode/toggle");add(d.wave,deck+"jogtop");add(d.loopIn,deck+"loopin");add(d.loopOut,deck+"loopout");add(d.jumpBack,deck+"beatjumpl");add(d.jumpForward,deck+"beatjumpr");add(d.edit,deck+"screen/view=grid");add(d.grid.earlier,deck+"screen/grid=back");add(d.grid.later,deck+"screen/grid=forward");add(d.grid.reset,deck+"screen/grid=reset");
-            const auto loopTarget="midi:d"+String(static_cast<int>(i))+".";
-            add(d.autoLoop,loopTarget+"auto-loop");add(d.loopSize,loopTarget+"loop-size");
+            const auto localTarget="midi:d"+String(static_cast<int>(i))+".";
+            add(d.autoLoop,localTarget+"auto-loop");add(d.loopSize,localTarget+"loop-size");
+            add(d.jumpSize,localTarget+"jump-size");
             for(size_t h=0;h<8;++h)add(d.hot[h],deck+"hotcue"+String(static_cast<int>(h)));
             add(c.trim,strip+"trim");add(c.hi,strip+"eqHi");add(c.mid,strip+"eqMid");add(c.low,strip+"eqLo");add(c.filter,strip+"color");add(c.fader,strip+"fader");add(c.cue,strip+"cue");}
         add(master,"control:master.gain");add(phonesLevel,"mx@djm-a9:hpa.level");add(phonesMix,"mx@djm-a9:hpa.mix");add(fx.effect,"mx@djm-a9:fx.select");add(fx.on,"mx@djm-a9:fx.onoff");add(fx.time,"mx@djm-a9:fx.time");add(fx.depth,"mx@djm-a9:fx.depth");add(fx.earlier,"mx@djm-a9:fx.beatl");add(fx.later,"mx@djm-a9:fx.beatr");add(fx.automatic,"mx@djm-a9:fx.autotap");add(fx.tap,"mx@djm-a9:fx.tap");
@@ -1751,6 +1760,16 @@ public:
             else if(key.startsWith("hotcue")){const int slot=key.substring(6).getIntValue();if(slot>=0&&slot<8)d.activateHot(static_cast<size_t>(slot));}return;}
         if(e.target.startsWith("midi:d")){const auto i=static_cast<size_t>(e.target.substring(6,7).getIntValue());if(i>=4)return;auto& d=decks[i];const auto key=e.target.fromFirstOccurrenceOf(".",false,false);
             if(key=="quantize-division"){const int id=e.kind=="rel"?d.quantizeDivision.getSelectedId()+static_cast<int>(e.value):1+static_cast<int>(std::round(e.value*5));d.quantizeDivision.setSelectedId(jlimit(1,6,id),sendNotificationSync);return;}
+            if(key=="jump-size"&&e.kind=="rel"){
+                auto& remainder=jumpEncoderRemainder[i];
+                remainder+=e.value;
+                const auto whole=std::trunc(remainder);
+                remainder-=whole;
+                const int count=d.jumpSize.getNumItems();
+                const int steps=static_cast<int>(jlimit(-static_cast<double>(count),static_cast<double>(count),whole));
+                if(steps!=0)d.jumpSize.setSelectedId(jlimit(1,count,d.jumpSize.getSelectedId()+steps),sendNotificationSync);
+                return;
+            }
             if(key=="cue-set"&&down)d.setCueAtPlayhead();else if(key=="auto-loop"&&down)d.toggleLoop();else if(key=="loop-half"&&down)d.resizeLoop(.5);else if(key=="loop-double"&&down)d.resizeLoop(2);else if(key=="loop-size"&&e.kind=="rel"){loopEncoderRemainder[i]+=e.value;const auto whole=std::trunc(loopEncoderRemainder[i]);loopEncoderRemainder[i]-=whole;const auto steps=jlimit(-16.,16.,whole);if(steps!=0)d.resizeBeatLoop(jlimit(.125,64.,d.loopBeats*std::pow(2,steps)));}return;}
         if(!e.target.startsWith("mx@djm-a9:"))return;const auto key=e.target.substring(10);
         if(syzygy::crossfaderControlPath(key)){
@@ -3197,14 +3216,70 @@ public:
             const bool autoLoopPicker=autoTarget&&pressLearnSilent&&caught&&resized&&exited
                 &&deck.wave.loopActive&&deck.wave.loopStart==9.5&&deck.wave.loopEnd==11.5
                 &&bindings.size()==5&&bindings.back().mode=="button";
+            booth->fxButton.onClick(); // Start with the FX drawer closed.
+            booth->midiPanel->pick.onClick();
+            const auto fxPoint=booth->getLocalArea(&booth->fxButton,booth->fxButton.getLocalBounds()).getCentre();
+            auto* fxTarget=booth->getComponentAt(fxPoint);
+            if(fxTarget==&booth->fxButton)booth->fxButton.onClick();
+            booth->midiPicker.hoverAt(booth->getLocalArea(&booth->fx.depth,booth->fx.depth.getLocalBounds()).getCentre());
+            const auto depthEntry=booth->midiPicker.hovered;
+            const bool fxNavigation=fxTarget==&booth->fxButton&&booth->midiPicker.isVisible()&&booth->fx.isShowing()
+                &&depthEntry>=0&&booth->midiPicker.entries[static_cast<size_t>(depthEntry)].target=="mx@djm-a9:fx.depth";
+            if(fxNavigation){
+                FileOutputStream png(out.getSiblingFile(out.getFileNameWithoutExtension()+"-fx-picker.png"));
+                PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
+            }
+
+            deck.deckPanel.setSelectedId(3,dontSendNotification);
+            deck.deckPanel.onChange();
+            deck.jumpSize.setSelectedId(3,dontSendNotification); // One beat.
+            const auto jumpPoint=booth->getLocalArea(&deck.jumpSize,deck.jumpSize.getLocalBounds()).getCentre();
+            booth->midiPicker.hoverAt(jumpPoint);
+            const auto jumpEntry=booth->midiPicker.hovered;
+            const bool jumpTarget=jumpEntry>=0&&booth->midiPicker.entries[static_cast<size_t>(jumpEntry)].target=="midi:d0.jump-size";
+            bool jumpPicker=false;
+            if(jumpTarget){
+                booth->midiPicker.selectAt(jumpPoint);
+                const auto previousPosition=deck.currentPosition();
+                booth->midiPanel->sensitivity.setValue(.5,dontSendNotification);
+                input(1,27,1);
+                const bool silent=deck.jumpSize.getSelectedId()==3;
+                input(1,27,1);
+                const bool fractionalStep=deck.jumpSize.getSelectedId()==3;
+                input(1,27,1);
+                const bool increased=deck.jumpSize.getSelectedId()==4;
+                double resolvedJump=0;
+                auto originalJump=std::move(deck.onBeatJump);
+                deck.onBeatJump=[&resolvedJump](double beats){resolvedJump=beats;};
+                deck.beatJump(1);
+                deck.onBeatJump=std::move(originalJump);
+                input(1,27,126);
+                const bool decreased=deck.jumpSize.getSelectedId()==3;
+                input(1,27,63);
+                const bool highClamp=deck.jumpSize.getSelectedId()==deck.jumpSize.getNumItems();
+                input(1,27,64);
+                const bool lowClamp=deck.jumpSize.getSelectedId()==1;
+                syzygy::MidiRouter reloaded;
+                reloaded.load(booth->midiPanel->router.save());
+                const bool mappingReloaded=reloaded.bindings.size()==6&&reloaded.bindings.back().target=="midi:d0.jump-size";
+                auto& bankDeck=booth->decks[2];
+                bankDeck.jumpSize.setSelectedId(3,dontSendNotification);
+                booth->midiPanel->router.layered=true;
+                booth->midiPanel->router.switchBank("left");
+                input(1,27,2);
+                const bool banked=bankDeck.jumpSize.getSelectedId()==4&&deck.jumpSize.getSelectedId()==1;
+                jumpPicker=silent&&fractionalStep&&increased&&decreased&&highClamp&&lowClamp&&banked&&mappingReloaded
+                    &&resolvedJump==2&&deck.currentPosition()==previousPosition&&bindings.size()==6&&bindings.back().mode=="relative-2c";
+            }
             const bool pass=highlighted&&noAction&&bound&&learnSilent&&acts&&cancel&&colorPicker
-                &&deckBankPicker&&levelPicker&&sizePicker&&autoLoopPicker;
+                &&deckBankPicker&&levelPicker&&sizePicker&&autoLoopPicker&&fxNavigation&&jumpPicker;
             syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},
                 {"audioDeviceOpened",false},{"midiDeviceOpened",false},{"hoverHighlight",highlighted},
                 {"pickDoesNotChangeControl",noAction},{"mappingLearned",bound},{"learnDoesNotChangeControl",learnSilent},
                 {"mappedControlWorks",acts},{"escapeCancels",cancel},{"soundColorPicker",colorPicker},
                 {"deckBankPicker",deckBankPicker},{"channelLevelPicker",levelPicker},{"loopSizePicker",sizePicker},
                 {"autoLoopPicker",autoLoopPicker},{"quantizedLoopCatch",caught},{"loopResize",resized},{"loopExit",exited},
+                {"fxNavigationDuringPick",fxNavigation},{"beatJumpLengthPicker",jumpPicker},
                 {"automaticTestProfile",temporaryTestProfile.getFullPathName()}}));
             if(!pass)setApplicationReturnValue(1);quit();return;
         }
@@ -3229,10 +3304,14 @@ public:
             const bool loopSize=deck.loopBeats==8&&!deck.wave.loopActive;
             panel.enqueue({0,0,26,127});panel.drain();
             const bool autoLoop=deck.wave.loopActive&&deck.wave.loopStart==3.5&&deck.wave.loopEnd==7.5;
-            const bool passed=savedCount==5&&eq&&param&&color&&loopSize&&autoLoop;
+            deck.jumpSize.setSelectedId(3,dontSendNotification);
+            const auto position=deck.currentPosition();
+            panel.enqueue({1,0,27,2});panel.drain();
+            const bool jumpSize=deck.jumpSize.getSelectedId()==4&&deck.currentPosition()==position;
+            const bool passed=savedCount==6&&eq&&param&&color&&loopSize&&autoLoop&&jumpSize;
             syzygy::writeJson(File(args[1]),syzygy::object({{"status",passed?"PASS":"FAIL"},
                 {"savedBindings",static_cast<int>(savedCount)},{"mixerEQ",eq},{"soundColorParameter",param},
-                {"soundColorSelector",color},{"loopSize",loopSize},{"autoLoop",autoLoop},
+                {"soundColorSelector",color},{"loopSize",loopSize},{"autoLoop",autoLoop},{"beatJumpLength",jumpSize},
                 {"audioDeviceOpened",false},{"midiDeviceOpened",false}}));
             if(!passed)setApplicationReturnValue(1);
             quit();

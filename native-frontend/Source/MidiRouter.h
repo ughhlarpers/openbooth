@@ -21,6 +21,7 @@ inline std::vector<MidiTarget> midiTargets(){std::vector<MidiTarget> out;
         for(int h=0;h<8;++h)out.push_back({prefix+"hotcue"+juce::String(h),label+"Hot cue "+juce::String(h+1),true});
         for(auto* key:{"trim","eqHi","eqMid","eqLo","color","fader","cue"})out.push_back({"mx@djm-a9:ch"+juce::String(d)+"."+key,label+key,juce::String(key)=="cue"});
         out.push_back({"midi:d"+juce::String(d)+".cue-set",label+"Set main cue at playhead",true});
+        out.push_back({"midi:d"+juce::String(d)+".jump-size",label+"Beat jump length",false,true});
         for(auto* key:{"auto-loop","loop-half","loop-double","loop-size","quantize-division"})out.push_back({"midi:d"+juce::String(d)+"."+key,label+key,juce::String(key)!="loop-size"&&juce::String(key)!="quantize-division",juce::String(key)=="loop-size"||juce::String(key)=="quantize-division"});}
     for(auto* key:{"left","right","pair"})out.push_back({"midi:deck-"+juce::String(key),"Deck bank / "+juce::String(key),true});
     out.push_back({"control:master.gain","Master level"});
