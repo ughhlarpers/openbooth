@@ -416,6 +416,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     bool trackDragOver=false;
     String draggedTitle;
     std::function<void()> onUsb,onUnload,onGridEdit,onGridView,onGridLiveEdit;
+    std::function<void()> onLoopTooLong;
     std::function<void(String)> onLoop;
     std::function<bool(size_t)> onHotTrigger;
     std::function<double()> positionNow;
@@ -536,7 +537,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             if(onHotEdit&&onHotEdit(i,cueData))return;applyHotSlot(i,cueData);return;}
         if(onHotTrigger&&onHotTrigger(i))return;
         if(!engineReady){transport(*wave.hotCues[i],true,true);return;}
-        if(hotLoopEnds[i]){wave.loopStart=*wave.hotCues[i];wave.loopEnd=*hotLoopEnds[i];if(grid.value.bpm>0)loopBeats=(wave.loopEnd-wave.loopStart)*grid.value.bpm/60;wave.loopActive=true;sendLoop();}else if(wave.loopActive){wave.loopActive=false;sendLoop();}
+        if(hotLoopEnds[i]){wave.loopStart=*wave.hotCues[i];wave.loopEnd=*hotLoopEnds[i];if(grid.value.bpm>0)loopBeats=grid.value.beatAt(wave.loopEnd)-grid.value.beatAt(wave.loopStart);wave.loopActive=true;sendLoop();}else if(wave.loopActive){wave.loopActive=false;sendLoop();}
         transport(*wave.hotCues[i],true,true);
     }
     void nudge(int direction,bool down,bool fine=false){if(gridOpen){if(down){grid.remember();const auto delta=direction*(fine?.0001:.001);grid.value.origin+=delta;for(auto& b:grid.value.beats)b+=delta;grid.notify();}return;}if(loopAdjust&&down){adjustBoundary((loopAdjust==1?wave.loopStart:wave.loopEnd)+direction*(fine?.0001:.001));return;}if(down){if(track&&engineReady)jog.nudge(direction,Time::getMillisecondCounterHiRes(),fine);}else if(!wave.gesturing)jog.releaseNudge(direction,Time::getMillisecondCounterHiRes());}
@@ -585,7 +586,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         if(!track||grid.value.bpm<=0)return;
         const double start=beatLoopStartAt(currentPosition(),beats,fixed);
         const auto end=loopEndAt(start,beats);
-        if(!end)return;
+        if(!end){if(onLoopTooLong)onLoopTooLong();return;}
         loopAdjust=0;
         loopBeats=beats;
         wave.loopStart=start;
@@ -605,8 +606,12 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         }else startBeatLoop(longer?8.:4.,true);
     }
     double currentPosition()const{return positionNow?positionNow():wave.position;}
-    double nearest(double pos)const{if(!(grid.value.bpm>0))return pos;const double unit=quantization().beats();double beat=std::floor(grid.value.beatAt(pos)/unit+.5)*unit;
-        if(grid.value.variable&&!grid.value.beats.empty())beat=jlimit(0.,static_cast<double>(grid.value.beats.size()-1),beat);return grid.value.timeAt(beat);}
+    double nearest(double pos)const{
+        if(!(grid.value.bpm>0))return pos;
+        const auto unit=quantization().beats();
+        if(grid.value.variable&&grid.value.beats.size()>1)return grid.value.nearestMeasured(pos,unit,wave.duration).value_or(pos);
+        return grid.value.timeAt(std::floor(grid.value.beatAt(pos)/unit+.5)*unit);
+    }
     void seek(double value,bool timed=true){value=jlimit(0.0,wave.duration,value);if(startupPending){transport(value,false,true);setPosition(value);return;}if(onTransport&&(playing||queuedStart||(sharedTransportActive&&sharedTransportActive()))){if(timed&&onSeek)onSeek(value);else transport(value,playing,true);}else setPosition(value);}
     bool transport(double pos,bool run,bool jump){if(!track)return false;transportStateHandled=false;if(onTransport&&!onTransport(pos,run,jump))return false;if(!transportStateHandled&&!(sharedTransportActive&&sharedTransportActive()))applyTransportState(pos,run);return true;}
     void setQueuedStart(bool queued){queuedStart=queued;unload.setEnabled(!playing&&!queued);load.setEnabled(!playing&&!queued);usb.setEnabled(!playing&&!queued);play.setButtonText(startupPending?"STARTING":queued?"QUEUED":playing?"PAUSE":"PLAY");}
@@ -624,14 +629,15 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     void refreshHot(){for(size_t i=0;i<hot.size();++i){hot[i].setColour(TextButton::buttonColourId,wave.hotCues[i]?hotColors[i].darker(.35f):Colour(0xff25282b));wave.hotColors[i]=hotColors[i].getARGB();}overview.hotColors=wave.hotColors;wave.repaint();overview.repaint();}
     std::optional<double> loopEndAt(double start,double beats)const{
         if(grid.value.bpm<=0||!std::isfinite(start)||!std::isfinite(beats)||beats<=0)return {};
-        const double end=std::min(wave.duration,grid.value.timeAt(grid.value.beatAt(start)+beats));
-        return end>start&&std::isfinite(end)?std::optional<double>(end):std::nullopt;
+        const double end=grid.value.timeAt(grid.value.beatAt(start)+beats);
+        if(!std::isfinite(end)||end<=start||end>wave.duration+1e-8)return {};
+        return std::min(end,wave.duration);
     }
     void resizeBeatLoop(double beats){
         if(!std::isfinite(beats)||beats<=0||std::abs(loopBeats-beats)<=1e-8)return;
         if(wave.loopActive||hasLoop){
             const auto end=loopEndAt(wave.loopStart,beats);
-            if(!end)return;
+            if(!end){if(onLoopTooLong)onLoopTooLong();return;}
             wave.loopEnd=*end;
         }
         loopBeats=beats;
@@ -1018,6 +1024,7 @@ public:
             decks[i].onSeek=[this,i](double target){seekDeck(i,target);};
             decks[i].onBeatJump=[this,i](double beats){jumpDeck(i,beats);};
             decks[i].onHotTrigger=[this,i](size_t slot){return sharedTrackMode()?triggerSharedHot(i,slot):triggerSoloHot(i,slot);};
+            decks[i].onLoopTooLong=[this]{status.setText("This beat loop would extend past the end of the track",dontSendNotification);};
             decks[i].onLoop=[this,i](String kind){if(sharedTrackMode()){publishSharedLoop(i,kind);return;}soloLoopStages[i].clear();if(engine.running()){const auto& w=decks[i].wave;
                 engine.command(syzygy::object({{"t","loop"},{"deck",static_cast<int>(i)},{"active",w.loopActive},{"startSec",w.loopStart},{"endSec",w.loopEnd}}));}};
             decks[i].onGridLiveEdit=[this,i]{if(sharedTrackMode()){publishSharedGrid(i,false);return;}if(static_cast<int>(i)==fx.source.getSelectedId()-1)sendFxGrid();};
@@ -2234,7 +2241,7 @@ public:
     void initialise(const String& commandLine) override {
         StringArray args;args.addTokens(commandLine,true);args.trim();for(auto& a:args)a=a.unquoted();
         // Explicit acceptance modes never fall through to the user's profile.
-        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--file-picker-test","--m4a-reject-retry-test","--room-m4a-guard-test","--probe-writer-test","--probe-writer-failure-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-recover-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--source-pcm-retirement-test","--source-preparation-test","--wave-columns","--wave-raster-tests","--wave-window-profile","--library-window-profile","--library-source-profile"};
+        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--musical-loop-boundaries-test","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--file-picker-test","--m4a-reject-retry-test","--room-m4a-guard-test","--probe-writer-test","--probe-writer-failure-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-recover-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--source-pcm-retirement-test","--source-preparation-test","--wave-columns","--wave-raster-tests","--wave-window-profile","--library-window-profile","--library-source-profile"};
         if(!args.isEmpty()&&(acceptanceModes.contains(args[0])||args[0]=="--solo-cue-test"||args[0]=="--audio-preferences-test"||args[0]=="--recording-folder-test")&&SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","").isEmpty()){
             temporaryTestProfile=File::getSpecialLocation(File::tempDirectory).getChildFile("SyzygyNative-acceptance-"+Uuid().toString());
             if(temporaryTestProfile.createDirectory().failed()){setApplicationReturnValue(1);quit();return;}
@@ -2948,6 +2955,76 @@ public:
             catch(const std::exception& e){syzygy::writeJson(File(args[3]),syzygy::object({{"status","FAIL"},{"message",String(e.what())},{"audioDeviceOpened",false}}));setApplicationReturnValue(1);quit();}return;
         }
         if(args.size()==3&&args[0]=="--shared-mixer-probe"){sharedMixerProbe(File(args[1]),File(args[2]));return;}
+        if(args.size()==2&&args[0]=="--musical-loop-boundaries-test"){
+            const File out(args[1]);out.getParentDirectory().createDirectory();
+            Deck deck;
+            auto track=std::make_shared<Track>();
+            track->duration=7.3;
+            track->grid={120,0,{0,.5,1,1.75,2.5,3.25,4,4.75,5.5,6.25,7},true};
+            deck.show(track);
+            deck.engineReady=true;
+            const auto closeEnough=[](double a,double b){return std::abs(a-b)<1e-8;};
+            deck.wave.hotCues[0]=1.75;
+            deck.hotLoopEnds[0]=4.75;
+            deck.activateHot(0);
+            const auto recalledBeats=deck.loopBeats;
+            const bool recalled=deck.wave.loopActive&&closeEnough(recalledBeats,4)&&closeEnough(deck.wave.position,1.75);
+            deck.resizeLoop(.5);
+            const bool half=closeEnough(deck.loopBeats,2)&&closeEnough(deck.wave.loopEnd,3.25);
+            deck.resizeLoop(2);
+            const bool doubled=closeEnough(deck.loopBeats,4)&&closeEnough(deck.wave.loopEnd,4.75);
+            deck.reloop();
+
+            deck.quantize.setToggleState(true,dontSendNotification);
+            deck.quantizeDivision.setSelectedId(5,dontSendNotification);
+            deck.setPosition(7.2);
+            deck.activateHot(1);
+            const auto tailBar=deck.wave.hotCues[1].value_or(-1);
+            const bool snappedTailBar=closeEnough(tailBar,5.5);
+            deck.quantizeDivision.setSelectedId(2,dontSendNotification);
+            deck.setPosition(5.3);
+            deck.activateHot(4);
+            const bool inGridFraction=closeEnough(deck.wave.hotCues[4].value_or(-1),5.3125);
+            deck.grid.setGrid({120,-.125,{-.125,.375,.875,1.375},true});
+            deck.quantizeDivision.setSelectedId(4,dontSendNotification);
+            deck.setPosition(.01);
+            deck.activateHot(2);
+            const auto introBeat=deck.wave.hotCues[2].value_or(-1);
+            const bool snappedIntro=closeEnough(introBeat,.375);
+            deck.quantizeDivision.setSelectedId(6,dontSendNotification);
+            deck.setPosition(.4);
+            deck.activateHot(3);
+            const bool noEligibleBarKeepsPosition=closeEnough(deck.wave.hotCues[3].value_or(-1),.4);
+
+            deck.grid.setGrid(track->grid);
+            deck.quantize.setToggleState(false,dontSendNotification);
+            deck.setPosition(6.25);
+            deck.startBeatLoop(2);
+            const bool refusedTruncated=!deck.wave.loopActive;
+            deck.setPosition(5.5);
+            deck.startBeatLoop(2);
+            const bool validLoop=deck.wave.loopActive&&closeEnough(deck.wave.loopStart,5.5)&&closeEnough(deck.wave.loopEnd,7.)&&closeEnough(deck.loopBeats,2);
+            deck.resizeLoop(2);
+            const bool refusedTruncatedResize=closeEnough(deck.wave.loopEnd,7.)&&closeEnough(deck.loopBeats,2);
+            deck.reloop();
+            deck.grid.setGrid({120,0,{},false});
+            deck.setPosition(6.9);
+            deck.startBeatLoop(1);
+            const bool fixedTooLong=!deck.wave.loopActive;
+            deck.setPosition(6.8);
+            deck.startBeatLoop(1);
+            const bool fixedEndsExactly=deck.wave.loopActive&&closeEnough(deck.wave.loopEnd,7.3)&&closeEnough(deck.loopBeats,1);
+            const bool pass=recalled&&half&&doubled&&snappedTailBar&&snappedIntro&&noEligibleBarKeepsPosition
+                &&inGridFraction&&refusedTruncated&&validLoop&&refusedTruncatedResize&&fixedTooLong&&fixedEndsExactly;
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},
+                {"recalledBeats",recalledBeats},{"variableHotLoop",recalled},{"half",half},{"double",doubled},
+                {"tailBarSec",tailBar},{"tailBar",snappedTailBar},{"introBeatSec",introBeat},{"introBeat",snappedIntro},
+                {"noEligibleBarKeepsPosition",noEligibleBarKeepsPosition},{"refusedTruncatedLoop",refusedTruncated},
+                {"inGridFraction",inGridFraction},{"validLoop",validLoop},{"refusedTruncatedResize",refusedTruncatedResize},
+                {"fixedRefusesTruncated",fixedTooLong},{"fixedEndsExactly",fixedEndsExactly}}));
+            if(!pass)setApplicationReturnValue(1);
+            quit();return;
+        }
         if(args.size()==2&&args[0]=="--deck-gestures-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();auto t=std::make_shared<Track>();t->pcm=booth->tempRoot.getChildFile("gestures.f32");t->frames=24000*12;t->sampleRate=24000;t->channels=2;t->duration=12;t->grid={120,0,{},false};t->bpm=120;t->identity=String::repeatedString("c",64);t->bands.resize(12*150*3,40);
             {FileOutputStream pcm(t->pcm);for(int c=0;c<2;++c)for(int i=0;i<t->frames;++i)pcm.writeFloat(static_cast<float>(.04*std::sin(i*2*MathConstants<double>::pi*440/24000)));}booth->decks[0].show(t);booth->startSimulation(out.withFileExtension("ipc.json"));const auto started=Time::getMillisecondCounterHiRes();
