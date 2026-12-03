@@ -111,6 +111,17 @@ public:
             visible.push_back(i);}
         table.updateContent();table.repaint();status.setText(juce::String(static_cast<int>(visible.size()))+" tracks | read-only "+juce::String(catalog["sourceKind"].toString()=="collection"?"rekordbox collection":catalog["sourceKind"].toString()=="onelibrary"?"OneLibrary export":"rekordbox export"),juce::dontSendNotification);}
     int getNumRows()override{return static_cast<int>(visible.size());}
+    // Resolve a catalog row's declared audio path without touching the room
+    // timeline. Room admission uses the extension; the loader re-checks the
+    // actual resolved file before publishing or decoding.
+    juce::File sourceFile(int id,const juce::String& contentId)const{
+        auto* tracks=catalog["tracks"].getArray();if(!tracks)return {};
+        for(const auto& track:*tracks){
+            const bool match=contentId.isNotEmpty()?track["contentId"].toString()==contentId:static_cast<int>(track["id"])==id;
+            if(match){const auto path=track["filePath"].toString();return path.isNotEmpty()?juce::File(path):juce::File{};}
+        }
+        return {};
+    }
     void paintRowBackground(juce::Graphics& g,int row,int,int height,bool selected)override{g.fillAll(selected?juce::Colour(0xff73312e):juce::Colour(row%2?0xff17191c:0xff111316));g.setColour(juce::Colour(0xff292b2e));g.drawHorizontalLine(height-1,0,2000);}
     void paintCell(juce::Graphics& g,int row,int column,int width,int height,bool)override{auto* tracks=catalog["tracks"].getArray();if(!tracks||row<0||row>=getNumRows())return;
         const auto& t=(*tracks)[visible[static_cast<size_t>(row)]];const char* key=column==1?"title":column==2?"artist":column==3?"bpm":"key";

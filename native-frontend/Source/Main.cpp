@@ -106,6 +106,9 @@ struct Track {
     ~Track() { if (!pcmOwner&&pcm.existsAsFile()) pcm.deleteFile();if(!pcmOwner&&ownsSource&&source.existsAsFile())source.deleteFile();if(sharedRecordFile.existsAsFile())sharedRecordFile.deleteFile(); }
 };
 struct LocalAnalysis {double bpm=0,origin=0,confidence=0;String key;std::vector<unsigned char> bands;};
+// Room admission and room loads are local-only for M4A until transfer and
+// mixed-OS decoding are qualified. Keep the check in one place.
+bool localOnlyM4a(const File& file){return file.getFileExtension().equalsIgnoreCase(".m4a");}
 LocalAnalysis readLocalAnalysis(const File& file,const Track& track){
     const auto require=[](bool okay,const char* why){if(!okay)throw std::runtime_error(why);};
     require(file.existsAsFile()&&file.getSize()>0&&file.getSize()<=48*1024*1024,"Invalid native analysis file size");
@@ -309,6 +312,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     std::array<Colour,8> hotColors{Colour(0xffe7463d),Colour(0xfff28c32),Colour(0xffffd85a),Colour(0xfff2e9c8),Colour(0xff5db1d1),Colour(0xff3567ad),Colour(0xff65528d),Colour(0xff4e8b78)};
     Label title,metadata,cueLabel,badge;
     String loadError;
+    File loadSource;
     Slider cue;
     std::shared_ptr<Track> track,pendingAnalysis;
     bool analysisInFlight=false;
@@ -382,7 +386,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             hot[i].setTooltip("Set or trigger cue; Ctrl replaces at playhead; Shift deletes");hot[i].onClick=[this,i]{
                 const auto modifiers=ModifierKeys::getCurrentModifiersRealtime();
                 activateHot(i,modifiers.isCtrlDown(),modifiers.isShiftDown());};}
-        unload.onClick=[this]{if(jog.active())return;pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();retryTransfer.setVisible(false);loadError.clear();metadata.setTooltip({});wave.endGesture();++generation;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();if(onUnload)onUnload();track.reset();playing=false;cueHeld=cueWasPlaying=false;engineReady=false;wave.clearWaveData();overview.clearWaveData();
+        unload.onClick=[this]{if(jog.active())return;pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();retryTransfer.setVisible(false);loadError.clear();loadSource=File{};metadata.setTooltip({});wave.endGesture();++generation;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();if(onUnload)onUnload();track.reset();playing=false;cueHeld=cueWasPlaying=false;engineReady=false;wave.clearWaveData();overview.clearWaveData();
             wave.duration=overview.duration=0;wave.hotCues={};overview.hotCues={};hotLoopEnds={};hotLabels={};applyCuePoint(0);settingGrid=true;grid.setGrid({});settingGrid=false;grid.setEnabled(false);metadata.setText("Load a file or browse a rekordbox USB",dontSendNotification);wave.loopActive=false;play.setButtonText("PLAY");title.setText("No track loaded",dontSendNotification);
             cue.setRange(0,1);cue.setValue(0,dontSendNotification);repaint();};
     }
@@ -507,7 +511,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     void applyLoopState(const var& state){if(!syzygy::validLoopState(state))return;wave.loopActive=state["active"];hasLoop=state["hasLoop"];wave.loopStart=state["start"];wave.loopEnd=state["end"];loopBeats=state["beats"];if(!wave.loopActive)loopAdjust=0;
         wave.loopInMark=state["pending"].isVoid()?std::nullopt:std::optional<double>{static_cast<double>(state["pending"])};overview.loopInMark=wave.loopInMark;overview.loopStart=wave.loopStart;overview.loopEnd=wave.loopEnd;overview.loopActive=wave.loopActive;refreshLoopButtons();wave.repaint();overview.repaint();}
     void sendLoop(String kind="edit"){if(wave.loopActive)hasLoop=true;else loopAdjust=0;refreshLoopButtons();overview.loopStart=wave.loopStart;overview.loopEnd=wave.loopEnd;overview.loopActive=wave.loopActive;overview.loopInMark=wave.loopInMark;wave.repaint();overview.repaint();if(onLoop)onLoop(kind);}
-    void show(std::shared_ptr<Track> value){pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();retryTransfer.setVisible(false);loadError.clear();wave.status.clear();wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);track=std::move(value);playing=false;cueHeld=cueWasPlaying=false;applyCuePoint(track->grid.origin>=0&&track->grid.origin<track->duration?track->grid.origin:0.);wave.loopActive=false;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();refreshLoopButtons();unload.setEnabled(true);load.setEnabled(true);usb.setEnabled(true);
+    void show(std::shared_ptr<Track> value){pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();retryTransfer.setVisible(false);loadError.clear();loadSource=File{};wave.status.clear();wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);track=std::move(value);playing=false;cueHeld=cueWasPlaying=false;applyCuePoint(track->grid.origin>=0&&track->grid.origin<track->duration?track->grid.origin:0.);wave.loopActive=false;hasLoop=false;loopAdjust=0;wave.loopInMark.reset();overview.loopInMark.reset();refreshLoopButtons();unload.setEnabled(true);load.setEnabled(true);usb.setEnabled(true);
         grid.setEnabled(true);
         hotColors={Colour(0xffe7463d),Colour(0xfff28c32),Colour(0xffffd85a),Colour(0xfff2e9c8),Colour(0xff5db1d1),Colour(0xff3567ad),Colour(0xff65528d),Colour(0xff4e8b78)};
         for(auto& h:hot)h.setTooltip("Set or trigger cue; Ctrl replaces at playhead; Shift deletes");
@@ -666,12 +670,15 @@ public:
     void resetSharedServo(size_t);void tickSharedServo();var sharedServoDiagnostics()const;
     uint64_t sharedEpoch=0;
     bool sharedTracks=false,applyingShared=false;
+    // Test-only: exercise room admission/load guards without opening a network
+    // session. Production always requires sharedTracks && shared->active().
+    bool sharedTrackModeForTest=false;
     static String assetKey(const var&);static String loadStamp(const var&);
     std::array<String,4> cueProjection;
     std::array<uint64_t,4> cueRevision{};
     void applySharedCues(size_t);
     bool retrySharedTrack(size_t);    void publishSharedTrack(size_t);void sharedTrackEvent(const var&);void reconcileSharedDeck(size_t);void applySharedTransport(size_t,bool repair=false);void releaseUnusedSharedAssets();
-    bool sharedTrackMode()const{return sharedTracks&&shared&&shared->active();}
+    bool sharedTrackMode()const{return sharedTrackModeForTest||(sharedTracks&&shared&&shared->active());}
     bool libraryOpen=true,singleDeck=false,audioReady=false;
     bool silentLiveCheck=false;
     int focused=0;
@@ -850,22 +857,24 @@ public:
         // This generated application-owned directory is the only recursive target.
         if(tempRoot.getParentDirectory()==File::getSpecialLocation(File::tempDirectory)&&tempRoot.getFileName().startsWith("SyzygyNative-")&&!tempRoot.isSymbolicLink())tempRoot.deleteRecursively();
     }
-    void load(size_t index,const File& file,var preparation={},File usbRoot={},int usbId=0,String contentId={}) {
+    void load(size_t index,const File& file,var preparation={},File usbRoot={},int usbId=0,String contentId={},File sourceHint={}) {
         cancelAudioPlay(index);
         if(decks[index].playing||decks[index].jog.active()){status.setText("Pause this deck before loading another track",dontSendNotification);return;}
-        if(sharedTrackMode()&&file.getFileExtension().equalsIgnoreCase(".m4a")){status.setText("M4A is local-only; room transfer is not enabled yet",dontSendNotification);return;}
+        if(sharedTrackMode()&&localOnlyM4a(file)){status.setText("M4A is local-only; room transfer is not enabled yet",dontSendNotification);return;}
         if(sharedTrackMode()&&!shared->clock.synced()){status.setText("Wait for the shared clock before loading",dontSendNotification);return;}
-        localPreparing[index]=sharedTrackMode();localLoadAt[index]=sharedTrackMode()?shared->now():0;installedAsset[index].clear();
+        const bool sharedLoad=sharedTrackMode();
+        localPreparing[index]=sharedLoad;localLoadAt[index]=sharedLoad?shared->now():0;installedAsset[index].clear();
         displayAnchors[index].valid=false;
         if(engine.running())engine.unload(static_cast<int>(index));decks[index].engineReady=false;decks[index].playing=false;
         if(cancelled[index])cancelled[index]->store(true);
         const auto cancellation=cancelled[index]=std::make_shared<std::atomic_bool>(false);
         auto& d=decks[index];const auto token=++d.generation;
+        d.loadSource=file.getFullPathName().isNotEmpty()?file:sourceHint;
         if(!sharedTrackMode()){soloImported[index]=false;soloLoopStages[index].clear();d.playbackRate=d.nominalRate=rate[index].getValue();soloTimeline.reset(static_cast<int>(index),token,0,d.playbackRate);soloProjectedAt[index]=0;}
         d.pendingAnalysis.reset();d.analysisInFlight=true;d.analysisError.clear();d.retryTransfer.setVisible(false);d.grid.setEnabled(false);
         d.wave.status="Preparing track in background...";d.wave.clearWaveData();d.overview.clearWaveData();d.wave.hotCues={};d.overview.hotCues={};d.hotLoopEnds={};d.wave.duration=d.overview.duration=0;d.track.reset();d.refreshHot();d.setPosition(0);d.repaint();
         const auto root=tempRoot;
-        preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),index,token,file,root,cancellation,preparation,usbRoot,usbId,contentId]()mutable {
+        preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),index,token,file,root,cancellation,preparation,usbRoot,usbId,contentId,sharedLoad]()mutable {
             const auto completed=[safe,index,token](std::shared_ptr<Track> track,String error,bool workerInvoked=false){
                 MessageManager::callAsync([safe,index,token,track,error,workerInvoked]{
                     if(!safe||safe->decks[index].generation!=token)return;
@@ -896,6 +905,15 @@ public:
                 if(usbId)preparation=libraryRead("track",usbRoot,usbId,root,{},cancellation,contentId);
                 else if(!preparation.isObject()){auto volume=file;for(int depth=0;depth<64&&volume.getParentDirectory()!=volume;++depth)volume=volume.getParentDirectory();
                     if(hasUsbExport(volume))try{preparation=libraryRead("track-file",volume,0,root,file,cancellation);}catch(...) {}}
+                // Room decks are replaced only after this resolved-file check.
+                // A catalog hint can be absent or stale, so the loader validates
+                // the actual path returned by the library reader as well.
+                if(sharedLoad){
+                    const File resolved=usbId?File(preparation["audio"].toString()):file;
+                    const File preparedAudio(preparation["audio"].toString());
+                    if(localOnlyM4a(resolved)||localOnlyM4a(preparedAudio))
+                        throw std::runtime_error("M4A is local-only; room transfer is not enabled yet");
+                }
                 auto track=decodeTrack(usbId?File(preparation["audio"].toString()):file,root,cancellation,preparation);
                 if(completeTrack(track,root,cancellation,preparation,{},false)){completed(track,{});return;}
                 MessageManager::callAsync([safe,index,token,track,root,cancellation,preparation,completed]{
@@ -929,7 +947,7 @@ public:
     void failedPreparation(size_t index,const String& error){
         // Only the caller's still-current proposal may enter this rollback.
         decks[index].analysisInFlight=false;localPreparing[index]=false;if(sharedTrackMode())reconcileSharedDeck(index);
-        auto& deck=decks[index];deck.loadError=error;deck.wave.status=error;
+        auto& deck=decks[index];deck.loadError=error;deck.loadSource=File{};deck.wave.status=error;
         if(deck.track)deck.refreshMetadata();else deck.metadata.setText("Load failed | choose another track",dontSendNotification);deck.metadata.setTooltip(error);
         status.setText("Cannot load track: "+error,dontSendNotification);deck.repaint();
     }
@@ -946,7 +964,9 @@ public:
             syzygy::Grid g{bpm,origin,{},static_cast<bool>(v["variable"])};if(auto* b=v["beats"].getArray())for(const auto& x:*b){const double n=x;if(!std::isfinite(n)||(!g.beats.empty()&&n<=g.beats.back()))return;g.beats.push_back(n);}
             d.settingGrid=true;d.grid.value=std::move(g);d.grid.notify();d.settingGrid=false;
         }catch(...) {}}
-    void loadUsb(size_t index,const File& root,int id,String contentId={}){load(index,{}, {},root,id,contentId);}
+    void loadUsb(size_t index,const File& root,int id,String contentId={}){const auto source=library.sourceFile(id,contentId);
+        if(sharedTrackMode()&&localOnlyM4a(source)){status.setText("M4A is local-only; room transfer is not enabled yet",dontSendNotification);return;}
+        load(index,{}, {},root,id,contentId,source);}
     void showLibrary(){if(getHeight()<850&&fxOpen&&std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;})){fxOpen=false;fx.setVisible(false);}libraryOpen=true;library.setVisible(true);resized();if(library.roots.empty())refreshDrives();}
     void refreshDrives(){library.status.setText("Finding installed collections and USB exports...",dontSendNotification);
         const auto temporary=tempRoot;const auto cancel=closing;const auto previous=library.roots;jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),temporary,cancel,previous]{Array<File> roots;File::findFileSystemRoots(roots);std::vector<File> matches;
@@ -1353,7 +1373,7 @@ public:
     void initialise(const String& commandLine) override {
         StringArray args;args.addTokens(commandLine,true);args.trim();for(auto& a:args)a=a.unquoted();
         // Explicit acceptance modes never fall through to the user's profile.
-        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--wave-columns","--wave-raster-tests","--file-picker-test","--m4a-reject-retry-test","--wave-window-profile","--library-window-profile","--library-source-profile"};
+        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--wave-columns","--wave-raster-tests","--file-picker-test","--m4a-reject-retry-test","--room-m4a-guard-test","--wave-window-profile","--library-window-profile","--library-source-profile"};
         if(!args.isEmpty()&&acceptanceModes.contains(args[0])&&SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","").isEmpty()){
             temporaryTestProfile=File::getSpecialLocation(File::tempDirectory).getChildFile("SyzygyNative-acceptance-"+Uuid().toString());
             if(temporaryTestProfile.createDirectory().failed()){setApplicationReturnValue(1);quit();return;}
@@ -2488,6 +2508,80 @@ public:
             (*next)();
         };
         (*next)();
+        return;
+    }
+    if(args.size()==2 && args[0]=="--room-m4a-guard-test"){
+        auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);
+        const auto m4a=File::getSpecialLocation(File::tempDirectory).getChildFile("room-guard-local.m4a");
+        Array<var> checks;bool pass=true;
+        const auto record=[&](const String& name,bool ok,var detail={}){
+            checks.add(syzygy::object({{"name",name},{"pass",ok},{"detail",detail}}));pass&=ok;};
+
+        // A loaded local M4A blocks Host and Join before session state changes.
+        auto local=std::make_shared<Track>();local->source=m4a;local->title="Local M4A";local->duration=2.0;
+        local->frames=96000;local->sampleRate=48000;local->channels=2;
+        local->identity=String::repeatedString(String::charToString('m'),64);
+        booth->decks[0].track=local;booth->decks[0].loadSource=File{};
+        const auto epoch=booth->sharedEpoch;
+        for(const auto* mode:{"host","join"}){
+            const bool accepted=booth->enterRoom(syzygy::object({{"name","Guard"},{"service","offline"},
+                {"room","LOCAL"},{"mode",String(mode)}}));
+            record(String("loaded-")+mode,!accepted&&booth->status.getText().contains("M4A is local-only")
+                &&booth->decks[0].track==local&&booth->sharedEpoch==epoch
+                &&(!booth->shared||!booth->shared->active()),
+                syzygy::object({{"accepted",accepted},{"status",booth->status.getText()}}));
+        }
+        booth->decks[0].track.reset();
+
+        // A local M4A that is still preparing blocks admission the same way.
+        booth->decks[0].loadSource=m4a;
+        const auto preparingGeneration=booth->decks[0].generation;
+        const bool loadingAccepted=booth->enterRoom(syzygy::object({{"name","Guard"},{"service","offline"},
+            {"room","LOCAL"},{"mode","host"}}));
+        record("loading-host",!loadingAccepted&&booth->status.getText().contains("M4A is local-only")
+            &&booth->decks[0].generation==preparingGeneration&&booth->decks[0].loadSource==m4a,
+            syzygy::object({{"accepted",loadingAccepted},{"status",booth->status.getText()}}));
+        booth->decks[0].loadSource=File{};
+
+        // Room-active test double for the two library/USB load guards. No
+        // network session is started and no room timeline is replaced.
+        booth->sharedTracks=true;booth->sharedTrackModeForTest=true;
+        booth->shared=std::make_unique<syzygy::SharedSession>();booth->shared->clock.isHost=true;
+
+        Array<var> tracks;
+        tracks.add(syzygy::object({{"id",7},{"contentId","m4a-7"},{"filePath","Contents/local.m4a"},{"title","Local M4A"}}));
+        tracks.add(syzygy::object({{"id",8},{"contentId","wav-8"},{"filePath","Contents/local.wav"},{"title","Local WAV"}}));
+        booth->library.setCatalog(syzygy::object({{"tracks",tracks}}));
+        const auto catalogM4a=booth->library.sourceFile(7,"m4a-7"),catalogWav=booth->library.sourceFile(8,"wav-8");
+        record("catalog-resolve",catalogM4a.getFileExtension().equalsIgnoreCase(".m4a")
+            &&catalogWav.getFileExtension().equalsIgnoreCase(".wav"),
+            syzygy::object({{"m4a",catalogM4a.getFullPathName()},{"wav",catalogWav.getFullPathName()}}));
+
+        // The catalog path is rejected before load() clears a deck or replaces
+        // a room timeline.
+        const auto libraryGeneration=booth->decks[1].generation;
+        booth->loadUsb(1,File("C:\\room-guard-usb"),7,"m4a-7");
+        record("library-m4a",booth->decks[1].track==nullptr&&booth->decks[1].generation==libraryGeneration
+            &&booth->status.getText().contains("M4A is local-only"),
+            syzygy::object({{"status",booth->status.getText()},{"generation",String(static_cast<int64>(booth->decks[1].generation))}}));
+
+        // A non-M4A wrapper that resolves to M4A audio must fail before decode
+        // or publication, and leave no PCM.
+        booth->afterLoad=[this,booth,out,checks,pass,m4a]()mutable{
+            Array<File> pcm;booth->tempRoot.findChildFiles(pcm,File::findFiles,true,"*.f32");
+            const bool rejected=booth->decks[2].track==nullptr
+                &&booth->decks[2].loadSource.getFullPathName().isEmpty()
+                &&booth->status.getText().contains("M4A is local-only")&&pcm.isEmpty();
+            auto all=checks;
+            all.add(syzygy::object({{"name","resolved-audio"},{"pass",rejected},
+                {"detail",syzygy::object({{"status",booth->status.getText()},{"pcm",pcm.size()}})}}));
+            bool ok=pass&&rejected;for(const auto& check:all)if(!static_cast<bool>(check["pass"]))ok=false;
+            syzygy::writeJson(out,syzygy::object({{"status",ok?"PASS":"FAIL"},{"audioDeviceOpened",false},
+                {"networkStarted",false},{"checks",all}}));
+            if(!ok)setApplicationReturnValue(1);quit();
+        };
+        booth->load(2,File("C:\\room-guard-wrapper.wav"),
+            syzygy::object({{"audio",m4a.getFullPathName()},{"title","Resolved M4A"}}));
         return;
     }
     if(args.size()>=2 && (args[0]=="--capture" || args[0]=="--capture-render" || args[0]=="--capture-four")) {
