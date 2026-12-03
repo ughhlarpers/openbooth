@@ -970,6 +970,7 @@ public:
     struct AudioPlayRequest {uint64_t generation;double position,requested;String sharedPlan;bool followRoom=false;};
     std::array<std::optional<AudioPlayRequest>,4> pendingAudioPlays;
     std::function<bool()> audioStarter; // Isolated checks inject a muted opener.
+    std::function<StringArray()> outputScannerForTest;
 
 
     uint64_t audioEpoch=0;
@@ -1738,8 +1739,9 @@ public:
         if(audioWindow)audioWindow->panel->refresh();
     }
     void showAudio(){
+        const bool opening=!audioWindow||!audioWindow->isVisible();
         if(!audioWindow){audioWindow=std::make_unique<syzygy::AudioWindow>(outputDevice,routing,refreshDevice,audioButton);audioWindow->setLookAndFeel(&skin);audioWindow->panel->readState=[this]{return audioState();};}
-        refreshAudioSummary();audioWindow->setVisible(true);audioWindow->toFront(true);audioWindow->panel->begin();if(!engine.running()&&(outputNames.isEmpty()||!outputChoiceAvailable))scanOutputs();
+        refreshAudioSummary();audioWindow->setVisible(true);audioWindow->toFront(true);audioWindow->panel->begin();if(opening&&!engine.running())scanOutputs();
     }
     void setProgrammeOutput(bool on){
         try{if(on){if(!audioReady)throw std::runtime_error("Start audio before enabling the programme feed");engine.programmeOutput.start(engine.snapshot().rate);}
@@ -2091,11 +2093,11 @@ public:
             outputDevice.setSelectedId(unavailableId,dontSendNotification);
         }
     }
-    void scanOutputs(){if(scanningOutputs)return;scanningOutputs=true;refreshDevice.setButtonText("Refreshing...");refreshAudioSummary();jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this)]{
+    void scanOutputs(){if(scanningOutputs)return;scanningOutputs=true;refreshDevice.setButtonText("Refreshing...");refreshAudioSummary();jobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),scan=outputScannerForTest]{
       #if defined(SYZYGY_SOURCE_ONLY)
-        const auto names=syzygy::LiveEngine::sourceDeviceNames();
+        const auto names=scan?scan():syzygy::LiveEngine::sourceDeviceNames();
       #else
-        const auto names=syzygy::outputDevices();
+        const auto names=scan?scan():syzygy::outputDevices();
       #endif
         MessageManager::callAsync([safe,names]{if(!safe)return;
         safe->outputNames=names;safe->updateOutputChoices();safe->scanningOutputs=false;
@@ -2576,7 +2578,40 @@ public:
             const File out(args[1]);
             const String action=args[2],wanted="Fixture USB Interface",other="Fixture Laptop Speakers";
             bool pass=false,missingBlocked=false,reconnected=false,defaultAllowed=false;
-            if(action=="failure"){
+            if(action=="refresh"){
+                booth->audioPreferences.device=wanted;
+                booth->outputNames={wanted};
+                booth->updateOutputChoices();
+                booth->outputScannerForTest=[wanted,other]{return StringArray{other,wanted};};
+                booth->showAudio();
+                struct RefreshChecks{bool newOutput=false,visibleDidNotRefresh=false;};
+                auto checks=std::make_shared<RefreshChecks>();
+                const auto deadline=Time::getMillisecondCounterHiRes()+2000;
+                testTimer=std::make_unique<CallbackTimer>();
+                testTimer->action=[this,booth,out,wanted,other,checks,deadline]{
+                    const bool selected=booth->outputDevice.getText()==wanted&&booth->audioPreferences.device==wanted;
+                    if(!checks->newOutput&&!booth->scanningOutputs&&booth->outputNames.contains(other)){
+                        checks->newOutput=selected;
+                        booth->showAudio();
+                        checks->visibleDidNotRefresh=!booth->scanningOutputs;
+                        booth->outputScannerForTest=[wanted]{return StringArray{wanted};};
+                        booth->audioWindow->closeButtonPressed();
+                        booth->showAudio();
+                    }
+                    const bool refreshedOnReopen=checks->newOutput&&!booth->scanningOutputs
+                        &&!booth->outputNames.contains(other)&&selected;
+                    if(!refreshedOnReopen&&Time::getMillisecondCounterHiRes()<deadline)return;
+                    testTimer->stopTimer();
+                    const bool ok=refreshedOnReopen&&checks->visibleDidNotRefresh;
+                    syzygy::writeJson(out,syzygy::object({{"status",ok?"PASS":"FAIL"},{"newOutputVisible",checks->newOutput},
+                        {"visiblePanelDidNotRescan",checks->visibleDidNotRefresh},{"removedOutputGoneOnReopen",refreshedOnReopen},
+                        {"savedOutputRetained",selected},{"audioDeviceOpened",false}}));
+                    if(!ok)setApplicationReturnValue(1);
+                    quit();
+                };
+                testTimer->startTimer(15);return;
+            }else if(action=="failure"){
+                booth->outputScannerForTest=[wanted]{return StringArray{wanted};};
                 booth->outputNames={wanted};booth->updateOutputChoices();
                 booth->audioStarter=[]()->bool{throw std::runtime_error("Fixture output rejected opening");};
                 const bool rejected=!booth->openAudio();

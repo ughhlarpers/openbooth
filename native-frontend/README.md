@@ -88,7 +88,7 @@ For tracks without prepared timing, automatic analysis can create a variable gri
 
 Load a track and press PLAY: the chosen native output opens and waits for buffering. In a room, click Enable audio in AUDIO to listen to the existing room timeline without starting a deck. The source engine uses the device callback's render clock for shared transport; software-only timing tests do not measure speaker latency. PLAY again, CUE/seek, unload/replacement or explicit audio Stop cancels a pending start. Existing shared playback is followed without publishing a stale replacement PLAY. Use AUDIO to choose the device/listening setup, refresh devices or explicitly enable/disable local audio. Device changes lock while the output opens or runs. Private headphone CUE needs at least four output channels. Closing this panel stops its polling and leaves playback/recording running. Master/CUE controls remain in the performance view.
 
-Syzygy remembers the output device and listening setup in its local profile. If the chosen device is missing, connect it and use Refresh devices, or explicitly select a different output. Choosing Default system output follows the operating system's current default.
+Syzygy remembers the output device and listening setup in its local profile. Opening AUDIO with playback disabled refreshes the device list. If the chosen device is missing, connect it and reopen AUDIO or use Refresh devices. Choosing Default system output follows the operating system's current default.
 
 Stopping local audio ends a held transport CUE locally. Press PLAY to reopen the output. A queued room launch keeps its original time when you reopen audio.
 
@@ -128,7 +128,7 @@ Current validation and exact limits: docs/NATIVE-1.0-PROGRESS.md (also packaged)
 
 Extract the portable ZIP and keep its files together. Launch Syzygy Native Preview.exe; the window identifies the current development build. Open **LIBRARY** to find tracks. Drag a row onto a paused deck, double-click to load into the selected deck, or use **FILE** on the deck. Prepared Rekordbox grids, waveforms and hot cues are reused. A playing deck rejects replacement. Open ROOM, enter your DJ name and Host room, or enter another DJ's ten-character code and Join room.
 
-Open **AUDIO** and choose an output while audio is stopped. **Refresh devices** updates the list. Press **PLAY** on a loaded deck to open the output and start playback, or choose **Enable audio** in a room to follow existing playback. **Stop Audio** stops this application's output.
+Open **AUDIO** to refresh and choose an output while audio is stopped. Use **Refresh devices** to update the list while the panel is open. Press **PLAY** on a loaded deck to open the output and start playback, or choose **Enable audio** in a room to follow existing playback. **Stop Audio** stops this application's output.
 
 Mixer channel strips have HI/MID/LOW EQ, TRIM, COLOR and a LEVEL knob. Double-click EQ, trim or color for neutral. Double-click LEVEL for full level. Master changes local output level. The master meter estimates output from the programme peak and master level.
 
