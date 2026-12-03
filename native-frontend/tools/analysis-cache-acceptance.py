@@ -2,6 +2,7 @@
 import argparse
 import base64
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
@@ -87,6 +88,35 @@ def main():
         assert report['cacheHit'] is True and report['analysisWorkerInvoked'] is False
         assert digest(cached) == original
         rows.append({'case': 'valid-cache-reused-byte-identically', 'status': 'PASS'})
+
+        cases = [
+            ('cache-directory-is-file', lambda destination: destination.parent),
+            ('cache-entry-is-directory', lambda destination: destination / 'existing.txt'),
+        ]
+        for name, blocker_path in cases:
+            profile = root / (name + '-profile')
+            cached = cache_path(source, profile)
+            blocker = blocker_path(cached)
+            blocker.parent.mkdir(parents=True)
+            blocker.write_text('leave this intact', encoding='utf-8')
+            report = capture(name, source, profile)
+            assert report['analysisWorkerInvoked'] is True and report['cacheHit'] is False, report
+            assert not report['analysisError'] and abs(report['gridBpm'] - 120) < .01, report
+            assert blocker.read_text(encoding='utf-8') == 'leave this intact'
+            assert not list(cached.parent.glob('*.tmp'))
+            rows.append({'case': name, 'status': 'PASS', 'gridBpm': report['gridBpm']})
+
+        profile = root / 'concurrent-profile'
+        with ThreadPoolExecutor(max_workers=2) as captures:
+            pending = [captures.submit(capture, f'concurrent-{index}', source, profile)
+                       for index in (1, 2)]
+            reports = [capture_result.result() for capture_result in pending]
+        assert all(not report['analysisError'] and abs(report['gridBpm'] - 120) < .01
+                   for report in reports), reports
+        cached = cache_path(source, profile)
+        assert json.loads(cached.read_text(encoding='utf-8')) == seed
+        assert not list(cached.parent.glob('*.tmp'))
+        rows.append({'case': 'concurrent-processes-share-cache', 'status': 'PASS'})
 
         edits = [('bad-base64', 'threeBand', '%%%'), ('empty-wave', 'threeBand', ''),
                  ('incomplete-wave', 'threeBand', base64.b64encode(b'ab').decode()),
