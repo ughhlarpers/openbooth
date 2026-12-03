@@ -829,6 +829,15 @@ struct Job : ThreadPoolJob {
     JobStatus runJob() override { task(); return jobHasFinished; }
 };
 struct CallbackTimer : Timer {std::function<void()> action;void timerCallback()override{if(action)action();}};
+juce::Rectangle<int> fittedWindowBounds(juce::Rectangle<int> workArea,BorderSize<int> frame,Point<int> preferredSize){
+    const auto available=frame.subtractedFrom(workArea);
+    return available.withSizeKeepingCentre(jmin(preferredSize.x,available.getWidth()),
+                                          jmin(preferredSize.y,available.getHeight()));
+}
+BorderSize<int> windowFrame(Component& window){
+    if(auto* peer=window.getPeer())if(const auto frame=peer->getFrameSizeIfPresent())return *frame;
+    return {32,8,8,8};
+}
 class Booth : public Component, public DragAndDropContainer, private Timer {
 public:
     Skin skin;
@@ -1995,8 +2004,21 @@ public:
                 auto& fader=rate[static_cast<size_t>(target[1]-'0')];
                 return fader.valueToProportionOfLength(fader.getValue());
             };
-            midiWindow->setContentOwned(midiPanel,true);midiWindow->centreWithSize(900,570);}}
-    void showMidi(){ensureMidiPanel();midiWindow->setVisible(true);midiWindow->toFront(true);}
+            midiWindow->setContentOwned(midiPanel,true);
+            const auto bounds=fittedWindowBounds(getParentMonitorArea(),windowFrame(*midiWindow),{900,570});
+            if(!bounds.isEmpty())midiWindow->setBounds(bounds);
+        }}
+    void showMidi(){
+        ensureMidiPanel();
+        const auto workArea=midiWindow->getParentMonitorArea();
+        const auto frame=windowFrame(*midiWindow);
+        if(!workArea.contains(frame.addedTo(midiWindow->getBounds()))){
+            const auto bounds=fittedWindowBounds(workArea,frame,{900,570});
+            if(!bounds.isEmpty())midiWindow->setBounds(bounds);
+        }
+        midiWindow->setVisible(true);
+        midiWindow->toFront(true);
+    }
     void beginMidiPick(bool show=true){midiPicker.entries.clear();midiPicker.navigation={&layoutButton,&deckFocus,&fxButton,&libraryButton};const auto add=[this](Component& c,const String& target){midiPicker.entries.push_back({&c,target});};
         for(size_t i=0;i<4;++i){auto& d=decks[i];auto& c=channels[i];midiPicker.navigation.push_back(&d.deckPanel);const auto deck="d"+String(static_cast<int>(i))+"@cdj-3000x:";const auto strip="mx@djm-a9:ch"+String(static_cast<int>(i))+".";add(d.syncButton,deck+"sync");add(d.masterButton,deck+"master");
             add(d.play,deck+"play");add(d.cueButton,deck+"cue");add(d.quantize,deck+"quantize");add(d.quantizeDivision,"midi:d"+String(static_cast<int>(i))+".quantize-division");add(mt[i],deck+"mastertempo");add(rate[i],deck+"tempo");add(tempoRange[i],deck+"temporange");add(tempoReset[i],deck+"temporeset");add(d.loop,deck+"reloop");add(d.loopHalf,"midi:d"+String(static_cast<int>(i))+".loop-half");add(d.loopTwice,"midi:d"+String(static_cast<int>(i))+".loop-double");add(d.minus,deck+"nudgeback");add(d.plus,deck+"nudgefwd");add(d.vinyl,deck+"jogmode/toggle");add(d.wave,deck+"jogtop");add(d.loopIn,deck+"loopin");add(d.loopOut,deck+"loopout");add(d.jumpBack,deck+"beatjumpl");add(d.jumpForward,deck+"beatjumpr");add(d.edit,deck+"screen/view=grid");add(d.grid.earlier,deck+"screen/grid=back");add(d.grid.later,deck+"screen/grid=forward");add(d.grid.reset,deck+"screen/grid=reset");
@@ -2493,18 +2515,12 @@ public:
 #include "Inpulse500Tests.h"
 class Window : public DocumentWindow {
 public:
-    static juce::Rectangle<int> fittedBounds(juce::Rectangle<int> workArea, BorderSize<int> frame){
-        const auto available=frame.subtractedFrom(workArea);
-        return available.withSizeKeepingCentre(jmin(1440,available.getWidth()),jmin(900,available.getHeight()));
-    }
     Window(bool visible=true):DocumentWindow("Syzygy Development "+String(SYZYGY_VERSION),Colour(0xff151719),DocumentWindow::allButtons){
         setUsingNativeTitleBar(true);setContentOwned(new Booth(),true);setResizable(true,false);
         const auto& desktop=Desktop::getInstance();
         const auto* display=desktop.getDisplays().getDisplayForPoint(desktop.getMainMouseSource().getScreenPosition().roundToInt());
         if(visible&&display){
-            BorderSize<int> frame(32,8,8,8);
-            if(auto* peer=getPeer())if(const auto nativeFrame=peer->getFrameSizeIfPresent())frame=*nativeFrame;
-            const auto bounds=fittedBounds(display->userArea,frame);
+            const auto bounds=fittedWindowBounds(display->userArea,windowFrame(*this),{1440,900});
             if(!bounds.isEmpty()){
                 setBounds(bounds);
                 if(bounds.getWidth()<1024||bounds.getHeight()<620)
@@ -3947,8 +3963,52 @@ public:
                 jumpPicker=silent&&fractionalStep&&increased&&decreased&&highClamp&&lowClamp&&banked&&mappingReloaded
                     &&resolvedJump==2&&deck.currentPosition()==previousPosition&&bindings.size()==6&&bindings.back().mode=="relative-2c";
             }
+            auto& panel=*booth->midiPanel;
+            TextButton* monitorButton=nullptr;
+            for(auto* child:panel.getChildren())
+                if(auto* button=dynamic_cast<TextButton*>(child);button&&button->getButtonText()=="MIDI MONITOR")
+                    monitorButton=button;
+            bool midiPanelFits=monitorButton!=nullptr;
+            Array<var> midiLayouts;
+            if(monitorButton)for(const auto size:std::array<Point<int>,3>{{{624,440},{784,560},{900,570}}}){
+                panel.setSize(size.x,size.y);
+                for(const bool monitor:{false,true}){
+                    if(monitor)monitorButton->onClick();
+                    const auto& children=panel.getChildren();
+                    bool controlsFit=panel.table.isVisible()!=monitor;
+                    int reconnectWidth=0;
+                    for(int i=0;i<children.size();++i){
+                        const auto* child=children[i];
+                        if(!child->isVisible())continue;
+                        const auto bounds=child->getBounds();
+                        controlsFit&=panel.getLocalBounds().contains(bounds)&&bounds.getWidth()>=45&&bounds.getHeight()>=18;
+                        if(const auto* toggle=dynamic_cast<const ToggleButton*>(child);toggle&&toggle->getButtonText()=="Reconnect on launch")
+                            reconnectWidth=bounds.getWidth();
+                        for(int j=i+1;j<children.size();++j)
+                            if(children[j]->isVisible())controlsFit&=!bounds.intersects(children[j]->getBounds());
+                    }
+                    controlsFit&=reconnectWidth>=135;
+                    midiPanelFits&=controlsFit;
+                    midiLayouts.add(syzygy::object({{"width",size.x},{"height",size.y},{"monitor",monitor},
+                        {"reconnectWidth",reconnectWidth},{"pass",controlsFit}}));
+                    if(size.x==624){
+                        const auto shot=out.getSiblingFile(out.getFileNameWithoutExtension()+(monitor?"-compact-monitor.png":"-compact-panel.png"));
+                        FileOutputStream png(shot);PNGImageFormat().writeImageToStream(panel.createComponentSnapshot(panel.getLocalBounds()),png);
+                    }
+                    if(monitor)monitorButton->onClick();
+                }
+            }
+            const BorderSize<int> frame(32,8,8,8);
+            const juce::Rectangle<int> smallDisplay(-640,40,640,480), largeDisplay(0,0,1440,900);
+            const auto narrowWindow=fittedWindowBounds(smallDisplay,frame,{900,570});
+            const auto regularWindow=fittedWindowBounds(largeDisplay,frame,{900,570});
+            const bool midiWindowFits=smallDisplay.contains(frame.addedTo(narrowWindow))
+                &&narrowWindow.getWidth()==624&&narrowWindow.getHeight()==440
+                &&largeDisplay.contains(frame.addedTo(regularWindow))
+                &&regularWindow.getWidth()==900&&regularWindow.getHeight()==570;
             const bool pass=highlighted&&noAction&&bound&&learnSilent&&acts&&cancel&&colorPicker
-                &&deckBankPicker&&levelPicker&&sizePicker&&autoLoopPicker&&fxNavigation&&jumpPicker&&clearFooter;
+                &&deckBankPicker&&levelPicker&&sizePicker&&autoLoopPicker&&fxNavigation&&jumpPicker&&clearFooter
+                &&midiPanelFits&&midiWindowFits;
             syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},
                 {"audioDeviceOpened",false},{"midiDeviceOpened",false},{"hoverHighlight",highlighted},
                 {"pickDoesNotChangeControl",noAction},{"mappingLearned",bound},{"learnDoesNotChangeControl",learnSilent},
@@ -3956,6 +4016,7 @@ public:
                 {"deckBankPicker",deckBankPicker},{"channelLevelPicker",levelPicker},{"loopSizePicker",sizePicker},
                 {"autoLoopPicker",autoLoopPicker},{"quantizedLoopCatch",caught},{"loopResize",resized},{"loopExit",exited},
                 {"fxNavigationDuringPick",fxNavigation},{"beatJumpLengthPicker",jumpPicker},{"pickerInstructionsClearOfControls",clearFooter},
+                {"midiPanelLayouts",midiLayouts},{"midiWindowFitsWorkArea",midiWindowFits},
                 {"automaticTestProfile",temporaryTestProfile.getFullPathName()}}));
             if(!pass)setApplicationReturnValue(1);quit();return;
         }
@@ -4434,8 +4495,8 @@ public:
             const BorderSize<int> frame(32,8,8,8);
             const auto laptop=juce::Rectangle<int>(-1380,42,1280,678);
             const auto large=juce::Rectangle<int>(200,100,1920,1040);
-            const auto fitted=Window::fittedBounds(laptop,frame);
-            const auto regular=Window::fittedBounds(large,frame);
+            const auto fitted=fittedWindowBounds(laptop,frame,{1440,900});
+            const auto regular=fittedWindowBounds(large,frame,{1440,900});
             const bool fitsWorkArea=laptop.contains(frame.addedTo(fitted))&&large.contains(frame.addedTo(regular))
                 &&fitted.getWidth()==1264&&fitted.getHeight()==638&&regular.getWidth()==1440&&regular.getHeight()==900;
             const bool previewOffBooth=booth->render.getParentComponent()==nullptr;
