@@ -1,4 +1,5 @@
 #include "SharedSession.h"
+#include "SharedHandoff.h"
 namespace syzygy {
 // Call only after schema, time-window and journal acceptance checks. Restored
 // own-author facts must reserve their numbers before any application callback.
@@ -14,6 +15,7 @@ void SharedSession::hello(const juce::String& peer,bool acknowledgement){
     auto data=object({{"t","native-hello"},{"version",1},{"capability","mixer-clock-decks-cues-loops-jog-mt-fx-color-grid-syncui-18"},{"sharedJogMode",true},{"ack",acknowledgement}});
 #if defined(SYZYGY_SOURCE_ONLY)
     data.getDynamicObject()->setProperty("sharedCrossfader",true);
+    data.getDynamicObject()->setProperty("sharedHandoff",true);
 #endif
     sendTo(peer,data);
 }
@@ -64,17 +66,26 @@ void SharedSession::wire(const juce::String& from,const juce::var& data){
         const auto type=data["t"].toString();const auto local=localNow();
         if(type=="ping"){const double t0=data["t0"];if(eventNumber(data["t0"])&&std::isfinite(t0))sendTo(from,object({{"t","pong"},{"t0",t0},{"t1",clock.now(local)},{"t2",now()}}));return;}
         if(type=="pong"){if(eventNumber(data["t0"])&&eventNumber(data["t1"])&&eventNumber(data["t2"])){
-            const double rtt=local-static_cast<double>(data["t0"]);if(std::isfinite(rtt)&&rtt>=0&&rtt<=15000)roundTrips.add(rtt);
+            const double rtt=local-static_cast<double>(data["t0"]);if(std::isfinite(rtt)&&rtt>=0&&rtt<=15000){
+                roundTrips.add(rtt);if(handoffPeers.contains(from))handoffPongs[from]={local,rtt};
+            }
             clock.addSample(data["t0"],data["t1"],data["t2"],local,from==authority);}return;}
         if(type=="native-hello"){
             if(static_cast<int>(data["version"])!=1||data["capability"].toString()!="mixer-clock-decks-cues-loops-jog-mt-fx-color-grid-syncui-18"){error("Incompatible native session capabilities");return;}
             if(data["sharedJogMode"].isBool()&&static_cast<bool>(data["sharedJogMode"]))jogModePeers.insert(from);else jogModePeers.erase(from);
 #if defined(SYZYGY_SOURCE_ONLY)
             if(data["sharedCrossfader"].isBool()&&static_cast<bool>(data["sharedCrossfader"]))crossfaderPeers.insert(from);else crossfaderPeers.erase(from);
+            if(data["sharedHandoff"].isBool()&&static_cast<bool>(data["sharedHandoff"]))handoffPeers.insert(from);else handoffPeers.erase(from);
 #endif
             const bool fresh=compatible.insert(from).second;if(!static_cast<bool>(data["ack"]))hello(from,true);if(fresh){if(authority==self)repair(from,true);else if(from==authority)sendTo(from,object({{"t","native-resync"}}));}notify();return;
         }
         if(!compatible.contains(from))return;
+        if(type=="handoff-state"){
+            if(!handoffPeers.contains(from)||!handoffInteger(data["deck"],0,3))return;
+            const int deck=data["deck"];
+            acceptHandoffPacket(handoffStates[static_cast<size_t>(deck)],data,timelines.load(deck),from,now(),clock.horizon());
+            return;
+        }
         if(type=="native-jog-mode-facts"){
             // A legacy host cannot retain the four VINYL switches for updated guests.
             if(authority==self||from==authority||jogModePeers.contains(authority)||!jogModePeers.contains(from))return;
@@ -115,10 +126,14 @@ void SharedSession::message(const juce::var& event){
         if(kind!="state")return;if(event["room"].toString().isNotEmpty())room=event["room"].toString();phase=event["phase"].toString();const auto path=event["path"].toString();transportPath=(path=="direct"||path=="mixed")?path:"relay";const bool wasConnected=connected;connected=phase=="joined";
         if(connected){memberNames=event["names"].clone();const auto host=event["host"].toString();if(host!=authority){authority=host;clock.referenceChanged(authority==self);fastPings=0;nextPing=0;lastClockStepPerf=localNow();}
             std::set<juce::String> members;if(auto* ids=event["peers"].getArray())for(const auto& id:*ids)members.insert(id.toString());
-            for(auto it=compatible.begin();it!=compatible.end();)if(!members.contains(*it)){jogModePeers.erase(*it);crossfaderPeers.erase(*it);it=compatible.erase(it);}else ++it;
+            for(auto it=compatible.begin();it!=compatible.end();)if(!members.contains(*it)){jogModePeers.erase(*it);crossfaderPeers.erase(*it);handoffPeers.erase(*it);handoffPongs.erase(*it);it=compatible.erase(it);}else ++it;
             peers=std::move(members);juce::StringArray cursorMembers;for(const auto& peer:peers)cursorMembers.add(peer);cursors.members(cursorMembers,event["names"],event["boots"]);clock.peerCount=static_cast<int>(peers.size());if(!seeded){seeded=true;if(authority==self&&seed)seed();}
             if(!wasConnected){joinedAt=localNow();nextRepair=0;fastPings=0;nextPing=0;}
-            for(const auto& peer:peers){const auto boot=event["boots"][juce::Identifier(peer)].toString();if(!wasConnected||!boots.contains(peer)||boots[peer]!=boot){compatible.erase(peer);jogModePeers.erase(peer);crossfaderPeers.erase(peer);boots[peer]=boot;joinedAt=localNow();hello(peer);}}
+            for(const auto& peer:peers){const auto boot=event["boots"][juce::Identifier(peer)].toString();if(!wasConnected||!boots.contains(peer)||boots[peer]!=boot){
+                compatible.erase(peer);jogModePeers.erase(peer);crossfaderPeers.erase(peer);handoffPeers.erase(peer);handoffPongs.erase(peer);
+                for(auto& saved:handoffStates)if(saved["peer"].toString()==peer)saved=juce::var{};
+                boots[peer]=boot;joinedAt=localNow();hello(peer);
+            }}
         }processFollow();notify();
     }
 void SharedSession::timerCallback(){
@@ -131,6 +146,39 @@ void SharedSession::timerCallback(){
         if(local-joinedAt>5000&&compatible.size()<peers.size()){error("Peer did not complete the native session handshake; use matching native builds");joinedAt=local+60000;}
     }
 double SharedSession::localNow(){return juce::Time::getMillisecondCounterHiRes();}
+bool SharedSession::handoffNetworkFresh()const{
+    const auto local=localNow();
+    return handoffReady()&&std::all_of(handoffPeers.begin(),handoffPeers.end(),[&](const auto& peer){
+        const auto found=handoffPongs.find(peer);
+        return found!=handoffPongs.end()&&local-found->second.first<2500&&found->second.second<180;
+    });
+}
+bool SharedSession::ownsHandoffDeck(int deck)const{
+    if(!connected||deck<0||deck>=4)return false;
+    const auto load=timelines.load(deck);
+    return load["peer"].toString()==self&&handoffId(load["identity"],64);
+}
+bool SharedSession::publishHandoff(int deck,const juce::var& track,const juce::var& entry,bool ready,bool armed,double bpm,juce::int64 downbeat){
+    if(!ownsHandoffDeck(deck)||!clock.synced()||handoffPeers.empty())return false;
+    const auto load=timelines.load(deck);
+    const auto at=now();
+    const auto message=object({{"t","handoff-state"},{"version",1},{"peer",self},{"seq",sequence+1},
+        {"deck",deck},{"loadSeq",load["seq"]},{"at",at},{"expires",at+handoffLifetimeMs},
+        {"track",track},{"entry",entry},{"ready",ready},{"armed",armed},{"bpm",bpm},{"downbeat",downbeat}});
+    if(track["identity"]!=load["identity"]||!validHandoffPacket(message))return false;
+    ++sequence;
+    for(const auto& peer:handoffPeers)sendTo(peer,message);
+    return true;
+}
+juce::var SharedSession::handoffState(int deck)const {
+    if(!connected||deck<0||deck>=4)return {};
+    const auto& cached=handoffStates[static_cast<size_t>(deck)];
+    const auto load=timelines.load(deck);
+    if(!cached.isObject()||!handoffPeers.contains(cached["peer"].toString())||load["peer"]!=cached["peer"]
+        ||load["seq"]!=cached["loadSeq"]||load["identity"]!=cached["track"]["identity"]
+        ||static_cast<double>(cached["expires"])<=now())return {};
+    return cached;
+}
 double SharedSession::now()const{return clock.now(localNow());}
 bool SharedSession::active()const{return enabled;}
 juce::String SharedSession::peerId()const{return self;}
@@ -141,8 +189,8 @@ bool SharedSession::publishCursor(double x,double y,const juce::String& target,d
 }
 SharedSession::~SharedSession(){stop();}
 void SharedSession::start(const juce::File& node,const juce::File& script,const juce::var& config){stop();clock=SessionClock{};clock.onStep=[this](double){lastClockStepPerf=localNow();if(clockStepped)clockStepped();};self=config["peer"].toString();if(self.isEmpty())self=juce::Uuid().toString().removeCharacters("-").substring(0,8);if(!validPeer(self))throw std::runtime_error("Invalid native peer identity");enabled=true;lastSlew=localNow();bridge.onMessage=[this](const auto& value){message(value);};bridge.start(node,script);auto command=config.clone();command.getDynamicObject()->setProperty("t","start");command.getDynamicObject()->setProperty("peer",self);if(!bridge.send(command))throw std::runtime_error("Cannot queue native room request");startTimer(100);}
-void SharedSession::stop(){followTimer.stopTimer();stopTimer();enabled=false;connected=false;memberNames=juce::var{};cursors.clear();cursorSequence=0;bridge.stop();journal.clear();timelines.clear();cues.clear();jogs.clear();grids.clear();follows.clear();followAppliedCount=followDeferredCount=0;peers.clear();compatible.clear();jogModePeers.clear();crossfaderPeers.clear();boots.clear();authority.clear();seeded=false;sequence=0;phase="offline";receivedControls=lateControls=farFutureDrops=binaryFallbackMessages=0;lateControlMaxMs=0;roundTrips.clear();freshControlLateness.clear();}
-void SharedSession::disconnect(){followTimer.stopTimer();connected=false;enabled=false;cursors.clear();stopTimer();phase="offline";peers.clear();compatible.clear();jogModePeers.clear();crossfaderPeers.clear();clock.peerCount=0;bridge.send(object({{"t","quit"}}));notify();}
+void SharedSession::stop(){followTimer.stopTimer();stopTimer();enabled=false;connected=false;memberNames=juce::var{};cursors.clear();cursorSequence=0;bridge.stop();journal.clear();timelines.clear();cues.clear();jogs.clear();grids.clear();follows.clear();followAppliedCount=followDeferredCount=0;peers.clear();compatible.clear();jogModePeers.clear();crossfaderPeers.clear();handoffPeers.clear();handoffStates={};handoffPongs.clear();boots.clear();authority.clear();seeded=false;sequence=0;phase="offline";receivedControls=lateControls=farFutureDrops=binaryFallbackMessages=0;lateControlMaxMs=0;roundTrips.clear();freshControlLateness.clear();}
+void SharedSession::disconnect(){followTimer.stopTimer();connected=false;enabled=false;cursors.clear();stopTimer();phase="offline";peers.clear();compatible.clear();jogModePeers.clear();crossfaderPeers.clear();handoffPeers.clear();handoffStates={};handoffPongs.clear();clock.peerCount=0;bridge.send(object({{"t","quit"}}));notify();}
 void SharedSession::reconnect(){bridge.send(object({{"t","reconnect"}}));}
 void SharedSession::requestTransportEvidence(){transportEvidence=juce::var{};bridge.send(object({{"t","transport-evidence"}}));}
 void SharedSession::handoff(const juce::String& peer){bridge.send(object({{"t","handoff"},{"peer",peer}}));}
