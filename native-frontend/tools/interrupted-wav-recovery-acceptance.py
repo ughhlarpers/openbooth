@@ -123,6 +123,10 @@ if not args.capture_only:
         assert proc.returncode == (1 if outcome == "RECOVERY_FAILED" else 0), details
         assert details["result"]["status"] == outcome and details["panelTitle"] == panel_title, details
         assert details["revealEnabled"] and not details["audioDeviceOpened"]
+        if panel_title == "Recovered partial WAV":
+            missing = details["result"]["missingDeclaredFrames"]
+            wording = "frame is" if missing == 1 else "frames are"
+            assert f"{missing} {wording} missing from the declared WAV length." in details["panelDetail"]
         assert hashlib.sha256(source.read_bytes()).hexdigest() == before
         return details["result"]
 
@@ -137,7 +141,7 @@ if not args.capture_only:
         return destination
 
     crash = recover_case("crash-recovery", original, "RECOVERED", "Recovered copy")
-    assert crash["checkpointFrames"] == checkpoint // 8
+    assert crash["checkpointFrames"] == checkpoint // 8 and crash["missingDeclaredFrames"] == 0
     first_copy = verify_copy(crash, raw[104:104+frames*8], len(raw) - 104 - frames*8)
     first_bytes = first_copy.read_bytes()
     duplicate = recover_case("recovery-repeat", original, "RECOVERED", "Recovered copy")
@@ -151,7 +155,7 @@ if not args.capture_only:
     struct.pack_into("<I", mixed_riff, 100, checkpoint)
     torn_riff.write_bytes(mixed_riff)
     repaired = recover_case("torn-riff-sizes", torn_riff, "RECOVERED", "Recovered copy")
-    assert repaired["checkpointFrames"] is None
+    assert repaired["checkpointFrames"] is None and repaired["missingDeclaredFrames"] is None
     verify_copy(repaired, first_bytes[104:])
 
     partial = out / "partial-frame.wav"
@@ -159,7 +163,9 @@ if not args.capture_only:
     verify_copy(recover_case("partial-frame", partial, "RECOVERED", "Recovered copy"), raw[104:104+frames*8], 3)
     truncated = out / "truncated-data.wav"
     truncated.write_bytes(raw[:104+checkpoint-16])
-    verify_copy(recover_case("truncated-data", truncated, "RECOVERED", "Recovered copy"), raw[104:104+checkpoint-16])
+    truncated_recovery = recover_case("truncated-data", truncated, "RECOVERED", "Recovered partial WAV")
+    assert truncated_recovery["missingDeclaredFrames"] == 2
+    verify_copy(truncated_recovery, raw[104:104+checkpoint-16])
 
     # Exercise RF64 header validation without allocating a multi-GiB fixture.
     rf64 = out / "rf64-checkpoint.wav"
@@ -168,6 +174,11 @@ if not args.capture_only:
     riff = struct.pack("<4sI4s4sIQQ12x", b"RF64", 0xffffffff, b"WAVE", b"ds64", 28, checkpoint+96, checkpoint)
     rf64.write_bytes(riff + fmt + guid + struct.pack("<4sI", b"data", 0xffffffff) + raw[104:104+frames*8])
     verify_copy(recover_case("rf64-checkpoint", rf64, "RECOVERED", "Recovered copy"), raw[104:104+frames*8])
+    truncated_rf64 = out / "truncated-rf64.wav"
+    truncated_rf64.write_bytes(rf64.read_bytes()[:104+checkpoint-8])
+    rf64_recovery = recover_case("truncated-rf64", truncated_rf64, "RECOVERED", "Recovered partial WAV")
+    assert rf64_recovery["missingDeclaredFrames"] == 1
+    verify_copy(rf64_recovery, raw[104:104+checkpoint-8])
     torn_rf64 = out / "torn-rf64-sizes.wav"
     mixed_rf64 = bytearray(rf64.read_bytes())
     struct.pack_into("<Q", mixed_rf64, 20, len(mixed_rf64) - 8)
@@ -192,7 +203,7 @@ if not args.capture_only:
         with original.open("r+b"):
             open_result = recover_case("active-writer", original, "RECOVERY_FAILED", "Could not recover WAV")
         assert "Stop any recording" in open_result["error"]
-    result.update(cases=11+(os.name=="nt"), recoveredFile=str(first_copy), originalPreserved=True, samplesExact=True,
+    result.update(cases=12+(os.name=="nt"), recoveredFile=str(first_copy), originalPreserved=True, samplesExact=True,
                   repeatedRecoveryDidNotOverwrite=True, audioDeviceOpened=False)
 (out / "result.json").write_text(json.dumps(result, indent=2))
 print(json.dumps(result, indent=2))

@@ -116,10 +116,13 @@ inline juce::var recover(const juce::File& file, const std::atomic_bool& cancell
     if(cancelled||file.getSize()!=originalSize||file.getLastModificationTime()!=modified)
         throw std::runtime_error("The recording changed or recovery was cancelled");
     publish(staged.getFile(),dest);
+    const auto shortfall=checkpointKnown
+        ? juce::var(std::max<juce::int64>(0,(static_cast<juce::int64>(bytes)-usable)/frameBytes))
+        : juce::var{};
     return object({{"status","RECOVERED"},{"file",dest.getFullPathName()},{"rate",rate},
                    {"frames",usable/frameBytes},
                    {"checkpointFrames",checkpointKnown?juce::var(static_cast<juce::int64>(bytes/frameBytes)):juce::var{}},
-                   {"discardedBytes",payload-usable}});
+                   {"missingDeclaredFrames",shortfall},{"discardedBytes",payload-usable}});
 }
 }
 }
