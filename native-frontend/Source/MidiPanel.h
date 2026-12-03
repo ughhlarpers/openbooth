@@ -47,6 +47,7 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
     unsigned inputCapture=0;
     bool monitorVisible=false;
     juce::TextButton monitor{"MIDI MONITOR"},capture{"START CAPTURE"},copyTrace{"COPY CAPTURE"};
+    juce::ToggleButton rememberInputs{"Reconnect on launch"};
     juce::TextEditor traceText;
     InputPort simulated{*this};
     std::vector<std::unique_ptr<InputPort>> ports;
@@ -119,6 +120,42 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
             if(reconnectInputs.getReference(i).identifier==id)reconnectInputs.remove(i);
         removePort(id);
         updateInputWatch();
+    }
+    void readRememberedInputs(){
+        const auto file=startupInputFile();
+        if(!file.existsAsFile())return;
+        try{
+            if(file.getSize()>65536)throw std::runtime_error("MIDI input settings exceed 64 KiB");
+            const auto saved=readJson(file);
+            if(saved["enabled"]!=juce::var(true))return;
+            const auto* inputs=saved["inputs"].getArray();
+            if(!inputs||!saved["legacy"].isString())throw std::runtime_error("Invalid MIDI input settings");
+            legacyPort=saved["legacy"].toString();
+            for(const auto& row:*inputs){
+                if(!row["name"].isString()||!row["id"].isString())continue;
+                juce::MidiDeviceInfo info{row["name"].toString(),row["id"].toString()};
+                if(stableInputId(info)&&!wantsReconnect(info.identifier))reconnectInputs.add(info);
+            }
+            rememberInputs.setToggleState(true,juce::dontSendNotification);
+        }catch(const std::exception& e){
+            status.setText(e.what(),juce::dontSendNotification);
+        }
+    }
+    void saveRememberedInputs(){
+        const auto enabled=rememberInputs.getToggleState();
+        const auto file=startupInputFile();
+        juce::Array<juce::var> inputs;
+        if(enabled)for(const auto& input:reconnectInputs)
+            inputs.add(object({{"id",input.identifier},{"name",input.name}}));
+        if(file.getParentDirectory().createDirectory().failed())throw std::runtime_error("Could not create MIDI settings folder");
+        juce::TemporaryFile temp(file);
+        writeJson(temp.getFile(),object({{"enabled",enabled},{"legacy",enabled?legacyPort:juce::String{}},{"inputs",inputs}}));
+        if(temp.getFile().getSize()>65536)throw std::runtime_error("MIDI input settings exceed 64 KiB");
+        if(!temp.overwriteTargetFileWithTemporary())throw std::runtime_error("Could not save MIDI input settings");
+    }
+    void persistRememberedInputs(){
+        if(!rememberInputs.getToggleState())return;
+        try{saveRememberedInputs();}catch(const std::exception& e){status.setText(e.what(),juce::dontSendNotification);}
     }
     void finishCapture(){
         captureTicket.store(0,std::memory_order_relaxed);
@@ -232,6 +269,12 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
         chooser->launchAsync(save?(juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::warnAboutOverwriting):juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,
             [safe=juce::Component::SafePointer<MidiPanel>(this),save](const juce::FileChooser& c){if(!safe||c.getResult()==juce::File{})return;try{if(save)writeJson(c.getResult(),safe->router.save());else {if(c.getResult().getSize()>1000000)throw std::runtime_error("MIDI profile exceeds 1 MB");safe->router.load(readJson(c.getResult()));safe->layered.setToggleState(safe->router.layered,juce::dontSendNotification);safe->name.setText(safe->router.name,false);safe->persist();safe->refreshTable();}safe->status.setText(save?"Profile exported":"Profile imported; select and connect its MIDI input",juce::dontSendNotification);}catch(const std::exception& e){safe->status.setText(e.what(),juce::dontSendNotification);}});}
 public:
+    static juce::File profileDirectory(){
+        const auto home=juce::SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","");
+        return (home.isEmpty()?juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory):juce::File(home)).getChildFile("SyzygyNativePreview");
+    }
+    static juce::File startupInputFile(){return profileDirectory().getChildFile("midi-inputs-v1.json");}
+    void startRememberedInputs(){if(!reconnectInputs.isEmpty())timerCallback();}
     MidiRouter router;
     std::function<void()> pickControl;
     juce::TextButton pick{"PICK ON SCREEN"},inpulse{"ADD INPULSE 500"};
@@ -245,8 +288,9 @@ public:
     juce::TextEditor name;
     juce::Label status,layerLabel;
     juce::ListBox table;
-    MidiPanel(){for(auto* c:std::initializer_list<juce::Component*>{&invert,&sensitivity,&sensitivityLabel,&pick,&inpulse,&clubProfile,&midiChannel,&addClubProfile,&device,&target,&mode,&scan,&connect,&learn,&learnModifier,&clearModifier,&remove,&importButton,&exportButton,&cancel,&layered,&name,&status,&layerLabel,&table,&monitor,&capture,&copyTrace,&traceText})addAndMakeVisible(c);
-        const auto home=juce::SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","");profileFile=(home.isEmpty()?juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory):juce::File(home)).getChildFile("SyzygyNativePreview/midi-v1.json");
+    MidiPanel(){for(auto* c:std::initializer_list<juce::Component*>{&invert,&sensitivity,&sensitivityLabel,&pick,&inpulse,&clubProfile,&midiChannel,&addClubProfile,&device,&target,&mode,&scan,&connect,&learn,&learnModifier,&clearModifier,&remove,&importButton,&exportButton,&cancel,&layered,&name,&status,&layerLabel,&table,&monitor,&capture,&copyTrace,&traceText,&rememberInputs})addAndMakeVisible(c);
+        profileFile=profileDirectory().getChildFile("midi-v1.json");
+        readRememberedInputs();
         if(profileFile.existsAsFile())try{router.load(readJson(profileFile));}catch(const std::exception& e){status.setText("Saved MIDI profile not loaded: "+juce::String(e.what()),juce::dontSendNotification);}
         name.setInputRestrictions(80);name.setText(router.name,false);name.setTextToShowWhenEmpty("Controller profile name",juce::Colours::grey);name.onReturnKey=[this]{const auto text=name.getText().trim();if(!text.isEmpty()&&text.length()<=80){router.name=text;persist();}};
         name.onFocusLost=name.onReturnKey;sensitivity.setRange(.05,8,.05);sensitivity.setValue(1,juce::dontSendNotification);sensitivity.setTextBoxStyle(juce::Slider::TextBoxRight,false,50,24);sensitivityLabel.setText("ENCODER SCALE",juce::dontSendNotification);
@@ -268,6 +312,14 @@ public:
         addClubProfile.setTooltip("Add the selected preset to the connected input without replacing existing mappings.");
         addClubProfile.onClick=[this]{addStarterProfile(true);};
         scan.onClick=[this]{scanDevices();};
+        rememberInputs.setTooltip("Reopen explicitly connected MIDI inputs with stable operating-system IDs when Syzygy starts.");
+        rememberInputs.onClick=[this]{
+            try{saveRememberedInputs();}
+            catch(const std::exception& e){
+                rememberInputs.setToggleState(!rememberInputs.getToggleState(),juce::dontSendNotification);
+                status.setText(e.what(),juce::dontSendNotification);
+            }
+        };
         device.onChange=[this]{learning=0;updateConnectButton();};
         connect.onClick=[this]{
             const auto id=selectedPort();
@@ -276,6 +328,7 @@ public:
                 forgetInput(id);
                 scanDevices();
                 status.setText("Disconnected selected input",juce::dontSendNotification);
+                persistRememberedInputs();
                 return;
             }
             const auto info=devices[device.getSelectedItemIndex()];
@@ -284,6 +337,7 @@ public:
             updateInputWatch();
             updateConnectButton();
             status.setText(juce::String(ports.size())+" inputs connected. Select an input to map or disconnect it.",juce::dontSendNotification);
+            persistRememberedInputs();
         };
         const auto arm=[this](int kind){
             const auto input=selectedPort();
@@ -424,10 +478,11 @@ public:
     void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff101113));}
     void resized()override{auto r=getLocalBounds().reduced(12);auto line=r.removeFromTop(32);device.setBounds(line.removeFromLeft(315).reduced(2));scan.setBounds(line.removeFromLeft(85).reduced(2));connect.setBounds(line.removeFromLeft(110).reduced(2));pick.setBounds(line.removeFromLeft(160).reduced(2));inpulse.setBounds(line.removeFromLeft(170).reduced(2));
         line=r.removeFromTop(32);
-        clubProfile.setBounds(line.removeFromLeft(315).reduced(2));
+        clubProfile.setBounds(line.removeFromLeft(260).reduced(2));
         midiChannel.setBounds(line.removeFromLeft(150).reduced(2));
         addClubProfile.setBounds(line.removeFromLeft(145).reduced(2));
         monitor.setBounds(line.removeFromRight(160).reduced(2));
+        rememberInputs.setBounds(line.reduced(2,0));
         line=r.removeFromTop(32);name.setBounds(line.removeFromLeft(260).reduced(2));importButton.setBounds(line.removeFromLeft(80).reduced(2));exportButton.setBounds(line.removeFromLeft(80).reduced(2));layered.setBounds(line.removeFromLeft(250));layerLabel.setBounds(line);
         line=r.removeFromTop(34);target.setBounds(line.removeFromLeft(400).reduced(2));mode.setBounds(line.removeFromLeft(165).reduced(2));learn.setBounds(line.removeFromLeft(80).reduced(2));cancel.setBounds(line.removeFromLeft(130).reduced(2));
         line=r.removeFromTop(32);learnModifier.setBounds(line.removeFromLeft(180).reduced(2));clearModifier.setBounds(line.removeFromLeft(100).reduced(2));invert.setBounds(line.removeFromLeft(130));sensitivityLabel.setBounds(line.removeFromLeft(130));sensitivity.setBounds(line.removeFromLeft(185).reduced(2));remove.setBounds(line.removeFromRight(90).reduced(2));status.setBounds(r.removeFromBottom(44));

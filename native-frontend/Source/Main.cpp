@@ -1542,12 +1542,12 @@ public:
         const auto angle=phonesMix.getValue()*MathConstants<double>::halfPi;send("phonesCueBlend",std::cos(angle));send("phonesMasterBlend",privateCue?std::sin(angle):0);send("cueMonLevel",0);send("masterCue",0);
         for(size_t i=0;i<4;++i)send("cue"+String(static_cast<int>(i)),privateCue&&channels[i].cue.getToggleState()?1:0);
     }
-    void showMidi(){if(!midiWindow){struct MidiWindow:DocumentWindow{MidiWindow():DocumentWindow("Syzygy / MIDI mappings",Colour(0xff101113),DocumentWindow::closeButton){setUsingNativeTitleBar(true);}void closeButtonPressed()override{
+    void ensureMidiPanel(){if(!midiWindow){struct MidiWindow:DocumentWindow{MidiWindow():DocumentWindow("Syzygy / MIDI mappings",Colour(0xff101113),DocumentWindow::closeButton){setUsingNativeTitleBar(true);}void closeButtonPressed()override{
                 if(auto* panel=dynamic_cast<syzygy::MidiPanel*>(getContentComponent()))panel->stopMonitoring();
                 setVisible(false);
             }};
-            midiWindow=std::make_unique<MidiWindow>();midiPanel=new syzygy::MidiPanel();midiPanel->setLookAndFeel(&skin);midiPanel->pickControl=[this]{beginMidiPick();};midiPanel->router.emit=[this](const syzygy::MidiRouter::Event& event){midiAction(event);};midiWindow->setContentOwned(midiPanel,true);midiWindow->centreWithSize(900,570);}
-        midiWindow->setVisible(true);midiWindow->toFront(true);}
+            midiWindow=std::make_unique<MidiWindow>();midiPanel=new syzygy::MidiPanel();midiPanel->setLookAndFeel(&skin);midiPanel->pickControl=[this]{beginMidiPick();};midiPanel->router.emit=[this](const syzygy::MidiRouter::Event& event){midiAction(event);};midiWindow->setContentOwned(midiPanel,true);midiWindow->centreWithSize(900,570);}}
+    void showMidi(){ensureMidiPanel();midiWindow->setVisible(true);midiWindow->toFront(true);}
     void beginMidiPick(bool show=true){midiPicker.entries.clear();midiPicker.navigation={&layoutButton,&deckFocus};const auto add=[this](Component& c,const String& target){midiPicker.entries.push_back({&c,target});};
         for(size_t i=0;i<4;++i){auto& d=decks[i];auto& c=channels[i];midiPicker.navigation.push_back(&d.deckPanel);const auto deck="d"+String(static_cast<int>(i))+"@cdj-3000x:";const auto strip="mx@djm-a9:ch"+String(static_cast<int>(i))+".";add(d.syncButton,deck+"sync");add(d.masterButton,deck+"master");
             add(d.play,deck+"play");add(d.cueButton,deck+"cue");add(d.quantize,deck+"quantize");add(d.quantizeDivision,"midi:d"+String(static_cast<int>(i))+".quantize-division");add(mt[i],deck+"mastertempo");add(rate[i],deck+"tempo");add(tempoRange[i],deck+"temporange");add(tempoReset[i],deck+"temporeset");add(d.loop,deck+"reloop");add(d.loopHalf,"midi:d"+String(static_cast<int>(i))+".loop-half");add(d.loopTwice,"midi:d"+String(static_cast<int>(i))+".loop-double");add(d.minus,deck+"nudgeback");add(d.plus,deck+"nudgefwd");add(d.vinyl,deck+"jogmode/toggle");add(d.wave,deck+"jogtop");add(d.loopIn,deck+"loopin");add(d.loopOut,deck+"loopout");add(d.jumpBack,deck+"beatjumpl");add(d.jumpForward,deck+"beatjumpr");add(d.edit,deck+"screen/view=grid");add(d.grid.earlier,deck+"screen/grid=back");add(d.grid.later,deck+"screen/grid=forward");add(d.grid.reset,deck+"screen/grid=reset");
@@ -2040,6 +2040,11 @@ public:
             syzygy::writeJson(File(args[1]),syzygy::object({{"status",names.isEmpty()?"FAIL":"PASS"},{"audioDeviceOpened",false},{"outputs",names}}));if(names.isEmpty())setApplicationReturnValue(1);quit();return;
         }
         window=std::make_unique<Window>(!(args.size()==3&&args[0]=="--shared-mixer-probe"));
+        if(args.isEmpty()&&syzygy::MidiPanel::startupInputFile().existsAsFile()){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());
+            booth->ensureMidiPanel();
+            booth->midiPanel->startRememberedInputs();
+        }
         if(args.size()==3&&args[0]=="--audio-preferences-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());
             const File out(args[1]);
