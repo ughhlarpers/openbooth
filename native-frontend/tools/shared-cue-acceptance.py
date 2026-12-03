@@ -105,6 +105,7 @@ try:
  # must not issue a new transport against the replacement track.
  command('a',{'t':'cue-button','deck':0,'held':True});wait(lambda:all(deck(n)['nativePlaying'] for n in ('a','b')))
  command('b',{'t':'play','deck':0});wait(lambda:all(not deck(n)['nativePlaying'] for n in ('a','b')))
+ assert not deck('a')['cueHeld'], "A peer's stop left the outgoing CUE hold active"
  command('a',{'t':'load','deck':0,'source':str(changed),'preparation':{**prepared,'hotCues':[{'hotCue':1,**payload(2.25,'Replacement')}]}});wait(lambda:all(deck(n)['ready'] and deck(n)['identity']==replacement for n in ('a','b')) and both_cue(2.25));assert cue('a',1) is None and cue('b',2) is None and cue('a',7) is None and cue('b',7) is None
  assert both_point(.25)
  before_release=state('a')['deckFacts'];command('a',{'t':'cue-button','deck':0,'held':False});time.sleep(.2);assert state('a')['deckFacts']==before_release
