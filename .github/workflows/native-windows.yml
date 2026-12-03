@@ -136,6 +136,11 @@ jobs:
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
           python native-frontend/tools/recording-folder-acceptance.py --exe "$exe" --out ci-evidence/recording-folder
           exit $LASTEXITCODE
+      - name: Recover WAV audio left after an interrupted process
+        run: |
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          python native-frontend/tools/interrupted-wav-recovery-acceptance.py --exe "$exe" --out ci-evidence/wav-recovery
+          exit $LASTEXITCODE
       - name: Verify USB waveform reuse and read-only library fallback
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
@@ -193,6 +198,7 @@ jobs:
           path: |
             ci-evidence/playback/result.json
             ci-evidence/pcm-retirement/*.json
+            ci-evidence/wav-recovery/result.json
             ci-evidence/shared-direct/result.json
             ci-evidence/shared-direct/a.json
             ci-evidence/shared-direct/b.json

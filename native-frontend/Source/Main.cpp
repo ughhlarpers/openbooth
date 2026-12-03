@@ -22,6 +22,7 @@
 #include "AudioPreferences.h"
 #include "ProgrammeOutputPanel.h"
 #include "RecordingPanel.h"
+#include "RecordingRecovery.h"
 #include "PerformancePanel.h"
 #include "LocalSyncTimeline.h"
 #include "NativeSyncStart.h"
@@ -798,8 +799,10 @@ public:
     TextButton render{"EXPORT TEST"},recordButton{"REC"},takeButton{"TAKE"};
     std::unique_ptr<syzygy::RecordingWindow> recordingWindow;
     std::unique_ptr<FileChooser> recordingFolderChooser;
+    std::unique_ptr<FileChooser> recordingRecoveryChooser;
     ThreadPool recordingJobs{1};
     bool recording=false,recordOpening=false,recordFinalizing=false,recordStopRequested=false,recordingSourceInterrupted=false;
+    bool recordRecovering=false;
     File recordingFile;
     File recordingFolder=syzygy::readRecordingFolder();
     bool recordingResultFileAvailable=false;
@@ -1135,7 +1138,7 @@ public:
         for(auto& [key,asset]:sharedAssets)if(asset.cancel)asset.cancel->store(true);
         if(shared){shared->stop();shared.reset();}
         gridSaveTimer.stopTimer();flushGridSaves();closing->store(true);
-        recordingFolderChooser.reset();programmeWindow.reset();performanceWindow.reset();roomWindow.reset();audioWindow.reset();midiWindow.reset();midiPanel=nullptr;stopTimer();engine.stop();
+        recordingFolderChooser.reset();recordingRecoveryChooser.reset();programmeWindow.reset();performanceWindow.reset();roomWindow.reset();audioWindow.reset();midiWindow.reset();midiPanel=nullptr;stopTimer();engine.stop();
         for(auto& flag:cancelled)if(flag)flag->store(true);
         for(auto& deck:decks)deck.cancelActiveAnalysis();
         for(size_t i=0;i<4;++i)cancelLoadPreflight(i);
@@ -1913,7 +1916,7 @@ public:
         return recordingFolder==File{}?File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("Syzygy Recordings"):recordingFolder;
     }
     bool setRecordingFolder(const File& folder){
-        if(recordOpening||recording||recordFinalizing)return false;
+        if(recordOpening||recording||recordFinalizing||recordRecovering)return false;
         recordingFolder=folder;
         refreshRecordingStatus();
         saves.addJob(new Job([folder,safe=Component::SafePointer<Booth>(this)]{
@@ -1937,6 +1940,13 @@ public:
                     });
             };
             recordingWindow->panel->resetFolder.onClick=[this]{setRecordingFolder({});};
+            recordingWindow->panel->recover.onClick=[this]{
+                recordingRecoveryChooser=std::make_unique<FileChooser>("Select an interrupted Syzygy recording",recordingDestination(),"*.wav");
+                recordingRecoveryChooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles,
+                    [safe=Component::SafePointer<Booth>(this)](const FileChooser& picker){
+                        if(safe&&!safe->closing->load()&&picker.getResult()!=File{})safe->recoverRecording(picker.getResult());
+                    });
+            };
         }
         refreshRecordingStatus();
         recordingWindow->setVisible(true);
@@ -1944,12 +1954,25 @@ public:
     }
     void refreshRecordingStatus(){
         const auto outcome=lastRecordingReport["status"].toString();
-        const bool failed=outcome=="FAIL";
+        const bool failed=outcome=="FAIL"||outcome=="RECOVERY_FAILED";
         takeButton.setColour(TextButton::buttonColourId,failed?Colour(0xff744426):Colour(0xff25282b));
         if(!recordingWindow)return;
         auto& panel=*recordingWindow->panel;
-        panel.updateFolder(recordingDestination(),recordingFolder!=File{},recordOpening||recording||recordFinalizing);
-        if(failed){
+        panel.updateFolder(recordingDestination(),recordingFolder!=File{},recordOpening||recording||recordFinalizing||recordRecovering);
+        if(recordRecovering){
+            panel.update("Recovering recording","Checking the programme WAV and preparing a separate copy.",{},false,false);
+        }else if(outcome=="RECOVERED"){
+            const auto frames=static_cast<int64>(lastRecordingReport["frames"]);
+            const double seconds=frames/static_cast<double>(lastRecordingReport["rate"]);
+            panel.update("Recovered copy",String(seconds,2)+" s of stereo programme. The original is unchanged.",
+                         recordingFile,recordingResultFileAvailable,false);
+        }else if(outcome=="UNCHANGED"){
+            panel.update("WAV header is current","The WAV already declares the complete frames on disk.",
+                         recordingFile,recordingResultFileAvailable,false);
+        }else if(outcome=="RECOVERY_FAILED"){
+            panel.update("Could not recover WAV",lastRecordingReport["error"].toString(),
+                         recordingFile,recordingResultFileAvailable,true);
+        }else if(failed){
             const bool openingFailed=static_cast<bool>(lastRecordingReport["openingFailed"]);
             auto explanation=lastRecordingReport["error"].toString();
             if(!openingFailed&&lastRecordingReport["lossCountKnown"]==var(false))
@@ -1970,7 +1993,27 @@ public:
             panel.update("No take yet","Start audio and press REC to record the stereo programme.",{},false,false);
         }
     }
-    void startRecording(File destination={}){if(!audioReady||recording||recordOpening||recordFinalizing){status.setText("Start audio before recording; wait for any file to finish saving",dontSendNotification);return;}
+    void recoverRecording(const File& source){
+        if(recordOpening||recording||recordFinalizing||recordRecovering)return;
+        recordRecovering=true;
+        recordButton.setEnabled(false);
+        refreshRecordingStatus();
+        recordingJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),source,closing=closing]{
+            var report;
+            try{report=syzygy::recordingRecovery::recover(source,*closing);}
+            catch(const std::exception& error){report=syzygy::object({{"status","RECOVERY_FAILED"},{"error",String(error.what())}});}
+            MessageManager::callAsync([safe,report,source]{
+                if(!safe||safe->closing->load())return;
+                safe->recordRecovering=false;
+                safe->lastRecordingReport=report;
+                safe->recordingFile=report["status"].toString()=="RECOVERED"?File(report["file"].toString()):source;
+                safe->recordingResultFileAvailable=safe->recordingFile.existsAsFile();
+                safe->recordButton.setEnabled(safe->audioReady);
+                safe->refreshRecordingStatus();
+            });
+        }),true);
+    }
+    void startRecording(File destination={}){if(!audioReady||recording||recordOpening||recordFinalizing||recordRecovering){status.setText("Start audio before recording; wait for any file to finish saving",dontSendNotification);return;}
         const auto stem=destination==File{}?"Syzygy-"+Time::getCurrentTime().formatted("%Y-%m-%d_%H-%M-%S"):String{};
         recordingFile=destination;recordOpening=true;recordStopRequested=false;recordingSourceInterrupted=false;
         recordButton.setButtonText("OPENING...");recordButton.setEnabled(false);recordingRate=engine.snapshot().rate;
@@ -2175,7 +2218,7 @@ public:
     void initialise(const String& commandLine) override {
         StringArray args;args.addTokens(commandLine,true);args.trim();for(auto& a:args)a=a.unquoted();
         // Explicit acceptance modes never fall through to the user's profile.
-        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--file-picker-test","--m4a-reject-retry-test","--room-m4a-guard-test","--probe-writer-test","--probe-writer-failure-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--source-pcm-retirement-test","--source-preparation-test","--wave-columns","--wave-raster-tests","--wave-window-profile","--library-window-profile","--library-source-profile"};
+        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--file-picker-test","--m4a-reject-retry-test","--room-m4a-guard-test","--probe-writer-test","--probe-writer-failure-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-recover-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--source-pcm-retirement-test","--source-preparation-test","--wave-columns","--wave-raster-tests","--wave-window-profile","--library-window-profile","--library-source-profile"};
         if(!args.isEmpty()&&(acceptanceModes.contains(args[0])||args[0]=="--solo-cue-test"||args[0]=="--audio-preferences-test"||args[0]=="--recording-folder-test")&&SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","").isEmpty()){
             temporaryTestProfile=File::getSpecialLocation(File::tempDirectory).getChildFile("SyzygyNative-acceptance-"+Uuid().toString());
             if(temporaryTestProfile.createDirectory().failed()){setApplicationReturnValue(1);quit();return;}
@@ -3173,6 +3216,25 @@ public:
                 else if(checks->stage==5&&booth->recording){booth->engine.send(syzygy::object({{"t","test-chunked-tap"}}));checks->stage=6;checks->at=now;}
                 else if(checks->stage==6&&now-checks->at>650){const bool pass=checks->autoStop&&booth->recording&&booth->engine.recorder.framesAccepted()==1000;testTimer->stopTimer();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"stopAudioFinalizesRecording",checks->autoStop},{"closingAppWhileRecording",booth->recording}}));if(!pass)setApplicationReturnValue(1);quit();return;}
                 if(now-started>12000){booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}};testTimer->startTimer(10);return;
+        }
+        if(args.size()==3&&args[0]=="--recording-recover-test"){
+            auto* booth=static_cast<Booth*>(window->getContentComponent());
+            const File out(args[2]);out.getParentDirectory().createDirectory();
+            booth->showRecording();
+            booth->recoverRecording(File(args[1]));
+            testTimer=std::make_unique<CallbackTimer>();
+            testTimer->action=[this,booth,out]{
+                if(booth->recordRecovering)return;
+                const auto report=booth->lastRecordingReport;
+                const auto outcome=report["status"].toString();
+                auto& panel=*booth->recordingWindow->panel;
+                syzygy::writeJson(out,syzygy::object({{"result",report},{"panelTitle",panel.status.getText()},
+                    {"revealEnabled",panel.reveal.isEnabled()},{"audioDeviceOpened",false}}));
+                testTimer->stopTimer();
+                if(outcome!="RECOVERED"&&outcome!="UNCHANGED")setApplicationReturnValue(1);
+                quit();
+            };
+            testTimer->startTimer(20);return;
         }
         if(args.size()==2&&args[0]=="--recording-boundary-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();booth->startSimulation(out.withFileExtension("ipc.json"));const auto started=Time::getMillisecondCounterHiRes();auto phase=std::make_shared<int>(0);auto at=std::make_shared<double>(0);testTimer=std::make_unique<CallbackTimer>();
