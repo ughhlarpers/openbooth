@@ -38,17 +38,17 @@ node --test services/private/server.test.mjs services/private/public.test.mjs
 **Windows desktop changes** need Visual Studio 2022 Build Tools with C++ x64, CMake 3.22 or newer, JUCE 8.0.12, Python 3, and Node 24 with SQLite support. Use the source engine for ordinary development.
 
 ```powershell
-python native-frontend/tools/build.py --source-only --juce C:/path/to/JUCE --node C:/path/to/node.exe --build builds/windows-native
+python native-frontend/tools/build.py --juce C:/path/to/JUCE --node C:/path/to/node.exe --build builds/windows-native
 ```
 
-The source-only executable can be built from a clean checkout. Release archives and compatibility builds with the legacy engine require the maintainer's identity policy. Pass `--source-policy` to check a development build with that policy.
+The builder uses the source audio engine by default. Existing commands can also specify `--source-only`. Release archives and Windows compatibility builds with the legacy engine require the maintainer's identity policy. Use `--engine` with the pinned binary in a separate build directory for compatibility work. Pass `--source-policy` to check a development build with that policy.
 
 Windows desktop CI runs the clean source-only build, profile isolation, simulated MIDI Learn and reconnect, library and waveform fallback, recording and local room playback. The four-DJ rehearsal measures the software headphone bus and checks independent programme recordings. The GitHub-hosted runs use fixtures without physical audio or MIDI devices.
 
 **macOS desktop changes** need Xcode, CMake 3.22 or newer, JUCE 8.0.12, Python 3, and a standalone Node 24 binary matching the target Mac.
 
 ```sh
-python3 native-frontend/tools/build.py --source-only --juce /path/to/JUCE \
+python3 native-frontend/tools/build.py --juce /path/to/JUCE \
   --node /path/to/node/bin/node \
   --build builds/macos-native
 python3 native-frontend/tools/room-transport-acceptance.py \
