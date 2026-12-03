@@ -35,7 +35,7 @@ def percentile(values, fraction):
 
 
 class Booth:
-    def __init__(self, name, out, exe, url, room, direct):
+    def __init__(self, name, out, exe, url, room, direct, reduced_waveforms):
         self.name = name
         self.out = out
         self.commands = []
@@ -44,9 +44,14 @@ class Booth:
             service=url, mode="join" if room else "host", code=room, peer=name * 4,
             name=name, durationMs=35000, sharedTracks=True, sourceSoftware=True,
             sourceDirect=direct)), encoding="utf-8")
+        profile = out / f"{name}-profile"
+        if reduced_waveforms:
+            preference = profile / "SyzygyNativePreview" / "waveform-display-v1.json"
+            preference.parent.mkdir(parents=True, exist_ok=True)
+            preference.write_text(json.dumps(dict(reducedMovingDetail=True)), encoding="utf-8")
         self.process = subprocess.Popen(
             [str(exe), "--shared-mixer-probe", str(config), str(out / f"{name}.json")],
-            env={**os.environ, "SYZYGY_NATIVE_PREVIEW_HOME": str(out / f"{name}-profile")},
+            env={**os.environ, "SYZYGY_NATIVE_PREVIEW_HOME": str(profile)},
             creationflags=subprocess.CREATE_NO_WINDOW)
 
     def report(self):
@@ -126,11 +131,15 @@ def main():
                         help="Verify quantized seeks and hot cues land on imported beats after a tempo change")
     parser.add_argument("--profile-waveforms", action="store_true",
                         help="Sample native waveform repaint cadence with the Performance panel open")
+    parser.add_argument("--reduce-moving-waveforms", action="store_true",
+                        help="Enable and verify lower-detail scrolling on the visible test booth")
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("This rehearsal currently uses the Windows desktop package")
     if args.profile_waveforms and not args.show:
         parser.error("--profile-waveforms requires --show")
+    if args.reduce_moving_waveforms and not args.profile_waveforms:
+        parser.error("--reduce-moving-waveforms requires --profile-waveforms")
     exe, out = args.exe.resolve(strict=True), args.out.resolve()
     if exe.with_name("syzygy-engine-x64.exe").exists():
         parser.error("Use the source-only Windows package")
@@ -161,7 +170,8 @@ def main():
             url = json.loads(service.stdout.readline())["url"]
             room = None
             for name in ("a", "b"):
-                booth = Booth(name, out, exe, url, room, args.direct)
+                reduced = args.reduce_moving_waveforms and name == args.show
+                booth = Booth(name, out, exe, url, room, args.direct, reduced)
                 booths.append(booth)
                 ready = wait_for(
                     lambda: (r if (r := booth.report())["recording"]
@@ -174,6 +184,7 @@ def main():
                     if args.profile_waveforms:
                         booth.command(t="performance-ui", action="show-booth")
                         wait_for(lambda: booth.report()["performancePolling"], "waveform performance polling")
+                        assert booth.report()["performance"].get("reducedMovingWaveformDetail", False) == reduced
                     else:
                         booth.command(t="library-ui", action="show-window")
             a, b = booths
@@ -396,6 +407,7 @@ def main():
             if args.verify_variable_fx:
                 result["variableFxTempo"] = fx_tempo
             if args.profile_waveforms:
+                result["reducedMovingWaveformDetail"] = args.reduce_moving_waveforms
                 result["waveformScope"] = ("Native main-waveform repaint callbacks with the Performance panel open. "
                                            "Rates use a trailing second, intervals and costs use up to 128 recent paints. "
                                            "These measurements do not observe display presentation.")
