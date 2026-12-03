@@ -147,6 +147,8 @@ jobs:
           python native-frontend/tools/onelibrary-acceptance.py --exe "$exe" --out ci-evidence/usb --plain-only
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/analysis-cache-acceptance.py --exe "$exe" --out ci-evidence/analysis-cache
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python native-frontend/tools/fallback-variable-room-acceptance.py --exe "$exe" --track ci-evidence/analysis-cache/tempo-step.wav --out ci-evidence/fallback-variable-room
           exit $LASTEXITCODE
       - name: Verify two native booths over direct loopback
         run: |
@@ -214,6 +216,7 @@ jobs:
             ci-evidence/recording-folder/*.json
             ci-evidence/usb/result.json
             ci-evidence/analysis-cache/result.json
+            ci-evidence/fallback-variable-room/result.json
             ci-evidence/room-analysis/result.json
             ci-evidence/four-dj/result.json
           retention-days: 7

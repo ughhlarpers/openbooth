@@ -70,13 +70,15 @@ def main():
         return path
 
     def cache_path(source, profile):
-        return profile / 'SyzygyNativePreview' / 'analysis-v1-r5' / (digest(source) + '.json')
+        return profile / 'SyzygyNativePreview' / 'analysis-v1-r6' / (digest(source) + '.json')
 
-    def make_beat_fixture(name, rate, bpm, intro, duration, later_bpm=None, break_at=None):
+    def make_beat_fixture(name, rate, bpm, intro, duration, break_at=None, changes=(), times=None):
         path = root / (name + '.wav')
         samples = array('h', [0]) * (rate * duration)
         time_seconds = intro
         beat = 0
+        changes = iter(changes)
+        change = next(changes, None)
         while time_seconds < duration - .25:
             if break_at is None or not break_at[0] <= time_seconds < break_at[1]:
                 accent = beat % 4 == 0
@@ -87,8 +89,13 @@ def main():
                     tone = .8 * math.sin(2 * math.pi * (68 if accent else 87) * t) + .2 * math.sin(2 * math.pi * 525 * t)
                     sound.append(round((1 if accent else .52) * 24000 * math.exp(-48 * t) * tone))
                 samples[start:start + len(sound)] = sound
+                if times is not None:
+                    times.append(time_seconds)
+            if change and time_seconds >= change[0]:
+                bpm = change[1]
+                change = next(changes, None)
             beat += 1
-            time_seconds += 60 / (later_bpm if later_bpm and time_seconds >= 45 else bpm)
+            time_seconds += 60 / bpm
         with wave.open(str(path), 'wb') as output:
             output.setparams((1, 2, rate, len(samples), 'NONE', 'not compressed'))
             output.writeframes(samples.tobytes())
@@ -143,10 +150,11 @@ def main():
 
         edits = [('bad-base64', 'threeBand', '%%%'), ('empty-wave', 'threeBand', ''),
                  ('incomplete-wave', 'threeBand', base64.b64encode(b'ab').decode()),
-                 ('old-revision', 'revision', 4), ('wrong-channels', 'channels', 1),
+                 ('old-revision', 'revision', 5), ('wrong-channels', 'channels', 1),
                  ('missing-confidence', 'confidence', None), ('string-bpm', 'bpm', '120'),
                  ('out-of-range-bpm', 'bpm', 900), ('invalid-confidence', 'confidence', 2),
-                 ('missing-key', 'key', None)]
+                 ('missing-key', 'key', None), ('missing-variable-flag', 'variable', None),
+                 ('fixed-grid-with-beats', 'beats', [.125, .625])]
         for name, field, value in edits:
             invalid = copy.deepcopy(seed)
             if value is None:
@@ -191,16 +199,55 @@ def main():
             assert offset < 25, (name, offset)
             rows.append({'case': name, 'status': 'PASS', 'gridBpm': report['gridBpm'], 'beatPhaseErrorMs': offset})
 
-        fixture = make_beat_fixture('tempo-step', 24000, 120, .125, 100, later_bpm=128)
-        profile = root / 'tempo-step-profile'
-        report = capture('tempo-step', fixture, profile)
-        saved = cache_path(fixture, profile)
-        result_without_grid = json.loads(saved.read_text(encoding='utf-8'))
-        assert report['analysisWorkerInvoked'] and not report['analysisError'] and report['gridBpm'] == 0, report
-        assert result_without_grid['confidence'] == 0 and result_without_grid['threeBand']
-        repeated = capture('tempo-step-reuse', fixture, profile)
-        assert repeated['cacheHit'] and not repeated['analysisWorkerInvoked'] and repeated['gridBpm'] == 0
-        rows.append({'case': 'tempo-step-keeps-waveform-without-fixed-grid', 'status': 'PASS', 'cacheReused': True})
+        for name, initial, changes in (
+            ('tempo-step', 120, ((45, 128),)),
+            ('tempo-step-down', 126, ((56, 118),)),
+            ('tempo-step-fractional', 118.5, ((48, 124.75),)),
+        ):
+            expected = []
+            fixture = make_beat_fixture(name, 24000, initial, .125, 100, changes=changes, times=expected)
+            profile = root / (name + '-profile')
+            report = capture(name, fixture, profile)
+            saved = cache_path(fixture, profile)
+            analysis = json.loads(saved.read_text(encoding='utf-8'))
+            assert report['analysisWorkerInvoked'] and not report['analysisError'] and abs(report['gridBpm']-initial)<.15, report
+            beats = analysis['beats']
+            assert analysis['variable'] and analysis['threeBand']
+            assert report['gridVariable'] and report['gridBeatCount'] == len(beats)
+            assert len(beats) == len(expected) and analysis['firstBeatSec'] == beats[0]
+            errors = [abs(want - actual)*1000 for want, actual in zip(expected, beats)]
+            assert max(errors)<12, (name, max(errors))
+            repeated = capture(name+'-reuse', fixture, profile)
+            assert repeated['cacheHit'] and not repeated['analysisWorkerInvoked'] and repeated['gridBeatCount']==len(beats)
+            rows.append({'case': name, 'status': 'PASS', 'cacheReused': True, 'beats': len(beats), 'maxErrorMs': max(errors)})
+            if name=='tempo-step':
+                for corrupt, edit in (
+                    ('duplicate-variable-beat', lambda data: data['beats'].__setitem__(1,data['beats'][0])),
+                    ('wrong-variable-origin', lambda data: data.__setitem__('firstBeatSec',.5)),
+                    ('wrong-initial-variable-bpm', lambda data: data.__setitem__('bpm',128)),
+                ):
+                    bad = copy.deepcopy(analysis)
+                    edit(bad)
+                    recovery_profile = root / (corrupt+'-profile')
+                    entry = cache_path(fixture, recovery_profile)
+                    entry.parent.mkdir(parents=True)
+                    entry.write_text(json.dumps(bad), encoding='utf-8')
+                    repaired = capture(corrupt, fixture, recovery_profile)
+                    assert repaired['analysisWorkerInvoked'] and not repaired['cacheHit'] and repaired['gridVariable']
+                    assert json.loads(entry.read_text(encoding='utf-8'))==analysis
+                    rows.append({'case': corrupt, 'status': 'PASS', 'workerRegeneratedCache': True})
+
+        for name, changes, gap in (
+            ('unobserved-tempo-step', ((45, 128),), (40, 60)),
+            ('three-tempos', ((41, 136), (59, 128)), None),
+        ):
+            fixture = make_beat_fixture(name, 24000, 120, .125, 100, break_at=gap, changes=changes)
+            profile = root / (name + '-profile')
+            report = capture(name, fixture, profile)
+            cached = json.loads(cache_path(fixture, profile).read_text(encoding='utf-8'))
+            assert report['analysisWorkerInvoked'] and not report['analysisError'] and report['gridBpm']==0, report
+            assert not cached['variable'] and not cached['beats'] and cached['threeBand']
+            rows.append({'case': name+'-keeps-waveform-without-unproven-grid', 'status': 'PASS'})
 
         # Mutate an OWNED COPY only, to prove bad worker output cannot be published.
         copied_runtime = root / 'bad-worker-runtime'
