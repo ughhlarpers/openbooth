@@ -70,7 +70,11 @@ struct MidiInputTests {
         check("Other MIDI channel does not match",!b.playing);
         note("left",0,0);note("right",1,0);
         check("Fixed booth controls ignore deck bank switches",a.playing&&b.playing&&!booth.decks[2].playing&&!booth.decks[3].playing);
+        const auto tempoBeforePickup=booth.rate[1].getValue();
+        send("right",{1,1,0x1d,127});
+        check("Added CDJ preset waits for tempo pickup",booth.rate[1].getValue()==tempoBeforePickup);
         send("left",{1,0,0x1d,64});
+        send("right",{1,1,0x1d,64});
         send("right",{1,1,0x1d,127});
         check("CDJ pitch centre and positive direction",std::abs(booth.rate[0].getValue()-1.)<.0001&&std::abs(booth.rate[1].getValue()-1.1)<.0001);
         auto& pitch=booth.rate[1];
@@ -277,6 +281,11 @@ struct MidiInputTests {
 
         auto& channel=booth.channels[1];
         const double otherFader=booth.channels[3].fader.getValue();
+        channel.fader.setValue(63./127,juce::dontSendNotification);
+        const auto levelBeforePickup=channel.fader.getValue();
+        send("mixer",{1,0,0x12,127});
+        check("Added A9 preset waits for fader pickup",channel.fader.getValue()==levelBeforePickup);
+        send("mixer",{1,0,0x12,63});
         send("mixer",{1,0,0x12,70});
         check("A9 channel two fader stays on channel two",std::abs(channel.fader.getValue()-70./127)<.001&&booth.channels[3].fader.getValue()==otherFader);
         send("mixer",{1,0,0x08,65});
@@ -328,6 +337,12 @@ struct MidiInputTests {
         newCue.target="d0@cdj-3000x:cue";
         newCue.inputId="right";
         replacement.bind(newCue);
+        MidiBinding newMaster;
+        newMaster.target="control:master.gain";
+        newMaster.inputId="mixer";
+        newMaster.source={1,0,59,0};
+        newMaster.mode="absolute";
+        replacement.bind(newMaster);
         const auto importFile=profile.getSiblingFile("test-import.json");
         writeJson(importFile,replacement.save());
         const auto previous=juce::JSON::toString(panel.router.save());
@@ -351,11 +366,26 @@ struct MidiInputTests {
 
         send("right",{0,1,0x01,127});
         const bool previousCueHeld=a.cueHeld&&a.playing;
+        select(1);
+        const bool learnArmed=panel.chooseTarget("d0@cdj-3000x:play");
         const auto retryError=import();
         check("Successful import commits and releases the old CUE",
               previousCueHeld&&retryError.isEmpty()&&!a.cueHeld&&!a.playing
               &&panel.name.getText()==replacement.name
               &&juce::JSON::toString(panel.router.save())==juce::JSON::toString(replacement.save()));
+        check("Successful import cancels the previous profile's Learn operation",learnArmed&&panel.learning==0);
+        if(panel.learning)panel.cancel.onClick();
+        booth.master.setValue((booth.master.getMaximum()+booth.master.getMinimum())*.5,juce::dontSendNotification);
+        const auto masterBeforePickup=booth.master.getValue();
+        send("mixer",{1,0,59,127});
+        const bool firstMasterHeld=booth.master.getValue()==masterBeforePickup;
+        send("mixer",{1,0,59,32});
+        check("Imported master mapping holds the live value through the pickup crossing",
+              firstMasterHeld&&booth.master.getValue()==masterBeforePickup);
+        send("mixer",{1,0,59,24});
+        const auto masterAfterPickup=booth.master.getMinimum()
+            +(24./127)*(booth.master.getMaximum()-booth.master.getMinimum());
+        check("Imported master mapping follows the next hardware value",std::abs(booth.master.getValue()-masterAfterPickup)<.001);
         {MidiPanel reloaded;check("Imported profile survives reopening the panel",
                                  juce::JSON::toString(reloaded.router.save())==juce::JSON::toString(replacement.save()));}
         send("right",{0,1,101,127});

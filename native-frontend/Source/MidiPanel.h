@@ -305,7 +305,9 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
             saveProfile(candidate.save());
             // Presets only append bindings. The existing indices still own
             // their held controls, jog baselines and pending releases.
+            const auto firstNewBinding=router.bindings.size();
             router.bindings.swap(candidate.bindings);
+            router.armPickupFrom(firstNewBinding);
             router.name=std::move(candidate.name);
             router.layered=candidate.layered;
             learning=0;
@@ -324,6 +326,11 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
         // A failed save must leave the active mappings and held controls alone.
         saveProfile(candidate.save());
         router.load(profile);
+        router.armPickupFrom(0);
+        learning=0;
+        modifier.reset();
+        modifierPort.clear();
+        learnModifier.setButtonText("LEARN SHIFT");
         layered.setToggleState(router.layered,juce::dontSendNotification);
         name.setText(router.name,false);
         refreshTable();

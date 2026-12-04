@@ -184,6 +184,9 @@ public:
         for(size_t i=0;i<bindings.size();++i)
             if(belongsToInput(bindings[i],inputId,legacyInput))armPickup(i);
     }
+    void armPickupFrom(size_t first){
+        for(size_t i=first;i<bindings.size();++i)armPickup(i);
+    }
     void releaseInput(const juce::String& inputId,bool legacyInput){
         const auto belongs=[&](size_t index){return belongsToInput(bindings[index],inputId,legacyInput);};
         std::erase_if(values,[&](const auto& entry){return entry.first.first==inputId;});
