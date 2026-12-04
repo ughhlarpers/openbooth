@@ -37,6 +37,7 @@ public:
         experimental::SourceFrameClock clock;
         double programme = 0, mains = 0, phones = 0;
         std::array<float,4> channelPeaks{},channelInputs{};
+        std::uint64_t diskMissedBlocks=0;
     };
 
     SourceDeviceCallback(experimental::SourcePlayback& playback, int outputs, double sampleRate,
@@ -84,7 +85,7 @@ public:
         reports.push({engine.generatedPositions(),timing.deliveredFrame,timing.renderedFrame,stamp,clock,
                       peak(route.programme(0),route.programme(1),frames),
                       peak(output[0],output[1],frames),channels==4?peak(output[2],output[3],frames):0,
-                      engine.postLevelPeaks(),engine.preLevelPeaks()});
+                      engine.postLevelPeaks(),engine.preLevelPeaks(),engine.diskMissedBlocks()});
     }
 
     bool pop(Report& report) noexcept { return reports.pop(report); }

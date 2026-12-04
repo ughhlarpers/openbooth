@@ -32,7 +32,7 @@ public:
     std::uint64_t load(std::size_t deck, std::unique_ptr<const PreparedDeckPcm> pcm) {
         if(deck >= DeckRenderHost::deckCount || !pcm || stopping.load()) return 0;
         const auto identity = pcm->identity;
-        const auto duration = static_cast<double>(pcm->left.size()) / pcm->sampleRate;
+        const auto duration = static_cast<double>(pcm->frames()) / pcm->sampleRate;
         const auto asset = host.prepare(std::move(pcm));
         return activateLoad(deck, identity, duration, asset);
     }
@@ -40,7 +40,7 @@ public:
         const auto* pcm=prepared.get();
         if(deck >= DeckRenderHost::deckCount || !pcm || stopping.load()) return 0;
         const auto identity=pcm->identity;
-        const auto duration=static_cast<double>(pcm->left.size()) / pcm->sampleRate;
+        const auto duration=static_cast<double>(pcm->frames()) / pcm->sampleRate;
         const auto asset=host.prepareValidated(std::move(prepared));
         return activateLoad(deck, identity, duration, asset);
     }
@@ -64,6 +64,7 @@ public:
         return host.unload(deck, epoch);
     }
     void collect() { host.collect(); }
+    std::uint64_t diskMissedBlocks() const noexcept { return host.diskMissedBlocks(); }
     std::size_t residentBytes() const noexcept { return host.residentBytes(); }
 
     bool transport(std::size_t deck, std::uint64_t epoch, Transport value, Deadline deadline={}) noexcept {
@@ -476,7 +477,7 @@ private:
             const bool renderedGesture=resolveGesture(state,latest,inputs[deck],frame,duration,plans[deck]);
             latest.jogLanding=state.jogLanding;
             if(renderedGesture)continue;
-            if(!command.playing) continue;
+            if(!command.playing){plans[deck].pausedPosition=latest.seconds;continue;}
             if(state.loop.enabled && state.loop.end > duration) continue;
 
             const auto at = static_cast<double>(frame - state.frame) / outputRate;

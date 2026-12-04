@@ -6,6 +6,7 @@
 #include "NativeTiming.h"
 #if defined(SYZYGY_SOURCE_ONLY)
 #include "SourceDeviceCallback.h"
+#include "DeckPcmCache.h"
 #endif
 #include <atomic>
 #include <condition_variable>
@@ -109,18 +110,22 @@ public:
     // production so Booth admission and the native engine see one limit.
     void setSourcePcmBudgetForTest(std::size_t bytes){sourcePcmBudgetForTest=bytes;}
 
+    static constexpr std::size_t sourcePcmDecodeLimit=2ull*1024*1024*1024;
     static const char* sourceFormatError(juce::int64 frames,double rate,int channels,
-                                         std::size_t budget=systemSourcePcmBudget()) noexcept {
+                                         std::size_t limit=sourcePcmDecodeLimit) noexcept {
         if(frames<4)return "Track needs at least four audio frames";
         if(channels<1||channels>2)return "Native decks require mono or stereo audio";
         if(!std::isfinite(rate)||rate<8000||rate>192000)return "Native deck sample rate must be 8–192 kHz";
-        if(frames>static_cast<juce::int64>(budget/(sizeof(float)*channels)))
-            return "Decoded track exceeds this computer's deck audio memory budget";
+        if(frames>static_cast<juce::int64>(limit/(sizeof(float)*channels)))
+            return "Decoded track exceeds the supported audio size";
         return nullptr;
     }
 
     juce::int64 sourcePcmResidentBytes() const noexcept {
         return static_cast<juce::int64>(sourcePcmBytes.load(std::memory_order_relaxed));
+    }
+    juce::int64 sourceDiskMissedBlocks() const noexcept {
+        return static_cast<juce::int64>(diskMisses.load(std::memory_order_relaxed));
     }
     int sourcePcmPreparingDeck() const noexcept {
         return sourcePreparingDeck.load(std::memory_order_relaxed);
@@ -235,6 +240,7 @@ private:
         source = std::make_unique<experimental::SourcePlayback>(rate, pcmBudget);
         sourceCallback = std::make_unique<SourceDeviceCallback>(*source,channels,rate,recorder,programmeOutput);
         sourcePcmLimit = pcmBudget;
+        diskMisses.store(0,std::memory_order_relaxed);
         sourceTracks = {};
         sourceTrackBytes = {};
         sourceInstallDeadline.reset();
@@ -351,6 +357,7 @@ private:
     friend struct SourcePcmRetirementTest;
     friend struct SourcePreparationTest;
     std::atomic<std::size_t> sourcePcmBytes{0};
+    std::atomic<std::uint64_t> diskMisses{0};
     std::size_t sourcePcmBudgetForTest=0;
     std::atomic<int> sourcePreparingDeck{-1};
     std::unique_ptr<juce::AudioIODeviceType> sourceType;
@@ -412,6 +419,11 @@ private:
         auto pcm = std::make_unique<experimental::PreparedDeckPcm>();
         pcm->identity = static_cast<std::uint64_t>(upload.id);
         pcm->sampleRate = upload.rate;
+        if(DeckPcmCache::streams(static_cast<std::size_t>(frames),channels)){
+            pcm->disk=std::make_unique<DeckPcmCache>(upload.pcm,static_cast<std::size_t>(frames),channels,upload.owner);
+            return currentSourceLoad(upload)?experimental::ValidatedDeckPcm::validate(std::move(pcm))
+                :experimental::ValidatedDeckPcm{};
+        }
         const std::array lanes{&pcm->left,&pcm->right};
         std::array<float,16384> samples;
         for(int channel=0;channel<channels;++channel){
@@ -482,7 +494,7 @@ private:
 
     static std::size_t pcmAllocationBytes(const experimental::ValidatedDeckPcm& prepared) noexcept {
         const auto* pcm=prepared.get();
-        return (pcm->left.capacity()+pcm->right.capacity())*sizeof(float);
+        return pcm->residentBytes();
     }
 
     bool waitForSourceRetirement(const SourcePreparedLoad& pending) {
@@ -671,6 +683,7 @@ private:
                 state.mainsPeak = report.mains;
                 std::copy(report.channelPeaks.begin(),report.channelPeaks.end(),state.channelPeaks.begin());
                 std::copy(report.channelInputs.begin(),report.channelInputs.end(),state.channelInputs.begin());
+                diskMisses.store(report.diskMissedBlocks,std::memory_order_relaxed);
                 phonesPeak = report.phones;
                 state.programmeFrames = static_cast<juce::int64>(report.frames);
                 sourceClock=report.clock;

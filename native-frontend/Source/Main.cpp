@@ -201,7 +201,7 @@ std::shared_ptr<Track> decodeTrack(const File& source, const File& tempRoot, con
 #if JUCE_WINDOWS
     if(syzygy::isM4aFile(source)){
        #if defined(SYZYGY_SOURCE_ONLY)
-        const auto pcmBudget=syzygy::LiveEngine::systemSourcePcmBudget();
+        constexpr auto pcmBudget=syzygy::LiveEngine::sourcePcmDecodeLimit;
        #else
         constexpr std::size_t pcmBudget=0;
        #endif
@@ -316,7 +316,9 @@ bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,con
     if (!cacheValid) {
         // The analysis worker retains whole channels. Long mixes with no
         // imported analysis can still play and show real peaks without it.
-        if(result->frames>100000000){
+        const bool largeForAnalysis=result->frames>100000000
+            ||result->frames*result->channels*static_cast<int64>(sizeof(float))>512ll*1024*1024;
+        if(largeForAnalysis){
             if(!hasWave)makeLongTrackWaveform(*result,*cancelled);
             result->overviewOnly=!result->prepared;
             return true;
@@ -806,7 +808,22 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         if(grid.value.variable&&grid.value.beats.size()>1)return grid.value.nearestMeasured(pos,unit,wave.duration).value_or(pos);
         return grid.value.timeAt(std::floor(grid.value.beatAt(pos)/unit+.5)*unit);
     }
-    void seek(double value,bool timed=true){value=jlimit(0.0,wave.duration,value);if(startupPending){transport(value,false,true);setPosition(value);return;}if(onTransport&&(playing||queuedStart||(sharedTransportActive&&sharedTransportActive()))){if(timed&&onSeek)onSeek(value);else transport(value,playing,true);}else setPosition(value);}
+    void seek(double value,bool timed=true){
+        value=jlimit(0.0,wave.duration,value);
+        if(startupPending){transport(value,false,true);setPosition(value);return;}
+        if(onTransport&&(playing||queuedStart||(sharedTransportActive&&sharedTransportActive()))){
+            if(timed&&onSeek)onSeek(value);
+            else transport(value,playing,true);
+            return;
+        }
+       #if defined(SYZYGY_SOURCE_ONLY)
+        // Tell the render graph where to prefetch before PLAY resumes.
+        if(engineReady&&onTransport&&track
+           &&syzygy::DeckPcmCache::streams(static_cast<size_t>(track->frames),track->channels)
+           &&transport(value,false,true))return;
+       #endif
+        setPosition(value);
+    }
     bool transport(double pos,bool run,bool jump){if(!track)return false;transportStateHandled=false;if(onTransport&&!onTransport(pos,run,jump))return false;if(!transportStateHandled&&!(sharedTransportActive&&sharedTransportActive()))applyTransportState(pos,run);return true;}
     void setQueuedStart(bool queued){queuedStart=queued;unload.setEnabled(!playing&&!queued);play.setButtonText(startupPending?"STARTING":queued?"QUEUED":playing?"PAUSE":"PLAY");}
     void applyTransportState(double pos,bool run){playing=run;setQueuedStart(false);setPosition(pos);}
@@ -1573,6 +1590,8 @@ public:
     bool admitDecodedTrack(size_t index,const Track& track,bool receiver=false){
        #if defined(SYZYGY_SOURCE_ONLY)
         const auto decodedBytes=[](const Track& source){
+            if(syzygy::DeckPcmCache::streams(static_cast<size_t>(source.frames),source.channels))
+                return static_cast<int64>(syzygy::DeckPcmCache::cacheBytes(source.channels));
             return source.frames*source.channels*static_cast<int64>(sizeof(float));
         };
         // Admission covers the intended deck set, including decoded tracks
