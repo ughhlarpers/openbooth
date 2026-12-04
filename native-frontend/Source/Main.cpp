@@ -7,6 +7,7 @@
 #include "ProbeStateWriterTests.h"
 #include "Waveform.h"
 #include "GridEditor.h"
+#include "HotCueCountdown.h"
 #include "UsbBrowser.h"
 #include "LiveEngine.h"
 #include "SourcePcmRetirementTest.h"
@@ -603,7 +604,8 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     std::array<std::optional<double>,8> hotLoopEnds;
     static std::array<Colour,8> defaultHotColors(){return {Colour(0xffe7463d),Colour(0xfff28c32),Colour(0xffffd85a),Colour(0xfff2e9c8),Colour(0xff5db1d1),Colour(0xff3567ad),Colour(0xff65528d),Colour(0xff4e8b78)};}
     std::array<Colour,8> hotColors=defaultHotColors();
-    Label title,metadata,badge,trackTempo,trackTime,trackKey,zoomLabel;
+    Label title,metadata,badge,trackTempo,trackTime,trackKey,zoomLabel,cueCountdown;
+    bool cueGridUsable=false;
     syzygy::HarmonicKey harmonicKey;
     std::function<void()> onHarmonicKeyChange;
     int64 displayedRemaining=-1,displayedDuration=-1;
@@ -655,6 +657,10 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         addChildComponent(retryTransfer);retryTransfer.setTooltip("Try downloading this shared track again");retryTransfer.onClick=[this]{if(onRetryTransfer)onRetryTransfer();};
         addChildComponent(grid);
         overview.overview=true;
+        addChildComponent(cueCountdown);
+        cueCountdown.setTitle("Next hot cue");
+        cueCountdown.setFont(FontOptions(12.f,Font::bold));
+        cueCountdown.setJustificationType(Justification::centredRight);
         overview.setTooltip("Click or drag to seek through the track. Scroll to zoom the detail waveform.");
         overview.onOverviewZoom=[this](int step){wave.zoomBy(step);};
         zoomLabel.setText("ZOOM",dontSendNotification);
@@ -732,7 +738,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         edit.onClick=[this]{wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);gridOpen=!gridOpen;grid.setVisible(gridOpen);resized();if(onGridView)onGridView();};
         grid.position=[this]{return currentPosition();};grid.changed=[this]{wave.bpm=overview.bpm=grid.value.bpm;wave.firstBeat=overview.firstBeat=grid.value.origin;
             wave.beatTimes=overview.beatTimes=grid.value.variable?grid.value.beats:std::vector<double>{};wave.repaint();overview.repaint();
-            quantize.setEnabled(grid.value.bpm>0);loopHalf.setEnabled(grid.value.bpm>0);loopTwice.setEnabled(grid.value.bpm>0);refreshLoopButtons();refreshMetadata();if(!settingGrid&&onGridEdit)onGridEdit();};
+            quantize.setEnabled(grid.value.bpm>0);loopHalf.setEnabled(grid.value.bpm>0);loopTwice.setEnabled(grid.value.bpm>0);refreshLoopButtons();cueGridUsable=syzygy::usableCueGrid(grid.value);refreshMetadata();if(!settingGrid&&onGridEdit)onGridEdit();};
         for(size_t i=0;i<hot.size();++i){addAndMakeVisible(hot[i]);hot[i].setButtonText(String::charToString(static_cast<juce_wchar>('A'+i)));
             hot[i].setTooltip("Set or trigger cue; Ctrl replaces at playhead; Shift deletes");hot[i].onClick=[this,i]{
                 const auto modifiers=ModifierKeys::getCurrentModifiersRealtime();
@@ -904,6 +910,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         wave.setPosition(next);
         overview.setPosition(next);
         refreshTrackTime();
+        refreshCueCountdown();
     }
     static String clockText(int64 seconds){
         return String(seconds/60)+":"+String(seconds%60).paddedLeft('0',2);
@@ -919,6 +926,29 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         displayedRemaining=remaining;
         trackTime.setText(track?"-"+clockText(remaining)+" / "+clockText(duration):String{},dontSendNotification);
     }
+    void refreshCueCountdown(){
+        String text;
+        if(track&&cueGridUsable&&playbackRate>=0.){
+            const auto next=syzygy::nextHotCue(grid.value,wave.hotCues,wave.position,wave.duration,
+                                               wave.loopActive,wave.loopStart,wave.loopEnd);
+            if(next){
+                const bool bars=next->beats>=4.-1e-8;
+                const auto units=std::max(1.,std::ceil(next->beats/(bars?4.:1.)-1e-8));
+                const auto letter=String::charToString(static_cast<juce_wchar>('A'+next->slot));
+                const auto name=hotLabels[next->slot];
+                text=String(units,0)+(bars?(units==1.?" bar":" bars"):(units==1.?" beat":" beats"))
+                     +" to "+(name.isEmpty()?"Hot Cue "+letter:letter+" · "+name);
+            }
+        }
+        if(cueCountdown.getText()==text)return;
+        cueCountdown.setText(text,dontSendNotification);
+        cueCountdown.setTooltip(text);
+        const bool visible=text.isNotEmpty();
+        if(cueCountdown.isVisible()!=visible){
+            cueCountdown.setVisible(visible);
+            resized();
+        }
+    }
     void refreshTrackDetails(){
         const double bpm=track?grid.value.bpm*nominalRate:0.;
         trackTempo.setText(track?(bpm>0?String(bpm,2)+" BPM":"-- BPM"):String{},dontSendNotification);
@@ -932,6 +962,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         trackKey.setColour(Label::backgroundColourId,track?colour.withAlpha(.17f):Colours::transparentBlack);
         trackKey.setColour(Label::outlineColourId,track?colour.withAlpha(.55f):Colours::transparentBlack);
         refreshTrackTime();
+        refreshCueCountdown();
         if(harmonicKey!=key){
             harmonicKey=key;
             if(onHarmonicKeyChange)onHarmonicKeyChange();
@@ -950,6 +981,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             wave.hotColors[i]=hue.getARGB();
         }
         overview.hotColors=wave.hotColors;
+        refreshCueCountdown();
         wave.repaint();
         overview.repaint();
     }
@@ -979,8 +1011,8 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     }
     var loopRecord()const{return syzygy::object({{"active",wave.loopActive},{"hasLoop",hasLoop||wave.loopActive},{"start",hasLoop||wave.loopActive?wave.loopStart:0.},{"end",hasLoop||wave.loopActive?wave.loopEnd:0.},{"beats",loopBeats>0?loopBeats:4.},{"pending",wave.loopInMark?var(*wave.loopInMark):var{}}});}
     void applyLoopState(const var& state){if(!syzygy::validLoopState(state))return;wave.loopActive=state["active"];hasLoop=state["hasLoop"];wave.loopStart=state["start"];wave.loopEnd=state["end"];loopBeats=state["beats"];if(!wave.loopActive)loopAdjust=0;
-        wave.loopInMark=state["pending"].isVoid()?std::nullopt:std::optional<double>{static_cast<double>(state["pending"])};overview.loopInMark=wave.loopInMark;overview.loopStart=wave.loopStart;overview.loopEnd=wave.loopEnd;overview.loopActive=wave.loopActive;refreshLoopButtons();wave.repaint();overview.repaint();}
-    void sendLoop(String kind="edit"){if(wave.loopActive)hasLoop=true;else loopAdjust=0;refreshLoopButtons();overview.loopStart=wave.loopStart;overview.loopEnd=wave.loopEnd;overview.loopActive=wave.loopActive;overview.loopInMark=wave.loopInMark;wave.repaint();overview.repaint();if(onLoop)onLoop(kind);}
+        wave.loopInMark=state["pending"].isVoid()?std::nullopt:std::optional<double>{static_cast<double>(state["pending"])};overview.loopInMark=wave.loopInMark;overview.loopStart=wave.loopStart;overview.loopEnd=wave.loopEnd;overview.loopActive=wave.loopActive;refreshLoopButtons();refreshCueCountdown();wave.repaint();overview.repaint();}
+    void sendLoop(String kind="edit"){if(wave.loopActive)hasLoop=true;else loopAdjust=0;refreshLoopButtons();overview.loopStart=wave.loopStart;overview.loopEnd=wave.loopEnd;overview.loopActive=wave.loopActive;overview.loopInMark=wave.loopInMark;refreshCueCountdown();wave.repaint();overview.repaint();if(onLoop)onLoop(kind);}
     void clearTrackLoop(){
         hasLoop=false;
         loopAdjust=0;
@@ -1057,10 +1089,14 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         metadata.setVisible(showMetadata);
         deckPanel.setVisible(showPads);
         for(auto* button:{&play,&cueButton,&loopA,&loopB,&loop,&edit})button->setVisible(showTransport);
-        auto statusRow=r.removeFromTop(showMetadata||retryTransfer.isVisible()?(compact?17:21):0);
+        auto statusRow=r.removeFromTop(showMetadata||retryTransfer.isVisible()||cueCountdown.isVisible()?(compact?17:21):0);
         if (retryTransfer.isVisible()) {
             retryTransfer.setBounds(statusRow.removeFromRight(jmin(126,statusRow.getWidth())).reduced(0,1));
             statusRow.removeFromRight(4);
+        }
+        if(cueCountdown.isVisible()){
+            const int width=showMetadata?jmin(238,statusRow.getWidth()/2):statusRow.getWidth();
+            cueCountdown.setBounds(statusRow.removeFromRight(width));
         }
         metadata.setBounds(statusRow);
         auto panel=r.removeFromBottom(showPads?(tight?28:33):0);
@@ -3547,7 +3583,7 @@ public:
         LookAndFeel::setDefaultLookAndFeel(textLookAndFeel.get());
         StringArray args;args.addTokens(commandLine,true);args.trim();for(auto& a:args)a=a.unquoted();
         // Explicit acceptance modes never fall through to the user's profile.
-        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--musical-loop-boundaries-test","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--file-picker-test","--m4a-reject-retry-test","--room-m4a-guard-test","--probe-writer-test","--probe-writer-failure-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-recover-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--source-pcm-retirement-test","--source-preparation-test","--wave-columns","--wave-raster-tests","--wave-window-profile","--library-window-profile","--library-source-profile","--room-code-copy-test"};
+        const StringArray acceptanceModes{"--acceptance-profile-probe","--decode-file-test","--capture","--capture-four","--capture-render","--deck-gestures-test","--engine-goldens","--engine-health-tests","--enumerate-outputs","--fx-controls-test","--frame-profile","--gesture-tests","--musical-loop-boundaries-test","--hot-cue-countdown-test","--idle-probe","--library-drag-test","--inpulse-500-test","--midi-inputs-test","--club-midi-test","--midi-controls-test","--midi-picker-test","--midi-profile-reload-test","--midi-router-test","--mixer-controls-test","--mixer-layout-test","--file-picker-test","--m4a-reject-retry-test","--room-m4a-guard-test","--probe-writer-test","--probe-writer-failure-test","--muted-live-test","--native-controls-test","--native-four-deck-audio-test","--native-fx-audio-test","--native-gestures-audio-test","--native-jog-probe","--native-mixer-audio-test","--native-recording-test","--recorder-tests","--recording-boundary-test","--recording-lifecycle-test","--recording-source-failure-test","--recording-recover-test","--recording-opening-failure-test","--recording-stop-boundary-test","--upload-lifecycle-test","--upload-pressure-test","--room-transport-probe","--shared-deck-state-probe","--shared-mixer-probe","--unsupported-cue-test","--usb-capture","--usb-render","--source-playback-test","--source-pcm-retirement-test","--source-preparation-test","--wave-columns","--wave-raster-tests","--wave-window-profile","--library-window-profile","--library-source-profile","--room-code-copy-test"};
         if(!args.isEmpty()&&(acceptanceModes.contains(args[0])||args[0]=="--solo-cue-test"||args[0]=="--audio-preferences-test"||args[0]=="--recording-folder-test")&&SystemStats::getEnvironmentVariable("SYZYGY_NATIVE_PREVIEW_HOME","").isEmpty()){
             temporaryTestProfile=File::getSpecialLocation(File::tempDirectory).getChildFile("SyzygyNative-acceptance-"+Uuid().toString());
             if(temporaryTestProfile.createDirectory().failed()){setApplicationReturnValue(1);quit();return;}
@@ -4586,6 +4622,45 @@ public:
             catch(const std::exception& e){syzygy::writeJson(File(args[3]),syzygy::object({{"status","FAIL"},{"message",String(e.what())},{"audioDeviceOpened",false}}));setApplicationReturnValue(1);quit();}return;
         }
         if(args.size()==3&&args[0]=="--shared-mixer-probe"){sharedMixerProbe(File(args[1]),File(args[2]));return;}
+        if(args.size()==2&&args[0]=="--hot-cue-countdown-test"){
+            Deck deck;
+            auto track=std::make_shared<Track>();
+            track->duration=60;
+            track->grid={120,0,{},false};
+            Array<var> imported;
+            for(const auto& point:std::array<std::pair<int,double>,2>{{{2,32.},{3,16.}}})
+                imported.add(syzygy::object({{"hotCue",point.first},{"timeSec",point.second}}));
+            track->hotCues=imported;
+            deck.show(track);
+            const auto before=deck.hotRecord(2);
+            const bool earliest=deck.cueCountdown.getText()=="8 bars to Hot Cue C";
+            deck.setPosition(16.5);
+            const bool seek=deck.cueCountdown.getText()=="8 bars to Hot Cue B";
+            deck.grid.setGrid({120,0,{0,.5,1.,1.5,2.,2.75,3.5,4.25,5.,5.75,6.5},true});
+            deck.applyHotSlot(1,var{});
+            deck.applyHotSlot(2,Deck::cueRecord(5.35,{},Deck::cueColorRecord(Colours::lime),{}));
+            deck.setPosition(2.);
+            const bool variable=deck.cueCountdown.getText()=="2 bars to Hot Cue C";
+            deck.setPosition(4.25);
+            const bool offGrid=deck.cueCountdown.getText()=="2 beats to Hot Cue C"&&deck.wave.hotCues[2]==5.35;
+            deck.applyLoopState(syzygy::object({{"active",true},{"hasLoop",true},{"start",3.5},{"end",5.},{"beats",2.}}));
+            const bool loop=deck.cueCountdown.getText().isEmpty();
+            deck.applyHotSlot(0,Deck::cueRecord(3.6,{},Deck::cueColorRecord(Colours::lime),{}));
+            const bool wrap=deck.cueCountdown.getText()=="2 beats to Hot Cue A";
+            deck.grid.setGrid({});
+            const bool noGrid=deck.cueCountdown.getText().isEmpty();
+            deck.show(track);
+            const bool preserved=deck.hotRecord(2)["timeSec"]==before["timeSec"]&&!deck.playing;
+            deck.setPosition(40.);
+            const bool past=deck.cueCountdown.getText().isEmpty();
+            const bool ok=earliest&&seek&&variable&&offGrid&&loop&&wrap&&noGrid&&preserved&&past;
+            syzygy::writeJson(File(args[1]),syzygy::object({{"status",ok?"PASS":"FAIL"},{"cueCBeforeB",earliest},
+                {"seek",seek},{"variableGrid",variable},{"offGrid",offGrid},{"blockedByLoop",loop},{"loopWrap",wrap},
+                {"hiddenWithoutGrid",noGrid},{"hiddenPastLastCue",past},{"importedBankPreserved",preserved},
+                {"audioDeviceOpened",false},{"midiDeviceOpened",false}}));
+            if(!ok)setApplicationReturnValue(1);
+            quit();return;
+        }
         if(args.size()==2&&args[0]=="--musical-loop-boundaries-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());
             const File out(args[1]);out.getParentDirectory().createDirectory();
