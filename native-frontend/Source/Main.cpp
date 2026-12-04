@@ -777,11 +777,13 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         if(isInterestedInDragSource(details)&&onUsbDrop)onUsbDrop(File(details.description["root"].toString()),static_cast<int>(details.description["trackId"]),details.description["contentId"].toString());
     }
     void paintOverChildren(Graphics& g)override{if(!trackDragOver)return;
-        const auto color=playing?Colour(0xffffb64a):Colour(0xff5ddcc8);
+        const auto color=playing||queuedStart?Colour(0xffffb64a):Colour(0xff5ddcc8);
         g.setColour(color.withAlpha(.08f));g.fillRoundedRectangle(getLocalBounds().toFloat().reduced(2),5);
         g.setColour(color);g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(2),5,2);
         auto box=getLocalBounds().reduced(14).withHeight(42);g.setColour(Colour(0xf0181a1d));g.fillRoundedRectangle(box.toFloat(),4);
-        g.setColour(color);g.drawFittedText(playing?"Pause this deck before loading":("Release to load: "+draggedTitle),box.reduced(8),Justification::centredLeft,1);
+        const String caption=queuedStart?"Cancel queued playback before loading":
+            playing?"Pause this deck before loading":"Release to load: "+draggedTitle;
+        g.setColour(color);g.drawFittedText(caption,box.reduced(8),Justification::centredLeft,1);
     }
     void paint(Graphics& g)override{g.setColour(Colour(0xff16181a));g.fillRoundedRectangle(getLocalBounds().toFloat(),5);g.setColour(Colour(0xff35383c));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(.5f),5,1);}
     void showTransferRetry(bool visible) {
@@ -1326,10 +1328,22 @@ public:
         d.pendingAnalysis.reset();d.analysisInFlight=true;d.analysisError.clear();d.showTransferRetry(false);d.grid.setEnabled(false);d.autoLoop.setEnabled(false);
         d.wave.status="Preparing track in background...";d.wave.clearWaveData();d.overview.clearWaveData();d.wave.hotCues={};d.overview.hotCues={};d.hotLoopEnds={};d.wave.duration=d.overview.duration=0;d.track.reset();d.refreshHot();d.setPosition(0);d.repaint();
     }
-    bool deckInUseForReplacement(size_t index){
+    bool deckInUseForLoad(size_t index){
         const auto& d=decks[index];
         return d.playing||d.queuedStart||d.cueHeld||d.jog.active()||sharedJogBusy(index)||
-               pendingAudioPlays[index]||(engine.running()&&engine.snapshot().decks[index].playing);
+               (engine.running()&&engine.snapshot().decks[index].playing);
+    }
+    bool canStartDeckLoad(size_t index,bool sharedLoad){
+        if(deckInUseForLoad(index)){
+            status.setText(decks[index].queuedStart?"Cancel queued playback before loading another track":
+                "Pause this deck before loading another track",dontSendNotification);
+            return false;
+        }
+        if(sharedLoad&&!shared->clock.synced()){
+            status.setText("Wait for the shared clock before loading",dontSendNotification);
+            return false;
+        }
+        return true;
     }
     bool canCommitStagedReplacement(size_t index){
         auto& d=decks[index];
@@ -1347,7 +1361,7 @@ public:
             for(const auto& action:shared->timelines.transportPlan(deck,shared->now()))
                 committedPlay|=static_cast<bool>(action["playing"]);
         }else committedPlay=soloTimeline.pending(deck,engine.nowNs()*1e-6).has_value();
-        if(committedPlay||deckInUseForReplacement(index)){
+        if(committedPlay||pendingAudioPlays[index]||deckInUseForLoad(index)){
             d.stagingReplacement=false;
             d.loadSource=File{};
             status.setText("Replacement cancelled because the deck is in use",dontSendNotification);
@@ -1416,11 +1430,10 @@ public:
             startSharedLoadPreflight(index,file,preparation,{},0,{});
             return;
         }
+        if(!canStartDeckLoad(index,sharedLoad))return;
         cancelLoadPreflight(index);
         cancelAudioPlay(index);
         auto& d=decks[index];
-        if(d.playing||d.jog.active()){status.setText("Pause this deck before loading another track",dontSendNotification);return;}
-        if(sharedLoad&&!shared->clock.synced()){status.setText("Wait for the shared clock before loading",dontSendNotification);return;}
         const auto activeLoad=sharedLoad?shared->timelines.load(static_cast<int>(index)):var{};
         const bool keepCurrent=d.track&&(!sharedLoad||(!localPreparing[index]&&installedAsset[index]==assetKey(activeLoad)));
         const double requestedAt=sharedLoad?shared->now():0.;
@@ -1658,9 +1671,8 @@ public:
     // committing a new deck load. A later catalogue cannot redirect it.
     void startSharedLoadPreflight(size_t index,const File& file,var preparation,
                                   const File& root,int id,const String& contentId){
+        if(!canStartDeckLoad(index,true))return;
         auto& d=decks[index];
-        if(d.playing||d.jog.active()){status.setText("Pause this deck before loading another track",dontSendNotification);return;}
-        if(!shared->clock.synced()){status.setText("Wait for the shared clock before loading",dontSendNotification);return;}
         status.setText(id?"Resolving library selection...":"Preparing M4A for the room...",dontSendNotification);
         cancelLoadPreflight(index);
         // This selection already supersedes any file waiting to replace the
@@ -1716,7 +1728,7 @@ public:
                     safe->status.setText("Replacement cancelled because the room clock is unavailable",dontSendNotification);
                     return;
                 }
-                if(safe->deckInUseForReplacement(index)){
+                if(safe->pendingAudioPlays[index]||safe->deckInUseForLoad(index)){
                     safe->status.setText("Replacement cancelled because the deck is in use",dontSendNotification);
                     return;
                 }

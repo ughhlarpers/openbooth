@@ -209,6 +209,26 @@ def main():
             host.command(t="play", deck=0)
             wait_for(lambda: playback(False), "both decks paused after library cancellation")
 
+            launch_at = host.report()["session"]["sessionNow"] + 2300
+            host.command(t="scheduled-transport", deck=0, pos=3., rate=1., playing=True,
+                         launch=False, seamless=False, ramp=False, at=launch_at)
+            wait_for(lambda: all(deck(booth)["queuedStart"] for booth in booths) and playback(False),
+                     "both booths have a queued launch")
+            starts = deck(guest)["preflightStarts"]
+            guest.command(t="load", deck=0, source=str(valid), preparation=prepared("Rejected file", 126))
+            wait_for(lambda: "Cancel queued playback before loading" in guest.report()["message"],
+                     "file load refused during queued launch", seconds=2)
+            guest.command(**selection)
+            wait_for(lambda: guest.report()["commandId"] == len(guest.commands), "queued library drop acknowledged")
+            assert "Cancel queued playback before loading" in guest.report()["message"]
+            assert deck(guest)["preflightStarts"] == starts
+            assert snapshot() == library_replacement
+            wait_for(lambda: playback(True), "queued launch starts on both original decks")
+            assert snapshot() == library_replacement
+            checks["queuedLaunchRejectsFileAndLibrary"] = snapshot()
+            host.command(t="play", deck=0)
+            wait_for(lambda: playback(False), "both decks paused after queued launch")
+
             guest.command(t="load", deck=0, source=str(exit_candidate))
             wait_for(lambda: "Preparing replacement" in guest.report()["message"], "leave candidate staged")
             guest.command(t="leave-room")
