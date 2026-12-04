@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/native-macos.yml'
+      - 'native-frontend/Engine/**'
       - 'native-frontend/Source/PosixRoomProcess.h'
       - 'native-frontend/Source/RoomBridge.h'
       - 'native-frontend/Source/Mixer.h'
@@ -12,6 +13,8 @@ on:
       - 'native-frontend/Source/RecordingPanel.h'
       - 'native-frontend/Source/SoloCues.h'
       - 'native-frontend/tools/build.py'
+      - 'native-frontend/tools/verify-macos-archive.py'
+      - 'native-frontend/tools/test-verify-macos-archive.py'
       - 'native-frontend/tools/mp3-decoder-acceptance.py'
       - 'native-frontend/tools/fixtures/stereo-tones.mp3'
       - 'native-frontend/tools/network_runtime.py'
@@ -62,7 +65,10 @@ jobs:
           NODE_ARCH: ${{ matrix.node_arch }}
         run: |
           test "$(uname -m)" = "$EXPECTED_ARCH"
-          python3 native-frontend/tools/build.py --source-only --juce ci-juce --node "$(command -v node)" --build ci-native
+          node_license="$(dirname "$(command -v node)")/../LICENSE"
+          test -f "$node_license" || node_license="$(dirname "$(command -v node)")/LICENSE"
+          test -f "$node_license"
+          python3 native-frontend/tools/build.py --source-only --juce ci-juce --node "$(command -v node)" --juce-license ci-juce/LICENSE.md --node-license "$node_license" --build ci-native
           contents="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents"
           test -x "$contents/MacOS/Syzygy Native Preview"
           test -x "$contents/MacOS/node"
@@ -183,10 +189,24 @@ jobs:
           archive="syzygy-native-macos-$BUILD_ARCH.zip"
           ditto -c -k --keepParent "$bundle" "$archive"
           shasum -a 256 "$archive" | tee "$archive.sha256"
+      - name: Verify macOS archive runtime, architectures and licenses
+        env:
+          BUILD_ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p ci-evidence
+          python3 native-frontend/tools/verify-macos-archive.py --archive "syzygy-native-macos-$BUILD_ARCH.zip" --arch "$BUILD_ARCH" --report "ci-evidence/macos-archive-$BUILD_ARCH.json"
+      - name: Verify archive rejection fixtures
+        env:
+          BUILD_ARCH: ${{ matrix.arch }}
+        run: |
+          python3 native-frontend/tools/test-verify-macos-archive.py --fixture "syzygy-native-macos-$BUILD_ARCH.zip" --arch "$BUILD_ARCH" --out "ci-evidence/macos-archive-negative-$BUILD_ARCH.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: syzygy-native-macos-${{ matrix.arch }}
-          path: syzygy-native-macos-${{ matrix.arch }}.zip*
+          path: |
+            syzygy-native-macos-${{ matrix.arch }}.zip*
+            ci-evidence/macos-archive-${{ matrix.arch }}.json
+            ci-evidence/macos-archive-negative-${{ matrix.arch }}.json
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
