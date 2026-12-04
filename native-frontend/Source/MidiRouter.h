@@ -67,7 +67,13 @@ class MidiRouter {
     using InputKey=std::pair<juce::String,juce::String>;
     std::map<InputKey,ButtonPress> physicalPresses;
     std::map<InputKey,int> values;
-    std::map<size_t,std::pair<int,int>> pairs;
+    struct ControlPair {
+        int coarse=-1,fine=-1;
+        bool awaitingFineForPickup=false;
+        bool complete() const {return coarse>=0&&fine>=0;}
+        int value() const {return (coarse<<7)|fine;}
+    };
+    std::map<size_t,ControlPair> pairs;
     std::map<size_t,bool> pressed;
     std::map<size_t,int> positions; // jog positions and pickup, where -1 means no sample yet
     // Keep ownership through a deck reassignment so only affected gestures end.
@@ -112,6 +118,27 @@ class MidiRouter {
            (b.mode!="absolute"&&b.mode!="cc14"&&b.mode!="center-7bit"))
             return false;
         positions[index]=-1;
+        return true;
+    }
+
+    bool consumePickup(size_t index,const MidiBinding& binding,const juce::String& target,int raw,int maximum){
+        const auto pending=positions.find(index);
+        if(pending==positions.end())return false;
+        if(!pickupPosition){
+            positions.erase(pending);
+            return false;
+        }
+        const auto destination=pickupPosition(target);
+        const auto distance=normalizedAxisValue(binding,raw,maximum)-destination;
+        const int previous=pending->second;
+        const bool crossed=previous>=0&&(normalizedAxisValue(binding,previous,maximum)-destination)*distance<=0.;
+        if(!crossed&&std::abs(distance)>.5/maximum){
+            pending->second=raw;
+            if(previous<0)output(target,"pickup");
+        }else{
+            positions.erase(pending);
+            output(target,"pickup-complete");
+        }
         return true;
     }
 
@@ -261,8 +288,22 @@ public:
                 output(routed,"down");if(b.mode=="trigger")output(routed,"up");else held[i]={routed,b.modifier};}
             else if(!down&&held.contains(i)){output(held[i].target,"up");held.erase(i);}return;}
         int value=m.value,max=m.type==2?16383:127;
-        if(b.lsb>=0){auto it=pairs.find(i);if(it==pairs.end())it=pairs.emplace(i,std::pair{-1,-1}).first;auto& pair=it->second;if(m.number==b.source.number)pair.first=m.value;else pair.second=m.value;
-            if(pair.first<0||pair.second<0)return;value=(pair.first<<7)|pair.second;max=16383;}
+        if(b.lsb>=0){
+            auto& pair=pairs[i];
+            const bool coarseMessage=m.number==b.source.number;
+            const bool hadValue=pair.complete();
+            max=16383;
+            // During pickup, give a coarse update's fine message a chance to
+            // arrive. A second coarse message completes a coarse-only move
+            // using the last fine value before processing the new move.
+            if(coarseMessage&&pair.awaitingFineForPickup)
+                consumePickup(i,b,routed,pair.value(),max);
+            if(coarseMessage)pair.coarse=m.value;
+            else pair.fine=m.value;
+            pair.awaitingFineForPickup=coarseMessage&&hadValue&&b.mode=="cc14"&&positions.contains(i)&&pickupPosition;
+            if(!pair.complete()||pair.awaitingFineForPickup)return;
+            value=pair.value();
+        }
         if(b.mode.startsWith("jog-")){
             if(routed.endsWith(":jogtop")){const auto touch=routed.upToLastOccurrenceOf(":",true,false)+"jog/touch";bool hasTouch=false,touched=false;for(const auto& binding:bindings)hasTouch|=belongs(binding)&&bindingTarget(binding)==touch;for(const auto& [id,h]:held)touched|=belongs(bindings[id])&&h.target==touch;
                 if(hasTouch&&!touched)routed=routed.dropLastCharacters(6)+"jog";}
@@ -272,26 +313,8 @@ public:
             const auto delta=relative(b.mode=="jog-offset"?"relative-offset":b.mode=="jog-signed"?"relative-signed":"relative-2c",value)*sign*b.sensitivity;if(delta)output(routed,"rel",delta);return;
         }
         if(b.mode=="absolute"||b.mode=="cc14"||b.mode=="center-7bit"){
-            const auto normalized=normalizedAxisValue(b,value,max);
-            if(const auto pending=positions.find(i);pending!=positions.end()){
-                if(pickupPosition){
-                    const auto destination=pickupPosition(routed);
-                    const auto previous=pending->second;
-                    const bool crossed=previous>=0&&
-                        (normalizedAxisValue(b,previous,max)-destination)*(normalized-destination)<=0.;
-                    if(!crossed&&std::abs(normalized-destination)>.5/max){
-                        pending->second=value;
-                        if(previous<0)output(routed,"pickup");
-                        return;
-                    }
-                    // Matching or crossing takes ownership without moving the deck.
-                    positions.erase(pending);
-                    output(routed,"pickup-complete");
-                    return;
-                }
-                positions.erase(pending);
-            }
-            output(routed,"abs",normalized);
+            if(!consumePickup(i,b,routed,value,max))
+                output(routed,"abs",normalizedAxisValue(b,value,max));
         }
         else {const auto delta=relative(b.mode,value)*b.sensitivity*(b.invert?-1:1);if(delta)output(routed,"rel",delta);}
     }

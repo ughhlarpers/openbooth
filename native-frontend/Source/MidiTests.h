@@ -105,6 +105,31 @@ inline juce::var midiRouterTests(){juce::Array<juce::var> rows;const auto all=[&
     });
     all("Encoder encodings",[&]{require(MidiRouter::relative("relative-2c",127)==-1&&MidiRouter::relative("relative-2c",1)==1&&MidiRouter::relative("relative-2c",0)==0,"Two's complement");require(MidiRouter::relative("relative-offset",63)==-1&&MidiRouter::relative("relative-offset",65)==1,"Offset");require(MidiRouter::relative("relative-signed",65)==-1&&MidiRouter::relative("relative-signed",1)==1,"Signed magnitude");});
     all("CC14 waits for both halves / inversion",[&]{MidiRouter r;std::vector<MidiRouter::Event> events;r.emit=[&](const auto& e){events.push_back(e);};auto b=bind("control:master.gain",1,1,"cc14");b.lsb=33;r.bind(b);r.accept({1,0,1,127});require(events.empty(),"CC14 dispatched incomplete value");r.accept({1,0,33,127});require(events.size()==1&&events.back().value==1,"CC14 maximum");b.invert=true;r.bind(b);r.accept({1,0,33,127});r.accept({1,0,1,127});require(events.back().value==0,"CC14 inversion");});
+    all("Learned CC14 keeps both messages of the pickup movement silent",[&]{
+        MidiRouter r;
+        r.pickupPosition=[](const auto&){return 8250./16383.;};
+        std::vector<MidiRouter::Event> events;
+        r.emit=[&](const auto& event){events.push_back(event);};
+        auto level=bind("control:master.gain",1,16,"cc14");
+        level.source.value=100;
+        level.lsb=48;
+        r.bindLearned(level);
+        r.accept({1,0,16,90});
+        require(events.empty(),"Learn or an incomplete CC14 applied a position");
+        r.accept({1,0,48,0});
+        require(events.size()==1&&events.back().kind=="pickup","First full position did not wait for pickup");
+        events.clear();
+        r.accept({1,0,16,64});
+        r.accept({1,0,48,127}); // The complete position is still above 8250.
+        require(events.empty(),"A stale fine value completed pickup prematurely");
+        r.accept({1,0,16,30});
+        r.accept({1,0,48,5}); // The crossing movement itself must stay silent.
+        require(events.size()==1&&events.back().kind=="pickup-complete",
+                "Both messages of the crossing movement must be silent");
+        r.accept({1,0,48,10});
+        require(events.size()==2&&events.back().kind=="abs"
+                &&std::abs(events.back().value-3850./16383.)<1e-9,"Next fine-only movement did not take control");
+    });
     all("CC14 overlap rejects without changing profile",[&]{MidiRouter r;auto b=bind("control:master.gain",1,1,"cc14");b.lsb=33;r.bind(b);bool rejected=false;try{r.bind(bind("d0@cdj-3000x:tempo",1,33,"absolute"));}catch(...){rejected=true;}require(rejected&&r.bindings.size()==1,"Overlapping LSB mapping accepted");});
     all("Pitch wheel and trigger",[&]{MidiRouter r;std::vector<MidiRouter::Event> events;r.emit=[&](const auto& e){events.push_back(e);};r.bind(bind("d1@cdj-3000x:tempo",2,0,"absolute"));r.bind(bind("d0@cdj-3000x:play",1,22,"trigger"));r.accept({2,0,0,16383});require(events.back().value==1,"Pitch normalization");r.accept({1,0,22,127});r.accept({1,0,22,127});require(events.size()==3&&events[1].kind=="down"&&events[2].kind=="up","Trigger press edge");});
     all("Jog touch gates top versus edge",[&]{MidiRouter r;std::vector<MidiRouter::Event> events;r.emit=[&](const auto& e){events.push_back(e);};r.bind(bind("d0@cdj-3000x:jog/touch",0,64));r.bind(bind("d0@cdj-3000x:jogtop",1,17,"jog-2c"));r.accept({1,0,17,1});require(events.back().target=="d0@cdj-3000x:jog","Untouched top did not route to edge");r.accept({0,0,64,127});r.accept({1,0,17,127});require(events.back().target=="d0@cdj-3000x:jogtop"&&events.back().value==-1,"Touched jog routing");r.releaseAll();require(events.back().kind=="up","Jog release missing");});
