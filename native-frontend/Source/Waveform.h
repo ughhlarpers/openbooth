@@ -46,9 +46,9 @@ public:
     std::optional<double> loopInMark;
     bool gesturing=false,gestureFine=false;
     float gestureStartX=0;
-    Waveform(){setWantsKeyboardFocus(true);setTooltip("Drag to scratch; Shift-drag for fine movement. Overview seeks. GRID mode drags the beatgrid.");}
+    Waveform(){setWantsKeyboardFocus(true);setTooltip("Scroll to zoom. Drag to scratch or edit the grid; Shift-drag for fine movement.");}
     double duration = 0, position = 0, bpm = 0, firstBeat = 0;
-    static constexpr auto dropHint = "Drop audio here or open FILE or USB";
+    static constexpr auto dropHint = "Drop a track here or open Browse";
     juce::String status = dropHint;
     // Invalidate through these methods when replacing analysis data. Overlays
     // remain live and are deliberately outside the cached waveform layer.
@@ -114,6 +114,14 @@ public:
         repaint(overviewPlayheadArea(previous));
         repaint(overviewPlayheadArea(next));
     }
+    double visibleSeconds() const noexcept { return overview?duration:detailSpan; }
+    void zoomBy(int step){
+        if(overview||gesturing||step==0)return;
+        const auto next=juce::jlimit(2.,32.,detailSpan*std::pow(2.,-.5*step));
+        if(next==detailSpan)return;
+        detailSpan=next;
+        repaint();
+    }
     std::function<void(double,double)> frameObserved;
     void paint(juce::Graphics& g) override {
         struct PaintObservation {std::function<void(double,double)>& callback;double began;~PaintObservation(){if(callback)callback(began,juce::Time::getMillisecondCounterHiRes());}};
@@ -127,7 +135,7 @@ public:
             }
             return;
         }
-        const double span = overview ? duration : 8.0;
+        const double span = visibleSeconds();
         const double start = overview ? 0 : position - span * .4;
         paintWaveLayer(g,span,start,width);
         if(loopActive){g.setColour(juce::Colour(0x30ff8b28));const auto left=static_cast<float>((loopStart-start)/span*width),right=static_cast<float>((loopEnd-start)/span*width);
@@ -153,17 +161,21 @@ public:
     std::function<void(double)> onGestureChange;
     std::function<void()> onGestureEnd;
     void beginAt(float x,bool fine=false){if(overview||duration<=0)return;gestureFine=fine;gestureStartX=x;gesturing=onGestureStart&&onGestureStart();}
-    void dragTo(float x){if(gesturing&&getWidth()>0&&onGestureChange)onGestureChange((x-gestureStartX)*8.0/getWidth()*(gestureFine?.1:1));}
+    void dragTo(float x){if(gesturing&&getWidth()>0&&onGestureChange)onGestureChange((x-gestureStartX)*visibleSeconds()/getWidth()*(gestureFine?.1:1));}
     void endGesture(){if(!gesturing)return;gesturing=false;if(onGestureEnd)onGestureEnd();}
     void mouseDown(const juce::MouseEvent& e) override {if(overview)seek(e);else beginAt(e.position.x,e.mods.isShiftDown());}
     void mouseDrag(const juce::MouseEvent& e) override {if(overview)seek(e);else dragTo(e.position.x);}
     void mouseUp(const juce::MouseEvent&)override{endGesture();}
+    void mouseWheelMove(const juce::MouseEvent&,const juce::MouseWheelDetails& details)override{
+        if(details.deltaY!=0&&!details.isInertial)zoomBy(details.deltaY>0?1:-1);
+    }
     void focusLost(FocusChangeType)override{endGesture();}
     bool keyPressed(const juce::KeyPress& key)override{if(key==juce::KeyPress::escapeKey&&gesturing){endGesture();return true;}return false;}
     bool overview = false;
     std::function<void(double)> onSeek;
 private:
     bool reducedMotionDetail=false,moving=false;
+    double detailSpan=8.;
     juce::Image waveRaster;
     float rasterScale=0;double rasterStart=0,rasterSpan=0;uint64_t rasterBuilds=0;
     int rasterStride=1;
@@ -254,8 +266,8 @@ private:
         }
     }
     void seek(const juce::MouseEvent& e) {
-        if (duration <= 0) return;
-        const double span = overview ? duration : 8.0, start = overview ? 0 : position - span * .4;
+        if (duration <= 0 || getWidth()<=0) return;
+        const double span = visibleSeconds(), start = overview ? 0 : position - span * .4;
         if (onSeek) onSeek(juce::jlimit(0.0, duration, start + e.position.x / getWidth() * span));
     }
 };

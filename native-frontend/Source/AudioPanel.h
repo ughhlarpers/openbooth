@@ -27,7 +27,11 @@ public:
         juce::String text=ready?"Audio ready / "+s["device"].toString():running?"Opening output...":"Audio off / press PLAY to start";
         const auto problem=s["outputProblem"].toString();
         if(!running&&problem.isNotEmpty())text=problem;
-        if(ready)text+="\n"+juce::String(static_cast<double>(s["rate"])/1000.,1)+" kHz / "+juce::String(static_cast<int>(s["channels"]))+" output channels";
+        if(ready){
+            const int channels=s["channels"];
+            text+=" / "+juce::String(static_cast<double>(s["rate"])/1000.,1)+" kHz";
+            text+=channels>=4?"\nSpeakers 1-2 · headphones 3-4":"\nSpeakers 1-2 · private CUE needs outputs 3-4";
+        }
         status.setText(text,juce::dontSendNotification);
     }
     juce::var report()const{

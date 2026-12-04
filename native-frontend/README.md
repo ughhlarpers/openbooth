@@ -1,10 +1,10 @@
 # Syzygy native Windows preview
 
-Extract the whole ZIP and launch **Syzygy Native Preview.exe**. Keep the other files beside it. Syzygy starts in **Offline Solo** and opens the saved audio output. A fresh profile uses the default stereo output. The preview uses a native JUCE interface and the audio engine listed in `build-evidence.json`.
+Extract the whole ZIP and launch **Syzygy Native Preview.exe**. Keep the other files beside it. Syzygy starts in **Offline Solo** and opens the saved audio output. A fresh profile prefers speakers 1–2 and headphones 3–4 on the default device. A stereo device uses speakers 1–2 and displays why private CUE is unavailable. The preview uses a native JUCE interface and the audio engine listed in `build-evidence.json`.
 
 ## Start a set
 
-1. Load an audio file onto a paused deck, or open **LIBRARY** and drag a track onto it. The deck-count button cycles four, two and one visible decks. Choose A/B or C/D in the two-deck view. Hidden decks keep playing.
+1. Load an audio file onto a paused deck, or use **BROWSE** to open the library and drag a track onto it. To pick a local file, choose the target deck and select **OPEN FILE** inside Browse. The deck-count button cycles four, two and one visible decks. Choose A/B or C/D in the two-deck view. Hidden decks keep playing.
 2. Open **AUDIO** to choose the output device and listening setup while audio is off. For ordinary speakers or a two-channel interface, choose **Stereo output**. For private headphone monitoring, choose **Speakers 1-2 / headphones 3-4** on an output that exposes at least four channels.
 3. Press **PLAY** when you’re ready. If you disabled audio, **PLAY** opens the selected output again. Use the channel **LEVEL** knobs to mix and **MASTER** for local speaker level.
 4. Use a deck's **CUE** for transport cueing. Use the mixer channel's **CUE** for private headphones, **CUE LEVEL** for headphone volume, and **CUE / MIX** to blend cue with the programme.
@@ -13,8 +13,9 @@ Extract the whole ZIP and launch **Syzygy Native Preview.exe**. Keep the other f
 
 ## Library and beatgrids
 
-- **LIBRARY** reads rekordbox USB exports and installed collections. If automatic discovery misses an installed collection, use **LOCATE** and select its `master.db`. Syzygy opens the database, playlists, audio and analysis files read-only. You can hide the library for more deck space.
+- **BROWSE** toggles the library for rekordbox USB exports and installed collections. If automatic discovery misses an installed collection, use **LOCATE** and select its `master.db`. Syzygy opens the database, playlists, audio and analysis files read-only. You can hide the library for more deck space.
 - Drag a row onto a paused deck or choose a target deck and use **LOAD SELECTED**. From the search field, press Enter to focus the results, Up or Down to select, and Enter to load into the selected deck.
+- Scroll over the main waveform or use its **− / +** buttons to zoom. Click or drag the overview waveform to seek through the whole track.
 - Syzygy reuses prepared grids, waveforms and cue metadata when available. A track without usable timing is analyzed locally. The analyzer can recognize a supported tempo change. For uncertain timing, keep the waveform and edit the grid manually.
 - **GRID** edits take effect as you make them, including during playback. Use **BEAT 1 HERE**, the grid offset buttons, and undo or reset. Convert a variable grid explicitly before scaling it as a constant tempo. Solo grid and cue changes persist in the local Syzygy profile without modifying the source library.
 

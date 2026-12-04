@@ -11,8 +11,19 @@ public:
         if(std::abs(next-level)>.0002){level=next;repaint();}}
     void paint(juce::Graphics& g)override{const auto r=getLocalBounds().toFloat();g.setColour(juce::Colour(0xff080a0c));g.fillRoundedRectangle(r,2);
         const auto amount=static_cast<float>(juce::jlimit(0.0,1.0,(20*std::log10(std::max(level,.001))+60)/60));
-        auto fill=r.reduced(2);if(r.getWidth()>r.getHeight())fill.setWidth(fill.getWidth()*amount);else fill.removeFromTop(fill.getHeight()*(1-amount));
-        g.setColour(level>=1?juce::Colour(0xffff6859):level>.7?juce::Colour(0xffe9c96a):juce::Colour(0xff49c89f));g.fillRoundedRectangle(fill,1);}
+        auto lane=r.reduced(1);
+        const bool horizontal=lane.getWidth()>lane.getHeight();
+        const float length=horizontal?lane.getWidth():lane.getHeight();
+        const int count=juce::jlimit(1,20,static_cast<int>(length/4));
+        const float step=length/static_cast<float>(count);
+        for(int i=0;i<count;++i){
+            const auto mark=horizontal?juce::Rectangle<float>{lane.getX()+i*step,lane.getY(),step-1,lane.getHeight()}
+                :juce::Rectangle<float>{lane.getX(),lane.getBottom()-(i+1)*step,lane.getWidth(),step-1};
+            const float threshold=static_cast<float>(i+1)/count;
+            g.setColour(threshold>amount?juce::Colour(0xff26292a):threshold>.94f?juce::Colour(0xfffa6256)
+                         :threshold>.80f?juce::Colour(0xffecc35d):juce::Colour(0xff54cf91));
+            g.fillRect(mark);
+        }}
 };
 inline void rotary(juce::Slider& s,double neutral=.5){s.setSliderStyle(juce::Slider::RotaryVerticalDrag);s.setRange(0,1,.001);s.setValue(neutral,juce::dontSendNotification);
     s.setRotaryParameters(juce::MathConstants<float>::pi*1.25f,juce::MathConstants<float>::pi*2.75f,true);
@@ -42,18 +53,16 @@ public:
         name.setText("CHANNEL "+juce::String(index+1)+" / "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+index)),juce::dontSendNotification);
         name.setColour(juce::Label::textColourId,colors[index]);for(auto* s:{&trim,&hi,&mid,&low,&filter,&fader})s->setColour(juce::Slider::rotarySliderFillColourId,colors[index]);}
     void paint(juce::Graphics& g)override{
-        const auto panel=getLocalBounds().toFloat().reduced(2);
-        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff283b47),panel.getTopLeft(),
-                                             juce::Colour(0xff121d26),panel.getBottomLeft(),false));
-        g.fillRoundedRectangle(panel,8);
-        g.setColour(juce::Colour(0xff394f5d));
-        g.drawRoundedRectangle(panel.reduced(.5f),8,1);
-        const auto mark=panel.reduced(8.f,0.f).withHeight(2.f).translated(0,5.f);
+        g.fillAll(juce::Colour(0xff141516));
+        const auto controls=getLocalBounds().withHeight(cue.getBottom()+5).toFloat().reduced(1);
+        g.setColour(juce::Colour(0xff1d1e1f));g.fillRoundedRectangle(controls,5);
+        g.setColour(juce::Colour(0xff313233));g.drawRoundedRectangle(controls,5,1);
+        const auto mark=controls.reduced(10.f,0.f).withHeight(1.f).translated(0,4.f);
         g.setColour(name.findColour(juce::Label::textColourId).withAlpha(.9f));
-        g.fillRoundedRectangle(mark,1.f);
+        g.fillRect(mark);
     }
-    void resized()override{auto r=getLocalBounds().reduced(7);name.setBounds(r.removeFromTop(22));
-        const int cueHeight=getHeight()<200?20:26;
+    void resized()override{auto r=getLocalBounds().reduced(7);name.setBounds(r.removeFromTop(17));
+        const int cueHeight=getHeight()<200?20:22;
         const int beforeCue=r.getHeight()-cueHeight;
         const int knobRow=juce::jlimit(26,64,beforeCue/4);
         auto level=r.removeFromTop(juce::jlimit(0,116,beforeCue-2*knobRow));
@@ -63,7 +72,7 @@ public:
         const int diameter=juce::jmin(level.getWidth(),level.getHeight());
         fader.setBounds(level.withSizeKeepingCentre(diameter,diameter));
         meter.setBounds(meterArea.withY(fader.getY()).withHeight(diameter));
-        const auto pair=[knobRow](juce::Rectangle<int> area,juce::Label& label,juce::Slider& slider){label.setBounds(area.removeFromTop(knobRow<45?12:15));slider.setBounds(area);};
+        const auto pair=[](juce::Rectangle<int> area,juce::Label& label,juce::Slider& slider){label.setBounds(area.removeFromTop(11));slider.setBounds(area);};
         auto eq=r.removeFromTop(knobRow);const auto third=eq.getWidth()/3;pair(eq.removeFromLeft(third),hiLabel,hi);pair(eq.removeFromLeft(third),midLabel,mid);pair(eq,lowLabel,low);
         auto tone=r.removeFromTop(knobRow);pair(tone.removeFromLeft(tone.getWidth()/2),trimLabel,trim);pair(tone,filterLabel,filter);
         cue.setBounds(r.removeFromTop(cueHeight));}

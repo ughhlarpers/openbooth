@@ -19,7 +19,7 @@ class UsbBrowser final : public juce::Component, public juce::TableListBoxModel 
 public:
     juce::ComboBox drives,playlists,target;
     juce::TextEditor search;
-    juce::TextButton refresh{"REFRESH"},choose{"LOCATE"},load{"LOAD SELECTED"};
+    juce::TextButton refresh{"REFRESH"},choose{"LOCATE"},file{"OPEN FILE"},load{"LOAD SELECTED"};
     juce::Label status;
     juce::TableListBox table;
     std::vector<juce::File> roots;
@@ -30,10 +30,14 @@ public:
     std::vector<juce::String> searchIndex;
     std::unordered_map<int,int> trackIndexById;
     bool searchIndexValid=false,trackIndexValid=false;
-    std::function<void()> refreshRequested,chooseRequested;
+    std::function<void()> refreshRequested,chooseRequested,fileRequested;
     std::function<void(juce::File)> openRequested;
     std::function<void(juce::File,int,int,juce::String)> loadRequested;
-    UsbBrowser(){for(auto* c:std::initializer_list<juce::Component*>{&drives,&playlists,&target,&search,&refresh,&choose,&load,&status,&table})addAndMakeVisible(c);
+    UsbBrowser(){for(auto* c:std::initializer_list<juce::Component*>{&drives,&playlists,&target,&search,&refresh,&choose,&file,&load,&status,&table})addAndMakeVisible(c);
+        table.setColour(juce::ListBox::backgroundColourId,juce::Colour(0xff161718));
+        table.getHeader().setColour(juce::TableHeaderComponent::backgroundColourId,juce::Colour(0xff252627));
+        table.getHeader().setColour(juce::TableHeaderComponent::textColourId,juce::Colour(0xffe0e1e2));
+        table.getHeader().setColour(juce::TableHeaderComponent::outlineColourId,juce::Colour(0xff343637));
         table.setModel(this);table.setMultipleSelectionEnabled(false);table.setTooltip("Enter or double-click to load. Drag a track onto a paused deck.");auto& h=table.getHeader();h.addColumn("TITLE",1,280);h.addColumn("ARTIST",2,200);h.addColumn("BPM",3,75);h.addColumn("KEY",4,60);
         search.setTextToShowWhenEmpty("Search library tracks...",juce::Colours::grey);search.onTextChange=[this]{filter();};
         search.onReturnKey=[this]{
@@ -41,6 +45,8 @@ public:
             if(table.getSelectedRow()<0)table.selectRow(0);
             table.grabKeyboardFocus();
         };
+        file.setTooltip("Open a local audio file on the selected deck");
+        file.onClick=[this]{if(fileRequested)fileRequested();};
         target.addItemList({"DECK A","DECK B","DECK C","DECK D"},1);target.setSelectedId(1);
         refresh.onClick=[this]{if(refreshRequested)refreshRequested();};load.onClick=[this]{loadSelected();};choose.setTooltip("Locate your Rekordbox collection (master.db)");choose.onClick=[this]{if(chooseRequested)chooseRequested();};
         drives.onChange=[this]{const auto source=selectedSource();if(source!=juce::File{}&&openRequested)openRequested(source);};
@@ -151,7 +157,7 @@ public:
         table.repaint();
         if(catalogueNotice.isEmpty())status.setText(juce::String(static_cast<int>(visible.size()))+" tracks | read-only "+juce::String(catalog["sourceKind"].toString()=="collection"?"rekordbox collection":catalog["sourceKind"].toString()=="onelibrary"?"OneLibrary export":"rekordbox export"),juce::dontSendNotification);}
     int getNumRows()override{return static_cast<int>(visible.size());}
-    void paintRowBackground(juce::Graphics& g,int row,int,int height,bool selected)override{g.fillAll(selected?juce::Colour(0xff73312e):juce::Colour(row%2?0xff17191c:0xff111316));g.setColour(juce::Colour(0xff292b2e));g.drawHorizontalLine(height-1,0,2000);}
+    void paintRowBackground(juce::Graphics& g,int row,int,int height,bool selected)override{g.fillAll(selected?juce::Colour(0xff334337):juce::Colour(row%2?0xff17191c:0xff111316));g.setColour(juce::Colour(0xff292b2e));g.drawHorizontalLine(height-1,0,2000);}
     void paintCell(juce::Graphics& g,int row,int column,int width,int height,bool)override{auto* tracks=catalog["tracks"].getArray();if(!tracks||row<0||row>=getNumRows())return;
         const auto& t=(*tracks)[visible[static_cast<size_t>(row)]];const char* key=column==1?"title":column==2?"artist":column==3?"bpm":"key";
         const auto text=column==3?juce::String(static_cast<double>(t[key]),2):t[key].toString();
@@ -211,14 +217,17 @@ public:
             auto actions=r.removeFromTop(rowHeight);
             load.setBounds(actions.removeFromRight(130).reduced(2));
             target.setBounds(actions.removeFromRight(100).reduced(2));
+            file.setBounds(actions.removeFromRight(78).reduced(2));
             search.setBounds(actions.reduced(2));
         }else{
-            drives.setBounds(top.removeFromLeft(narrow?132:210).reduced(2));
-            refresh.setBounds(top.removeFromLeft(narrow?64:80).reduced(2));
-            choose.setBounds(top.removeFromLeft(narrow?64:80).reduced(2));
-            playlists.setBounds(top.removeFromLeft(narrow?124:200).reduced(2));
+            const bool shortRow=getWidth()<1150;
+            drives.setBounds(top.removeFromLeft(shortRow?110:188).reduced(2));
+            refresh.setBounds(top.removeFromLeft(narrow?54:80).reduced(2));
+            choose.setBounds(top.removeFromLeft(narrow?54:80).reduced(2));
+            playlists.setBounds(top.removeFromLeft(shortRow?95:162).reduced(2));
             target.setBounds(top.removeFromRight(narrow?86:100).reduced(2));
             load.setBounds(top.removeFromRight(narrow?112:130).reduced(2));
+            file.setBounds(top.removeFromRight(78).reduced(2));
             search.setBounds(top.reduced(2));
         }
         status.setBounds(r.removeFromBottom(compact?14:20));

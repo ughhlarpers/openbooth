@@ -50,6 +50,7 @@ private:
         }
     };
     std::array<GainRamp,4> crossfade;
+    std::array<float,4> channelPeaks{};
     std::array<std::uint64_t,4> epochs{},identities{};
     StereoMasterLimiter programmeLimiter,phonesLimiter;
     DeckRenderHost* const owner;
@@ -73,6 +74,7 @@ public:
         }
     }
     ProgrammeRenderStage(const ProgrammeRenderStage&)=delete;
+    const auto& postLevelPeaks() const noexcept { return channelPeaks; }
     template<class BuildPlan>
     bool render(DeckRenderHost& host,const SharedMix& shared,const PrivateMonitor& local,
                 Buses out,BuildPlan&& build,std::size_t count=quantum,std::uint64_t firstFrame=0)noexcept{
@@ -105,6 +107,7 @@ public:
         sumL.fill(0);sumR.fill(0);cueL.fill(0);cueR.fill(0);
         const bool effects=delay&&delay->prepare(shared.fx,firstFrame);
         if(effects){sendL.fill(0);sendR.fill(0);}
+        channelPeaks.fill(0.f);
         for(std::size_t d=0;d<4;++d){
             auto& fade=crossfade[d];
             fade.aim(shared.crossfader[d],crossfadeFrames);
@@ -113,6 +116,7 @@ public:
             // Preserve native filter decay; stale/replaced scope resets above.
             if(!strips[d].process({std::span(raw[d][0]).first(count),std::span(raw[d][1]).first(count)},{channelL,channelR},{preL,preR},shared.channels[d])){quiet();return false;}
             for(std::size_t i=0;i<count;++i){
+                channelPeaks[d]=std::max({channelPeaks[d],std::abs(channelL[i]),std::abs(channelR[i])});
                 const auto gain=fade.remaining ? fade.advance() : fade.target;
                 const auto dryL=static_cast<float>(channelL[i]*gain);
                 const auto dryR=static_cast<float>(channelR[i]*gain);
