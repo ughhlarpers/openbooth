@@ -166,8 +166,12 @@ public:
     void mouseDown(const juce::MouseEvent& e) override {if(overview)seek(e);else beginAt(e.position.x,e.mods.isShiftDown());}
     void mouseDrag(const juce::MouseEvent& e) override {if(overview)seek(e);else dragTo(e.position.x);}
     void mouseUp(const juce::MouseEvent&)override{endGesture();}
+    std::function<void(int)> onOverviewZoom;
     void mouseWheelMove(const juce::MouseEvent&,const juce::MouseWheelDetails& details)override{
-        if(details.deltaY!=0&&!details.isInertial)zoomBy(details.deltaY>0?1:-1);
+        if(details.deltaY==0||details.isInertial)return;
+        const int step=details.deltaY>0?1:-1;
+        if(overview&&onOverviewZoom)onOverviewZoom(step);
+        else zoomBy(step);
     }
     void focusLost(FocusChangeType)override{endGesture();}
     bool keyPressed(const juce::KeyPress& key)override{if(key==juce::KeyPress::escapeKey&&gesturing){endGesture();return true;}return false;}

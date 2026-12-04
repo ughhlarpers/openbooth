@@ -490,7 +490,10 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     std::array<std::optional<double>,8> hotLoopEnds;
     static std::array<Colour,8> defaultHotColors(){return {Colour(0xffe7463d),Colour(0xfff28c32),Colour(0xffffd85a),Colour(0xfff2e9c8),Colour(0xff5db1d1),Colour(0xff3567ad),Colour(0xff65528d),Colour(0xff4e8b78)};}
     std::array<Colour,8> hotColors=defaultHotColors();
-    Label title,metadata,badge;
+    Label title,metadata,badge,trackTempo,trackTime,trackKey,zoomLabel;
+    syzygy::HarmonicKey harmonicKey;
+    std::function<void()> onHarmonicKeyChange;
+    int64 displayedRemaining=-1,displayedDuration=-1;
     syzygy::BoothViewPreferences viewPreferences;
     String loadError;
     File loadSource;
@@ -532,14 +535,28 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         deckPanel.setTitle("Deck controls");
         deckPanel.setTooltip("Show hot cues, loop controls, beat jumps or deck options");
         unload.setButtonText("EJECT");
-        for(auto* c:std::initializer_list<Component*>{&minus,&plus,&vinyl,&jumpBack,&jumpForward,&jumpSize,&title,&badge,&metadata,&wave,&overview,&zoomOut,&zoomIn,&loopA,&loopB,&unload,&play,&cueButton,&loop,&loopHalf,&loopTwice,&edit,&quantize,&quantizeDivision})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&vinyl,&jumpBack,&jumpForward,&jumpSize,&title,&badge,&metadata,&trackTempo,&trackTime,&trackKey,&wave,&overview,&zoomLabel,&zoomOut,&zoomIn,&loopA,&loopB,&unload,&play,&cueButton,&loop,&loopHalf,&loopTwice,&edit,&quantize,&quantizeDivision})addAndMakeVisible(c);
         const char* divisions[]={"1/8","1/4","1/2","1 beat","1 bar","4 bars"};for(int i=0;i<6;++i)quantizeDivision.addItem(divisions[i],i+1);quantizeDivision.setSelectedId(4,dontSendNotification);
         quantize.setClickingTogglesState(true);quantize.setTooltip("Quantize musical actions to the selected division");quantizeDivision.setTooltip("Quantization division; beat jumps use at most one beat");
         quantize.onClick=[this]{if(onQuantization)onQuantization();};quantizeDivision.onChange=[this]{if(onQuantization)onQuantization();};
         addChildComponent(retryTransfer);retryTransfer.setTooltip("Try downloading this shared track again");retryTransfer.onClick=[this]{if(onRetryTransfer)onRetryTransfer();};
         addChildComponent(grid);
         overview.overview=true;
-        overview.setTooltip("Click or drag to seek through the track");
+        overview.setTooltip("Click or drag to seek through the track. Scroll to zoom the detail waveform.");
+        overview.onOverviewZoom=[this](int step){wave.zoomBy(step);};
+        zoomLabel.setText("ZOOM",dontSendNotification);
+        zoomLabel.setJustificationType(Justification::centred);
+        zoomLabel.setFont(FontOptions(9.f));
+        zoomLabel.setColour(Label::textColourId,Colour(0xffb8bec5));
+        for(auto* label:{&trackTempo,&trackTime,&trackKey}){
+            label->setJustificationType(Justification::centred);
+            label->setBorderSize({0,0,0,0});
+            label->setFont(FontOptions(11.f,Font::bold));
+        }
+        trackTempo.setTitle("Track BPM");
+        trackTime.setTitle("Track time remaining and duration");
+        trackTime.setTooltip("Track time remaining / total duration");
+        trackKey.setTitle("Track key");
         overview.onSeek=[this](double value){seek(value);};
         zoomOut.setTooltip("Zoom out on this waveform");zoomIn.setTooltip("Zoom in on this waveform");
         zoomOut.onClick=[this]{wave.zoomBy(-1);};zoomIn.onClick=[this]{wave.zoomBy(1);};
@@ -609,7 +626,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
                 activateHot(i,modifiers.isCtrlDown(),modifiers.isShiftDown());};}
         unload.onClick=[this]{if(jog.active())return;pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();loadSource=File{};metadata.setTooltip({});wave.endGesture();++generation;clearTrackLoop();if(onUnload)onUnload();track.reset();playing=false;cueHeld=cueWasPlaying=false;engineReady=false;wave.clearWaveData();overview.clearWaveData();
             wave.duration=overview.duration=0;wave.hotCues={};overview.hotCues={};hotLoopEnds={};hotLabels={};applyCuePoint(0);settingGrid=true;grid.setGrid({});settingGrid=false;grid.setEnabled(false);metadata.setText({},dontSendNotification);wave.status=syzygy::Waveform::dropHint;play.setButtonText("PLAY");title.setText("No track loaded",dontSendNotification);
-            refreshLoopButtons();repaint();};
+            refreshLoopButtons();refreshTrackDetails();repaint();};
     }
     void applyCuePoint(double value){cuePoint=jlimit(0.,track?track->duration:0.,value);cueButton.setTooltip("Cue at "+String(cuePoint,3)+" s; hold to audition, Shift-click sets at playhead");}
     bool editCuePoint(double value){if(!track||!std::isfinite(value))return false;value=jlimit(0.,track->duration,value);if(onCuePointEdit)return onCuePointEdit(value);applyCuePoint(value);return true;}
@@ -758,9 +775,41 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         if(std::abs(wave.position-next)<.00001)return;
         wave.setPosition(next);
         overview.setPosition(next);
+        refreshTrackTime();
     }
-    void refreshMetadata(){if(!track)return;const auto bpm=grid.value.bpm;const bool edited=std::abs(bpm-track->grid.bpm)>1e-7||std::abs(grid.value.origin-track->grid.origin)>1e-7;
-        metadata.setText((loadError.isEmpty()?String{}:"Load failed | previous shared track restored | ")+String(track->fromSharedAnalysis?"SHARED ":String{})+(track->prepared?"REKORDBOX":"NATIVE")+String(edited?" + LOCAL GRID | ":" | ")+String(track->duration,1)+" s | "+
+    static String clockText(int64 seconds){
+        return String(seconds/60)+":"+String(seconds%60).paddedLeft('0',2);
+    }
+    static int64 clockSeconds(double seconds){
+        return std::isfinite(seconds)?static_cast<int64>(std::ceil(jlimit(0.,2147483647.,seconds))):0;
+    }
+    void refreshTrackTime(){
+        const auto duration=track?clockSeconds(track->duration):-1;
+        const auto remaining=track?clockSeconds(track->duration-wave.position):-1;
+        if(duration==displayedDuration&&remaining==displayedRemaining)return;
+        displayedDuration=duration;
+        displayedRemaining=remaining;
+        trackTime.setText(track?"-"+clockText(remaining)+" / "+clockText(duration):String{},dontSendNotification);
+    }
+    void refreshTrackDetails(){
+        const double bpm=track?grid.value.bpm*nominalRate:0.;
+        trackTempo.setText(track?(bpm>0?String(bpm,2)+" BPM":"-- BPM"):String{},dontSendNotification);
+        const auto originalKey=track?track->key:String{};
+        const auto key=syzygy::HarmonicKey::parse(originalKey);
+        trackKey.setText(key?key.label():(track?"--":""),dontSendNotification);
+        trackKey.setTooltip(originalKey.isNotEmpty()?originalKey:"Track key unavailable");
+        const auto colour=key.colour();
+        trackKey.setColour(Label::textColourId,colour);
+        trackKey.setColour(Label::backgroundColourId,track?colour.withAlpha(.17f):Colours::transparentBlack);
+        trackKey.setColour(Label::outlineColourId,track?colour.withAlpha(.55f):Colours::transparentBlack);
+        refreshTrackTime();
+        if(harmonicKey!=key){
+            harmonicKey=key;
+            if(onHarmonicKeyChange)onHarmonicKeyChange();
+        }
+    }
+    void refreshMetadata(){refreshTrackDetails();if(!track)return;const auto bpm=grid.value.bpm;const bool edited=std::abs(bpm-track->grid.bpm)>1e-7||std::abs(grid.value.origin-track->grid.origin)>1e-7;
+        metadata.setText((loadError.isEmpty()?String{}:"Load failed | previous shared track restored | ")+String(track->fromSharedAnalysis?"SHARED ":String{})+(track->prepared?"REKORDBOX":"NATIVE")+String(edited?" + LOCAL GRID | ":" | ")+clockText(clockSeconds(track->duration))+" | "+
             (bpm>0?String(bpm,3)+" -> "+String(bpm*nominalRate,2)+" BPM":"Grid unavailable")+" | "+track->key,dontSendNotification);}
     void refreshHot(){for(size_t i=0;i<hot.size();++i){hot[i].setColour(TextButton::buttonColourId,wave.hotCues[i]?hotColors[i].darker(.35f):Colour(0xff25282b));wave.hotColors[i]=hotColors[i].getARGB();}overview.hotColors=wave.hotColors;wave.repaint();overview.repaint();}
     std::optional<double> loopEndAt(double start,double beats)const{
@@ -803,10 +852,10 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     void show(std::shared_ptr<Track> value){pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();loadSource=File{};wave.status.clear();wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);track=std::move(value);playing=false;cueHeld=cueWasPlaying=false;applyCuePoint(track->grid.origin>=0&&track->grid.origin<track->duration?track->grid.origin:0.);clearTrackLoop();refreshLoopButtons();unload.setEnabled(true);
         grid.setEnabled(true);
         title.setText(track->title.isEmpty()?track->source.getFileName():track->title+(track->artist.isEmpty()?"":"  |  "+track->artist),dontSendNotification);
-        metadata.setTooltip({});metadata.setText((track->prepared?"REKORDBOX | ":"NATIVE | ")+String(track->duration,1)+" s | "+(track->bpm>0?String(track->bpm,3)+" BPM":"Grid unavailable")+" | "+track->key,dontSendNotification);
+        metadata.setTooltip({});
         wave.setWaveData(track->bands,track->rgb,track->duration);overview.setWaveData(track->bands,track->rgb,track->duration);
         settingGrid=true;grid.setGrid(track->grid);settingGrid=false;applyHotBank(track->hotCues);
-        overview.hotCues=wave.hotCues;refreshHot();setPosition(0);repaint();
+        overview.hotCues=wave.hotCues;refreshHot();setPosition(0);refreshMetadata();repaint();
     }
     bool isInterestedInFileDrag(const StringArray&)override{return true;}
     void filesDropped(const StringArray& files,int,int)override{if(!files.isEmpty()&&onLoad)onLoad(File(files[0]));}
@@ -853,8 +902,12 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         auto r=getLocalBounds().reduced(8,tight?4:8);
         auto header=r.removeFromTop(tight?22:29);
         badge.setBounds(header.removeFromLeft(24));
-        masterButton.setBounds(header.removeFromRight(63).reduced(1));
-        syncButton.setBounds(header.removeFromRight(55).reduced(1));
+        const bool narrowHeader=header.getWidth()<460;
+        masterButton.setBounds(header.removeFromRight(narrowHeader?49:63).reduced(1));
+        syncButton.setBounds(header.removeFromRight(narrowHeader?42:55).reduced(1));
+        trackKey.setBounds(header.removeFromRight(37).reduced(2,2));
+        trackTempo.setBounds(header.removeFromRight(narrowHeader?56:66).reduced(1));
+        trackTime.setBounds(header.removeFromRight(narrowHeader?90:104).reduced(1));
         title.setBounds(header.reduced(3,0));
         using View=syzygy::BoothViewPreferences;
         const bool showMetadata=viewPreferences.shows(View::metadata);
@@ -886,7 +939,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             if(view==id)placeControls(panel,group,4);
         };
         placePanel(2,{{&autoLoop,7},{&loopSize,7},{&loopHalf,3},{&loopTwice,3}});
-        placePanel(3,{{&jumpBack,4},{&jumpSize,6},{&jumpForward,4},{&minus,4},{&plus,4}});
+        placePanel(3,{{&jumpBack,4},{&jumpSize,6},{&jumpForward,4}});
         placePanel(4,{{&vinyl,5},{&quantize,3},{&quantizeDivision,7},{&unload,5}});
         if(view==1)placeControls(panel,{{&hot[0],1},{&hot[1],1},{&hot[2],1},{&hot[3],1},
                                        {&hot[4],1},{&hot[5],1},{&hot[6],1},{&hot[7],1}},4);
@@ -896,12 +949,16 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         overview.showOverviewHint=stacked;
         auto overviewRow=stacked?r:viewPreferences.shows(View::overviewOnTop)?
             r.removeFromTop(overviewHeight):r.removeFromBottom(overviewHeight);
-        const auto zoomButton=[stacked,overviewHeight](auto& row){
-            auto lane=row.removeFromRight(26).reduced(1,0);
-            return stacked?lane.removeFromTop(jmin(overviewHeight,lane.getHeight())):lane.reduced(0,1);
-        };
-        zoomIn.setBounds(zoomButton(overviewRow));
-        zoomOut.setBounds(zoomButton(overviewRow));
+        for(auto* control:std::initializer_list<Component*>{&zoomLabel,&zoomIn,&zoomOut}){
+            control->setVisible(viewPreferences.zoomButtons);
+            if(!viewPreferences.zoomButtons)control->setBounds({});
+        }
+        if(viewPreferences.zoomButtons){
+            auto zoom=overviewRow.removeFromRight(82).removeFromTop(overviewHeight);
+            zoomLabel.setBounds(zoom.removeFromLeft(34));
+            zoomOut.setBounds(zoom.removeFromLeft(24).reduced(1));
+            zoomIn.setBounds(zoom.reduced(1));
+        }
         overview.setBounds(overviewRow.reduced(0,2));
         if(!stacked)wave.setBounds(r.reduced(0,tight?1:2));
     }
@@ -1174,7 +1231,9 @@ public:
         const auto savedQuantization=syzygy::readQuantizationPreferences();
         tempRoot.createDirectory(); setLookAndFeel(&skin);gridSaveTimer.action=[this]{flushGridSaves();};
         for (size_t i=0;i<4;++i) {
-            addAndMakeVisible(decks[i]);addAndMakeVisible(channels[i]);addAndMakeVisible(rate[i]);addAndMakeVisible(tempoRange[i]);addAndMakeVisible(tempoReset[i]);addAndMakeVisible(mt[i]);channels[i].identify(static_cast<int>(i));decks[i].badge.setText(String::charToString(static_cast<juce_wchar>('A'+i)),dontSendNotification);decks[i].badge.setColour(Label::textColourId,channels[i].name.findColour(Label::textColourId));
+            addAndMakeVisible(decks[i]);addAndMakeVisible(decks[i].minus);addAndMakeVisible(decks[i].plus);
+            decks[i].onHarmonicKeyChange=[this]{refreshLibraryKey();};
+            addAndMakeVisible(channels[i]);addAndMakeVisible(rate[i]);addAndMakeVisible(tempoRange[i]);addAndMakeVisible(tempoReset[i]);addAndMakeVisible(mt[i]);channels[i].identify(static_cast<int>(i));decks[i].badge.setText(String::charToString(static_cast<juce_wchar>('A'+i)),dontSendNotification);decks[i].badge.setColour(Label::textColourId,channels[i].name.findColour(Label::textColourId));
             decks[i].applyQuantization(savedQuantization[i]);decks[i].onQuantization=[this,i]{
                 if(sharedTrackMode()&&!applyingShared)shared->control("deck"+String(static_cast<int>(i))+".quantize",decks[i].quantization().encode());
                 quantizationSaveTimer.startTimer(500);
@@ -1225,6 +1284,7 @@ public:
             decks[i].onUsb=[this,i]{
                 focusDeck(static_cast<int>(i));
                 library.target.setSelectedId(static_cast<int>(i+1),dontSendNotification);
+                refreshLibraryKey();
                 showLibrary();
             };
             decks[i].onTransport=[this,i](double pos,bool playing,bool jump){if(!audioReady||!decks[i].engineReady){
@@ -1315,6 +1375,7 @@ public:
         addAndMakeVisible(libraryButton);addChildComponent(audioButton);addAndMakeVisible(audioSettingsButton);addAndMakeVisible(audioSummary);addAndMakeVisible(layoutButton);addAndMakeVisible(library);
         libraryButton.onClick=[this]{toggleLibrary();};
         libraryButton.setTooltip("Show or hide the track browser, including Open File");
+        library.target.onChange=[this]{refreshLibraryKey();};
         library.fileRequested=[this]{chooseTrackFile(static_cast<size_t>(jmax(0,library.target.getSelectedItemIndex())));};
         addChildComponent(ribbonTools);
         ribbonTools.onClick=[this]{
@@ -1420,7 +1481,7 @@ public:
         const auto token=++d.generation;
         if(!sharedTrackMode()){soloImported[index]=false;soloLoopStages[index].clear();d.playbackRate=d.nominalRate=rate[index].getValue();soloTimeline.reset(static_cast<int>(index),token,0,d.playbackRate);soloProjectedAt[index]=0;}
         d.pendingAnalysis.reset();d.analysisInFlight=true;d.analysisError.clear();d.showTransferRetry(false);d.grid.setEnabled(false);d.autoLoop.setEnabled(false);
-        d.wave.status="Preparing track in background...";d.wave.clearWaveData();d.overview.clearWaveData();d.wave.hotCues={};d.overview.hotCues={};d.hotLoopEnds={};d.wave.duration=d.overview.duration=0;d.track.reset();d.refreshHot();d.setPosition(0);d.repaint();
+        d.wave.status="Preparing track in background...";d.wave.clearWaveData();d.overview.clearWaveData();d.wave.hotCues={};d.overview.hotCues={};d.hotLoopEnds={};d.wave.duration=d.overview.duration=0;d.track.reset();d.refreshTrackDetails();d.refreshHot();d.setPosition(0);d.repaint();
     }
     bool deckInUseForLoad(size_t index){
         const auto& d=decks[index];
@@ -2818,12 +2879,30 @@ public:
             other.resized();
         }
     }
+    void refreshLibraryKey(){
+        const auto available=[](const Deck& deck){return deck.track&&static_cast<bool>(deck.harmonicKey);};
+        const auto find=[this,&available](bool playing,bool master){
+            for(size_t i=0;i<decks.size();++i){
+                const auto& deck=decks[i];
+                if(available(deck)&&(!playing||deck.playing)&&(!master||deck.masterButton.getToggleState()))
+                    return static_cast<int>(i);
+            }
+            return -1;
+        };
+        int reference=find(true,true);
+        if(reference<0)reference=find(true,false);
+        const int target=library.target.getSelectedItemIndex();
+        if(reference<0&&target>=0&&available(decks[static_cast<size_t>(target)]))reference=target;
+        if(reference<0)reference=find(false,false);
+        library.setKeyReference(reference,reference<0?syzygy::HarmonicKey{}:decks[static_cast<size_t>(reference)].harmonicKey);
+    }
     void focusDeck(int deck){
         focused=deck;
         if(singleDeck){
             closeGridEditorsExcept(focused);
             library.target.setSelectedId(focused+1,dontSendNotification);
         }
+        refreshLibraryKey();
     }
     void applyBoothView(bool updateDeckLayout=true){
         constexpr std::array<juce::uint32,4> accents{0xff7be0bd,0xff70bdff,0xffffbe75,0xffd8afff};
@@ -2848,6 +2927,7 @@ public:
             case 30: case 31: case 32: case 33: viewPreferences.accent=command-30;break;
             case 40: viewPreferences={};break;
             case 50: case 51: case 52: viewPreferences.waveform=command-50;break;
+            case 53: viewPreferences.zoomButtons=!viewPreferences.zoomButtons;break;
             default: return;
         }
         applyBoothView(command<=5||command==40);
@@ -2873,7 +2953,7 @@ public:
         menu.addItem(10,"Full layout",true,viewPreferences.sections==View::full);
         menu.addItem(11,"Compact layout",true,viewPreferences.sections==View::compact);
         menu.addItem(12,"Controller layout",true,viewPreferences.sections==View::controller);
-        sections.addItem(20,"Track details",true,viewPreferences.shows(View::metadata));
+        sections.addItem(20,"Additional track information",true,viewPreferences.shows(View::metadata));
         sections.addItem(21,"Transport and Grid row",true,viewPreferences.shows(View::transport));
         sections.addItem(22,"Pads and deck tools",true,viewPreferences.shows(View::pads));
         sections.addItem(23,"Tempo controls",true,viewPreferences.shows(View::tempo));
@@ -2885,6 +2965,8 @@ public:
         waveforms.addItem(50,"Per deck",true,viewPreferences.waveform==perDeck);
         waveforms.addItem(51,"Stacked horizontal",true,viewPreferences.waveform==stackedHorizontal);
         waveforms.addItem(52,"Stacked vertical",true,viewPreferences.waveform==stackedVertical);
+        waveforms.addSeparator();
+        waveforms.addItem(53,"Show zoom buttons",true,viewPreferences.zoomButtons);
         menu.addSubMenu("Waveforms",waveforms);
         menu.addSeparator();
         menu.addItem(40,"Reset View settings");
@@ -3031,12 +3113,22 @@ public:
         placeWaveforms(waveBounds);
         const bool showTempo=viewPreferences.shows(syzygy::BoothViewPreferences::tempo);
         const auto place=[this,showTempo](size_t i,juce::Rectangle<int> bounds){
-            for(auto* control:std::initializer_list<Component*>{&mt[i],&tempoRange[i],&tempoReset[i],&rate[i]})control->setVisible(showTempo);
-            auto footer=bounds.removeFromBottom(showTempo?27:0);mt[i].setBounds(footer.removeFromLeft(juce::jlimit(120,135,bounds.getWidth()/4)).reduced(2));
-            tempoRange[i].setBounds(footer.removeFromRight(54).reduced(2));
-            tempoReset[i].setBounds(footer.removeFromRight(59).reduced(2));
-            rate[i].setBounds(footer.reduced(3));decks[i].setBounds(bounds);};
-        if(singleDeck){for(size_t i=0;i<4;++i){const bool visible=static_cast<int>(i)==focused;decks[i].setVisible(visible);channels[i].setVisible(visible);rate[i].setVisible(visible);tempoRange[i].setVisible(visible);tempoReset[i].setVisible(visible);mt[i].setVisible(visible);}
+            auto& deck=decks[i];
+            for(auto* control:std::initializer_list<Component*>{&mt[i],&tempoRange[i],&tempoReset[i],&rate[i],&deck.minus,&deck.plus})
+                control->setVisible(showTempo);
+            auto footer=bounds.removeFromBottom(showTempo?27:0);
+            const bool narrow=footer.getWidth()<360;
+            mt[i].setButtonText(narrow?"KEY LOCK":"MASTER TEMPO");
+            mt[i].setTooltip("Master Tempo (key lock)");
+            mt[i].setBounds(footer.removeFromLeft(narrow?76:120).reduced(2));
+            deck.minus.setBounds(footer.removeFromLeft(24).reduced(1,3));
+            deck.plus.setBounds(footer.removeFromLeft(24).reduced(1,3));
+            tempoRange[i].setBounds(footer.removeFromRight(narrow?45:54).reduced(2));
+            tempoReset[i].setBounds(footer.removeFromRight(narrow?49:59).reduced(2));
+            rate[i].setBounds(footer.reduced(3));
+            deck.setBounds(bounds);
+        };
+        if(singleDeck){for(size_t i=0;i<4;++i){const bool visible=static_cast<int>(i)==focused;decks[i].setVisible(visible);channels[i].setVisible(visible);rate[i].setVisible(visible);tempoRange[i].setVisible(visible);tempoReset[i].setVisible(visible);mt[i].setVisible(visible);decks[i].minus.setVisible(visible);decks[i].plus.setVisible(visible);}
             auto strip=area.removeFromRight(170);area.removeFromRight(stackWidth);channels[static_cast<size_t>(focused)].setBounds(strip);place(static_cast<size_t>(focused),area);return;}
         const int mixerWidth=jlimit(244,316,area.getWidth()/5);
         const int middle=mixerWidth+stackWidth,gap=8,w=(area.getWidth()-middle-gap*2)/2;
@@ -3044,7 +3136,7 @@ public:
             const auto first=static_cast<size_t>(focused/2*2);
             for(size_t i=0;i<4;++i){
                 const bool visible=i==first||i==first+1;
-                for(auto* c:std::initializer_list<Component*>{&decks[i],&channels[i],&rate[i],&tempoRange[i],&tempoReset[i],&mt[i]})
+                for(auto* c:std::initializer_list<Component*>{&decks[i],&channels[i],&rate[i],&tempoRange[i],&tempoReset[i],&mt[i],&decks[i].minus,&decks[i].plus})
                     c->setVisible(visible);
                 if(!visible)continue;
                 const auto col=static_cast<int>(i-first);
@@ -5538,7 +5630,7 @@ public:
                         rotaryChannelLevels&=knob->getSliderStyle()==Slider::RotaryVerticalDrag
                             &&c.getLocalBounds().contains(knob->getBounds())&&!knob->getBounds().intersects(c.cue.getBounds());
                     if(d.gridOpen)valid&=d.grid.constant.getWidth()>=40&&d.grid.getLocalBounds().contains(d.grid.constant.getBounds());
-                    const std::array<Component*,4> footer{&booth->mt[i],&booth->rate[i],&booth->tempoReset[i],&booth->tempoRange[i]};
+                    const std::array<Component*,6> footer{&booth->mt[i],&d.minus,&d.plus,&booth->rate[i],&booth->tempoReset[i],&booth->tempoRange[i]};
                     for(size_t x=0;x<footer.size();++x){
                         valid&=footer[x]->isVisible()&&booth->getLocalBounds().contains(footer[x]->getBounds())&&!footer[x]->getBounds().isEmpty();
                         for(size_t y=x+1;y<footer.size();++y)valid&=!footer[x]->getBounds().intersects(footer[y]->getBounds());
@@ -5549,7 +5641,7 @@ public:
                     const std::array<std::vector<Component*>,4> panels{{
                         {&d.hot[0],&d.hot[1],&d.hot[2],&d.hot[3],&d.hot[4],&d.hot[5],&d.hot[6],&d.hot[7]},
                         {&d.autoLoop,&d.loopSize,&d.loopHalf,&d.loopTwice},
-                        {&d.jumpBack,&d.jumpSize,&d.jumpForward,&d.minus,&d.plus},
+                        {&d.jumpBack,&d.jumpSize,&d.jumpForward},
                         {&d.vinyl,&d.quantize,&d.quantizeDivision,&d.unload}
                     }};
                     for(size_t panel=0;panel<panels.size();++panel){
@@ -5805,9 +5897,19 @@ public:
             for(int i=0;i<20;++i)deck.zoomIn.onClick();
             const auto minimum=deck.wave.visibleSeconds();
             for(int i=0;i<20;++i)deck.zoomOut.onClick();
-            const bool waveformZoom=defaultSpan==8.&&zoomed<defaultSpan&&minimum==2.
+            const bool visibleZoom=defaultSpan==8.&&zoomed<defaultSpan&&minimum==2.
                 &&deck.wave.visibleSeconds()==32.&&deck.overview.visibleSeconds()==deck.overview.duration
                 &&!deck.overview.getBounds().intersects(deck.zoomIn.getBounds());
+            booth->applyViewCommand(53);
+            const bool zoomHidden=!deck.zoomIn.isVisible()&&!deck.zoomOut.isVisible()&&!deck.zoomLabel.isVisible();
+            const auto wheelTime=Time::getCurrentTime();
+            const MouseEvent wheelEvent(Desktop::getInstance().getMainMouseSource(),{},ModifierKeys{},
+                0,0,0,0,0,&deck.overview,&deck.overview,wheelTime,{},wheelTime,0,false);
+            MouseWheelDetails wheel{};
+            wheel.deltaY=1.f;
+            deck.overview.mouseWheelMove(wheelEvent,wheel);
+            const bool waveformZoom=visibleZoom&&zoomHidden&&deck.wave.visibleSeconds()<32.;
+            deck.zoomOut.onClick();
             const auto fullWaveHeight=deck.wave.getHeight();
             booth->applyViewCommand(12);
             const bool controllerLayout=deck.metadata.isVisible()&&!deck.play.isVisible()&&!deck.deckPanel.isVisible()
@@ -5828,7 +5930,7 @@ public:
             const auto saveDeadline=Time::getMillisecondCounterHiRes()+2000;
             while(syzygy::readBoothView(preferenceFile)!=saved&&Time::getMillisecondCounterHiRes()<saveDeadline)
                 Thread::sleep(10);
-            const bool viewSaved=syzygy::readBoothView(preferenceFile)==saved;
+            const bool viewSaved=!saved.zoomButtons&&syzygy::readBoothView(preferenceFile)==saved;
             booth->applyViewCommand(40);
             const bool viewReset=booth->viewPreferences==syzygy::BoothViewPreferences{}
                 &&!deck.metadata.isVisible()&&deck.play.isVisible()&&!deck.deckPanel.isVisible()
@@ -5863,6 +5965,9 @@ public:
             for(size_t i=0;i<booth->decks.size();++i){
                 auto& d=booth->decks[i];
                 if(i>0)prepareMidiLoopDeck(d);
+                const std::array<const char*,4> keys{"C# minor","1A","7B","F#m"};
+                d.track->key=keys[i];
+                d.refreshMetadata();
                 d.setPosition(10.+.125*static_cast<double>(i));
                 for(size_t bin=0;bin<signal.size()/3;++bin){
                     const size_t phase=(bin+i*9)%75;
@@ -5873,6 +5978,13 @@ public:
                 d.wave.setWaveData(signal,{},60.);
                 d.overview.setWaveData(signal,{},60.);
             }
+            deck.setPosition(17.2);
+            const bool deckCountdown=deck.trackTime.getText()=="-0:43 / 1:00";
+            deck.setPosition(60.);
+            const bool trackDetails=deckCountdown&&deck.trackTime.getText()=="-0:00 / 1:00"
+                &&deck.trackKey.getText()=="12A"&&deck.trackTempo.getText()=="120.00 BPM"
+                &&deck.trackKey.getRight()<=deck.syncButton.getX();
+            deck.setPosition(10.);
             const auto originalZoom=deck.wave.visibleSeconds();
             booth->applyViewCommand(51);
             const bool horizontalStack=booth->waveformStack.isVisible()
@@ -5883,6 +5995,31 @@ public:
                 FileOutputStream png(out.getSiblingFile("stacked-horizontal.png"));
                 PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
             }
+            Array<var> keyTracks{
+                syzygy::object({{"id",1},{"title","Same key"},{"key","Dbm"},{"bpm",120}}),
+                syzygy::object({{"id",2},{"title","Adjacent key across 12 and 1"},{"key","1A"},{"bpm",121}}),
+                syzygy::object({{"id",3},{"title","Relative major"},{"key","E Major"},{"bpm",122}}),
+                syzygy::object({{"id",4},{"title","Different key"},{"key","2B"},{"bpm",123}}),
+                syzygy::object({{"id",5},{"title","Unknown key"},{"key","13A"},{"bpm",124}})
+            };
+            booth->library.setCatalog(syzygy::object({{"tracks",keyTracks}}));
+            booth->library.target.setSelectedId(2,dontSendNotification);
+            deck.playing=true;
+            booth->refreshLibraryKey();
+            using KeyMatch=syzygy::KeyMatch;
+            const bool libraryKeys=booth->library.table.getHeader().getColumnName(4)=="KEY / A"
+                &&booth->library.keyMatchAt(0)==KeyMatch::exact&&booth->library.keyMatchAt(1)==KeyMatch::compatible
+                &&booth->library.keyMatchAt(2)==KeyMatch::compatible&&booth->library.keyMatchAt(3)==KeyMatch::none
+                &&!booth->library.keyAt(4)&&booth->library.getCellTooltip(2,4).contains("Deck A (12A)");
+            booth->libraryOpen=true;
+            booth->resized();
+            {
+                FileOutputStream png(out.getSiblingFile("deck-details-and-keys.png"));
+                PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
+            }
+            deck.playing=false;
+            booth->libraryOpen=false;
+            booth->refreshLibraryKey();
             booth->applyViewCommand(52);
             bool verticalStack=true;
             for(size_t i=0;i<booth->decks.size();++i){
@@ -5907,8 +6044,8 @@ public:
             const bool mixerUnity=booth->master.getValue()==1.&&std::all_of(booth->channels.begin(),booth->channels.end(),
                 [](const auto& channel){return channel.fader.getValue()==1.&&channel.cue.getBottom()<=channel.name.getY()
                     &&channel.low.getX()<channel.mid.getX()&&channel.mid.getX()<channel.hi.getX();});
-            pass&=pairLayout&&waveformZoom&&viewOptions&&waveformLayouts&&loopControls&&mixerUnity&&fxColours;
-            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"pairLayout",pairLayout},{"defaultCompact",defaultCompact},{"fxColours",fxColours},{"waveformLayouts",waveformLayouts},{"horizontalStack",horizontalStack},{"verticalStack",verticalStack},{"pairStack",pairStack},{"stackReturned",returned},{"loopControls",loopControls},{"fourBeat",fourBeat},{"halved",halved},{"doubled",doubled},{"exited",exited},{"recalled",recalled},{"mixerUnity",mixerUnity},{"viewOptions",viewOptions},{"viewSaved",viewSaved},{"controllerLayout",controllerLayout},{"compactLayout",compactLayout},{"customLayout",customLayout},{"viewReset",viewReset},{"waveformZoom",waveformZoom},{"pairAB",pairAB},{"pairCD",pairCD},{"pairToSingle",pairToSingle},{"pairToFour",pairToFour},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
+            pass&=pairLayout&&waveformZoom&&viewOptions&&waveformLayouts&&loopControls&&mixerUnity&&fxColours&&trackDetails&&libraryKeys;
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"pairLayout",pairLayout},{"defaultCompact",defaultCompact},{"fxColours",fxColours},{"waveformLayouts",waveformLayouts},{"horizontalStack",horizontalStack},{"verticalStack",verticalStack},{"pairStack",pairStack},{"stackReturned",returned},{"loopControls",loopControls},{"fourBeat",fourBeat},{"halved",halved},{"doubled",doubled},{"exited",exited},{"recalled",recalled},{"mixerUnity",mixerUnity},{"viewOptions",viewOptions},{"viewSaved",viewSaved},{"trackDetails",trackDetails},{"libraryKeys",libraryKeys},{"controllerLayout",controllerLayout},{"compactLayout",compactLayout},{"customLayout",customLayout},{"viewReset",viewReset},{"waveformZoom",waveformZoom},{"pairAB",pairAB},{"pairCD",pairCD},{"pairToSingle",pairToSingle},{"pairToFour",pairToFour},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
                 {"performanceReadings",syzygy::object({{"offline",offlineReadings},{"measured",numericReadings},{"reconnecting",recoveringReadings}})}}));
             if(!pass)setApplicationReturnValue(1);quit();return;
         }
