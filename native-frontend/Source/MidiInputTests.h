@@ -654,6 +654,51 @@ struct MidiInputTests {
        #endif
         check("Only stable operating-system IDs qualify for reconnection",
               panel.stableInputId(controller)&&!panel.stableInputId({"Controller","Controller"}));
+        {
+            MidiPanel manual;
+            manual.router.bindings.clear();
+            const juce::MidiDeviceInfo device{"Unstable controller","Unstable controller"};
+            MidiBinding savedLevel;
+            savedLevel.target="control:master.gain";
+            savedLevel.source={1,0,20,0};
+            savedLevel.inputId=device.identifier;
+            savedLevel.mode="absolute";
+            manual.router.bind(savedLevel);
+            MidiBinding savedTempo;
+            savedTempo.target="d0@cdj-3000x:tempo";
+            savedTempo.source={2,0,0,0};
+            savedTempo.mode="absolute";
+            manual.router.bind(savedTempo);
+            std::vector<MidiRouter::Event> events;
+            manual.router.pickupPosition=[](const auto&){return .5;};
+            manual.router.emit=[&](const auto& event){events.push_back(event);};
+            manual.setDeviceChoices({device});
+            manual.device.setSelectedId(1,juce::dontSendNotification);
+            manual.connectSelectedInput([&](const auto& info){
+                manual.legacyPort=info.identifier;
+                auto port=std::make_unique<MidiPanel::InputPort>(manual,info.identifier);
+                port->enqueue({1,0,20,127});
+                port->enqueue({2,0,0,16383});
+                manual.ports.push_back(std::move(port));
+                return true;
+            });
+            manual.drain();
+            check("Manual CONNECT queues pickup for saved master and legacy tempo before the first packet",
+                  !manual.wantsReconnect(device.identifier)&&events.size()==2
+                  &&events[0].kind=="pickup"&&events[1].kind=="pickup");
+            if(auto* input=manual.findPort(device.identifier)){
+                input->enqueue({1,0,20,40});
+                input->enqueue({2,0,0,4000});
+                input->enqueue({1,0,20,32});
+                input->enqueue({2,0,0,3000});
+                manual.drain();
+            }
+            check("Manual pickup leaves live values alone at the crossing, then follows both axes",
+                  events.size()==6&&events[2].kind=="pickup-complete"&&events[3].kind=="pickup-complete"
+                  &&events[4].kind=="abs"&&std::abs(events[4].value-32./127)<.001
+                  &&events[5].kind=="abs"&&std::abs(events[5].value-3000./16383)<.001);
+            manual.router.emit={};
+        }
         MidiBinding cue;
         cue.target="d0@cdj-3000x:cue";
         cue.source={0,0,6,0};
