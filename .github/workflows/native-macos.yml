@@ -194,12 +194,12 @@ jobs:
           BUILD_ARCH: ${{ matrix.arch }}
         run: |
           mkdir -p ci-evidence
-          python3 native-frontend/tools/verify-macos-archive.py --archive "syzygy-native-macos-$BUILD_ARCH.zip" --arch "$BUILD_ARCH" --report "ci-evidence/macos-archive-$BUILD_ARCH.json"
+          python3 native-frontend/tools/verify-macos-archive.py --archive "syzygy-native-macos-$BUILD_ARCH.zip" --arch "$BUILD_ARCH" --expect-source-commit "$GITHUB_SHA" --report "ci-evidence/macos-archive-$BUILD_ARCH.json"
       - name: Verify archive rejection fixtures
         env:
           BUILD_ARCH: ${{ matrix.arch }}
         run: |
-          python3 native-frontend/tools/test-verify-macos-archive.py --fixture "syzygy-native-macos-$BUILD_ARCH.zip" --arch "$BUILD_ARCH" --out "ci-evidence/macos-archive-negative-$BUILD_ARCH.json"
+          python3 native-frontend/tools/test-verify-macos-archive.py --fixture "syzygy-native-macos-$BUILD_ARCH.zip" --arch "$BUILD_ARCH" --expect-source-commit "$GITHUB_SHA" --out "ci-evidence/macos-archive-negative-$BUILD_ARCH.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: syzygy-native-macos-${{ matrix.arch }}

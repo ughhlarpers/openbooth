@@ -1,5 +1,5 @@
 """Verify a macOS archive's runtime identities, architectures and licenses."""
-import argparse, collections, hashlib, json, pathlib, stat, struct, sys, zipfile
+import argparse, collections, hashlib, json, pathlib, re, stat, struct, sys, zipfile
 
 CPU = {0x0100000c: "arm64", 0x01000007: "x86_64", 0x0000000c: "arm", 0x00000007: "x86"}
 
@@ -30,7 +30,10 @@ def main():
     parser.add_argument("--arch", choices=("arm64", "x86_64"), required=True)
     parser.add_argument("--app", default="Syzygy Native Preview.app")
     parser.add_argument("--report", type=pathlib.Path)
+    parser.add_argument("--expect-source-commit", help="Full build checkout SHA from the producing workflow")
     args = parser.parse_args()
+    if args.expect_source_commit and not re.fullmatch(r"[0-9a-f]{40}", args.expect_source_commit):
+        parser.error("--expect-source-commit must be a full lowercase Git SHA")
     rtc_dir = "darwin-arm64" if args.arch == "arm64" else "darwin-x64"
     prefix = args.app + "/Contents/"
     runtime = [
@@ -66,6 +69,10 @@ def main():
                 assert len(archive.read(name)) > 0, "empty license: " + name
             manifest_name = prefix + "Resources/build-evidence.json"
             manifest = json.loads(archive.read(manifest_name))
+            source_commit = manifest.get("sourceCommit")
+            if args.expect_source_commit:
+                assert source_commit == args.expect_source_commit, (
+                    f"archive source commit differs: expected {args.expect_source_commit}, found {source_commit!r}")
             assert manifest.get("engineMode") == "source-only", "unexpected engine mode"
             assert manifest.get("chromium") is False, "Chromium runtime must not be bundled"
             required_manifest = [
@@ -118,6 +125,7 @@ def main():
             result.update(status="PASS", filesVerified=len(manifest["files"]),
                           licenses=[pathlib.PurePosixPath(name).name for name in licenses],
                           architectures=architectures,
+                          sourceCommit=source_commit,
                           rtcVersion=lock["version"], bindingVersion=binding.get("version"),
                           nodeVersion=manifest.get("nodeVersion"))
     except Exception as error:

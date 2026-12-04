@@ -4,6 +4,21 @@ from network_runtime import prepare_macos_rtc, stage_network
 from windows_runtime import required_windows_crt
 
 NATIVE=pathlib.Path(__file__).resolve().parents[1]
+
+def clean_source_commit():
+ root=NATIVE.parent
+ git=['git','-C',str(root)]
+ try:
+  checkout,commit=subprocess.check_output([*git,'rev-parse','--show-toplevel','HEAD'],
+                                          text=True,stderr=subprocess.DEVNULL).splitlines()
+  if pathlib.Path(checkout).resolve()!=root:
+   return None
+  if subprocess.check_output([*git,'status','--porcelain','--untracked-files=all','--',NATIVE.name]):
+   return None
+ except (OSError,subprocess.CalledProcessError,ValueError):
+  return None
+ return commit
+
 p=argparse.ArgumentParser()
 p.add_argument('--juce',required=True,type=pathlib.Path)
 p.add_argument('--cmake',default='cmake')
@@ -61,6 +76,7 @@ if policy is not None and not policy.is_file():
 
 def source_files():
  return {f.relative_to(NATIVE).as_posix():hashlib.sha256(f.read_bytes()).hexdigest() for f in NATIVE.rglob('*') if f.is_file() and '__pycache__' not in f.parts}
+source_commit=clean_source_commit() if mac else None
 sources=source_files()
 identity_report=build/'source-identity.json'
 if policy is not None:
@@ -111,9 +127,12 @@ if mac:
  for name,source in mac_licenses.items():
   shutil.copy2(source,output/name)
 if source_files()!=sources:raise SystemExit('Native source changed during the build; rebuild before packaging')
+if source_commit is not None and clean_source_commit()!=source_commit:
+ raise SystemExit('Native checkout changed during the build; rebuild before packaging')
 if policy is not None and hashlib.sha256(policy.read_bytes()).hexdigest()!=source_identity['policySHA256']:raise SystemExit('Source identity policy changed during the build; rebuild before packaging')
 worker=(NATIVE/'Library/analysis-worker.cjs').read_text(encoding='utf-8')
 (output/'build-evidence.json').write_text(json.dumps({'nativeJUCE':True,'chromium':False,
+ **({'sourceCommit':source_commit} if source_commit is not None else {}),
  'nodeVersion':node_version,
  'juceCommit':subprocess.check_output(['git','-C',str(a.juce),'rev-parse','HEAD'],text=True).strip(),
  'engineMode':'source-only' if source_only else 'pinned-live','engineSHA256':engine_hash,'analysisWorkerSHA256':hashlib.sha256(worker.encode()).hexdigest(),
