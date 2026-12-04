@@ -384,7 +384,7 @@ inline Api& mediaFoundation() {
 
 inline M4aDecoded decodeM4a(const juce::File& source, const juce::File& tempRoot,
                             const std::shared_ptr<std::atomic_bool>& cancelled,
-                            juce::int64* reads, double* milliseconds) {
+                            juce::int64* reads, double* milliseconds, std::size_t pcmBudget=0) {
     M4aDecoded decoded;
     const auto started = juce::Time::getMillisecondCounterHiRes();
     const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -454,9 +454,11 @@ inline M4aDecoded decodeM4a(const juce::File& source, const juce::File& tempRoot
             else if (duration.vt == VT_I8) seconds = static_cast<double>(duration.hVal.QuadPart) / 1.0e7;
         }
         PropVariantClear(&duration);
-        const auto containerFrames = static_cast<juce::int64>(std::llround(seconds * rate));
-        if (containerFrames <= 0 || containerFrames > 100000000)
+        const auto maxFrames=pcmBudget?static_cast<juce::int64>(pcmBudget/(channels*sizeof(float))):100000000;
+        const auto containerSamples=seconds*rate;
+        if(!std::isfinite(containerSamples)||containerSamples<.5||containerSamples>=static_cast<double>(maxFrames)+.5)
             throw std::runtime_error("Unsupported M4A duration");
+        const auto containerFrames=static_cast<juce::int64>(std::llround(containerSamples));
 
         const auto rawEdits = m4a_detail::readEdits(source);
         if (rawEdits.declaredAudioBytes > 0 && rawEdits.mdatBytes > 0
@@ -471,8 +473,10 @@ inline M4aDecoded decodeM4a(const juce::File& source, const juce::File& tempRoot
                 throw std::runtime_error("Unsupported M4A edit list");
             int normalSegments = 0;
             for (const auto& edit : rawEdits.edits) {
-                const auto frames = static_cast<juce::int64>(std::llround(
-                    edit.segmentDuration * static_cast<double>(rate) / rawEdits.movieTimescale));
+                const auto samples=edit.segmentDuration*static_cast<double>(rate)/rawEdits.movieTimescale;
+                if(samples>=static_cast<double>(maxFrames)+.5)
+                    throw std::runtime_error("Unsupported M4A duration");
+                const auto frames=static_cast<juce::int64>(std::llround(samples));
                 if (frames <= 0) continue;
                 if (edit.empty) {
                     plan.push_back({true, 0, frames});
@@ -488,11 +492,11 @@ inline M4aDecoded decodeM4a(const juce::File& source, const juce::File& tempRoot
         if (plan.empty()) plan.push_back({false, 0, containerFrames});
         juce::int64 totalFrames = 0;
         for (const auto& segment : plan) {
-            if (segment.frames > 100000000 - totalFrames)
+            if (segment.frames > maxFrames - totalFrames)
                 throw std::runtime_error("Unsupported M4A duration");
             totalFrames += segment.frames;
         }
-        if (totalFrames <= 0 || totalFrames > 100000000)
+        if (totalFrames <= 0 || totalFrames > maxFrames)
             throw std::runtime_error("Unsupported M4A duration");
 
         m4a_detail::ScratchPcm scratch{tempRoot.getNonexistentChildFile("decoded", ".f32")};

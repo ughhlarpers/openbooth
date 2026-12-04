@@ -129,7 +129,7 @@ struct Track {
     int64 frames = 0;
     int channels = 0;
     bool analysisCacheHit = false;
-    bool analysisWorkerInvoked=false;
+    bool analysisWorkerInvoked=false,overviewOnly=false;
     bool prepared=false;
     String title,artist;
     syzygy::Grid grid;
@@ -200,8 +200,13 @@ std::shared_ptr<Track> decodeTrack(const File& source, const File& tempRoot, con
     }
 #if JUCE_WINDOWS
     if(syzygy::isM4aFile(source)){
+       #if defined(SYZYGY_SOURCE_ONLY)
+        const auto pcmBudget=syzygy::LiveEngine::systemSourcePcmBudget();
+       #else
+        constexpr std::size_t pcmBudget=0;
+       #endif
         auto decoded=syzygy::decodeM4a(source,tempRoot,cancelled,
-            observation?&observation->reads:nullptr,observation?&observation->milliseconds:nullptr);
+            observation?&observation->reads:nullptr,observation?&observation->milliseconds:nullptr,pcmBudget);
         result->frames=decoded.frames;result->sampleRate=decoded.rate;result->channels=decoded.channels;
         result->duration=decoded.seconds;result->pcm=decoded.pcm;
        #if defined(SYZYGY_SOURCE_ONLY)
@@ -213,8 +218,11 @@ std::shared_ptr<Track> decodeTrack(const File& source, const File& tempRoot, con
 #endif
     AudioFormatManager formats; formats.registerBasicFormats();
     std::unique_ptr<AudioFormatReader> reader(formats.createReaderFor(source));
-    if (!reader || reader->sampleRate <= 0 || reader->lengthInSamples <= 0
-        || reader->lengthInSamples > 100000000) throw std::runtime_error("Unsupported or oversized audio file");
+    if (!reader || reader->sampleRate <= 0 || reader->lengthInSamples <= 0)
+        throw std::runtime_error("Unsupported audio file");
+   #if !defined(SYZYGY_SOURCE_ONLY)
+    if(reader->lengthInSamples>100000000)throw std::runtime_error("Oversized audio file");
+   #endif
     result->frames = reader->lengthInSamples; result->sampleRate = reader->sampleRate;
     result->channels = jlimit(1, 2, static_cast<int>(reader->numChannels));
    #if defined(SYZYGY_SOURCE_ONLY)
@@ -250,6 +258,31 @@ std::shared_ptr<Track> decodeTrack(const File& source, const File& tempRoot, con
     if(observation)observation->milliseconds=Time::getMillisecondCounterHiRes()-decodeStart;
     check();checkSource();return result;
 }
+void makeLongTrackWaveform(Track& track,const std::atomic_bool& cancelled){
+    constexpr double waveRate=150.;
+    const auto bins=static_cast<std::size_t>(std::ceil(track.duration*waveRate));
+    track.bands.assign(bins*3,0);
+    BufferedInputStream input(new FileInputStream(track.pcm),256*1024,true);
+    std::vector<float> samples(static_cast<std::size_t>(std::ceil(track.sampleRate/waveRate))+1);
+    for(int channel=0;channel<track.channels;++channel){
+        int64 offset=0;
+        if(!input.setPosition(channel*track.frames*static_cast<int64>(sizeof(float))))
+            throw std::runtime_error("Cannot read the long track waveform");
+        for(std::size_t bin=0;bin<bins&&offset<track.frames;++bin){
+            if(cancelled.load())throw std::runtime_error("Load cancelled");
+            const auto end=std::min(track.frames,static_cast<int64>((bin+1)*track.sampleRate/waveRate));
+            const auto count=static_cast<int>(end-offset);
+            const auto bytes=count*static_cast<int>(sizeof(float));
+            if(input.read(samples.data(),bytes)!=bytes)throw std::runtime_error("Cannot read the long track waveform");
+            float peak=0;
+            for(int i=0;i<count;++i)peak=std::max(peak,std::abs(samples[static_cast<std::size_t>(i)]));
+            const auto value=static_cast<unsigned char>(std::round(jlimit(0.f,1.f,peak)*255.f));
+            for(int band=0;band<3;++band)
+                track.bands[3*bin+band]=std::max(track.bands[3*bin+band],value);
+            offset=end;
+        }
+    }
+}
 bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,const std::shared_ptr<std::atomic_bool>& cancelled,var prepared={},std::optional<syzygy::SharedAnalysis> authoritative={},bool allowWorker=true){
     const auto check=[&]{if(cancelled->load())throw std::runtime_error("Load cancelled");};check();
     if(authoritative){
@@ -281,6 +314,13 @@ bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,con
     }catch(const std::exception&){}
     const bool cacheValid=analysis.has_value();
     if (!cacheValid) {
+        // The analysis worker retains whole channels. Long mixes with no
+        // imported analysis can still play and show real peaks without it.
+        if(result->frames>100000000){
+            if(!hasWave)makeLongTrackWaveform(*result,*cancelled);
+            result->overviewOnly=!result->prepared;
+            return true;
+        }
         if(!allowWorker)return false;
         const TemporaryFile generatedFile(File{},tempRoot.getNonexistentChildFile("analysis", ".json"));
         const auto& temporary=generatedFile.getFile();
@@ -619,7 +659,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         edit.onClick=[this]{wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);gridOpen=!gridOpen;grid.setVisible(gridOpen);resized();if(onGridView)onGridView();};
         grid.position=[this]{return currentPosition();};grid.changed=[this]{wave.bpm=overview.bpm=grid.value.bpm;wave.firstBeat=overview.firstBeat=grid.value.origin;
             wave.beatTimes=overview.beatTimes=grid.value.variable?grid.value.beats:std::vector<double>{};wave.repaint();overview.repaint();
-            quantize.setEnabled(grid.value.bpm>0);loop.setEnabled(grid.value.bpm>0);autoLoop.setEnabled(track&&grid.value.bpm>0);loopSize.setEnabled(track&&grid.value.bpm>0);loopHalf.setEnabled(grid.value.bpm>0);loopTwice.setEnabled(grid.value.bpm>0);refreshMetadata();if(!settingGrid&&onGridEdit)onGridEdit();};
+            quantize.setEnabled(grid.value.bpm>0);loopHalf.setEnabled(grid.value.bpm>0);loopTwice.setEnabled(grid.value.bpm>0);refreshLoopButtons();refreshMetadata();if(!settingGrid&&onGridEdit)onGridEdit();};
         for(size_t i=0;i<hot.size();++i){addAndMakeVisible(hot[i]);hot[i].setButtonText(String::charToString(static_cast<juce_wchar>('A'+i)));
             hot[i].setTooltip("Set or trigger cue; Ctrl replaces at playhead; Shift deletes");hot[i].onClick=[this,i]{
                 const auto modifiers=ModifierKeys::getCurrentModifiersRealtime();
@@ -710,7 +750,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             ?(loopBeats>0?String(loopBeats,2):String{}) : String(found->label);
         loopSize.setButtonText(label.isEmpty()?"BEATS":label+(loopBeats==1?" BEAT":" BEATS"));
         loopSize.setEnabled(track&&grid.value.bpm>0);}
-    void reloop(){if(wave.loopActive){wave.loopActive=false;loopAdjust=0;sendLoop("exit");}else if(hasLoop&&wave.loopEnd>wave.loopStart){wave.loopActive=true;sendLoop("reloop");}else toggleLoop();}
+    void reloop(){if(wave.loopActive){wave.loopActive=false;loopAdjust=0;sendLoop("exit");}else if(hasLoop&&wave.loopEnd>wave.loopStart){wave.loopActive=true;sendLoop("reloop");}}
     void toggleLoop(){
         if(!track)return;
         if(wave.loopActive){wave.loopActive=false;loopAdjust=0;sendLoop("exit");}
@@ -794,6 +834,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     void refreshTrackDetails(){
         const double bpm=track?grid.value.bpm*nominalRate:0.;
         trackTempo.setText(track?(bpm>0?String(bpm,2)+" BPM":"-- BPM"):String{},dontSendNotification);
+        trackTempo.setTooltip(track&&track->overviewOnly&&bpm<=0?"Long track overview. Set a beatgrid to use 4 BEAT.":"Deck tempo");
         const auto originalKey=track?track->key:String{};
         const auto key=syzygy::HarmonicKey::parse(originalKey);
         trackKey.setText(key?key.label():(track?"--":""),dontSendNotification);
@@ -5559,7 +5600,7 @@ public:
                 else if(checks->phase==3&&now-checks->at>400){sample("seek 2");checks->seek=state.decks[0].pos>2.1&&state.decks[0].pos<2.8;d.wave.hotCues[0]=1;d.refreshHot();d.hot[0].onClick();next();}
                 else if(checks->phase==4&&now-checks->at>400){sample("hot cue 1");checks->hot=state.decks[0].pos>=1&&state.decks[0].pos<1.8;
                     const auto count=booth->transportCommands;d.grid.bpm.setText("125",false);d.grid.bpm.onTextChange();checks->grid=d.playing&&d.wave.bpm==125&&booth->transportCommands==count;d.grid.reset.onClick();
-                    d.seek(1);d.quantize.setToggleState(false,dontSendNotification);d.loop.onClick();d.loopHalf.onClick();next();}
+                    d.seek(1);d.quantize.setToggleState(false,dontSendNotification);d.loopA.onClick();d.loopHalf.onClick();next();}
                 else if(checks->phase==5&&now-checks->at>1350){sample("loop 1 to 2");checks->loop=state.decks[0].pos>=1&&state.decks[0].pos<2.01;d.play.onClick();next();}
                 else if(checks->phase==6&&now-checks->at>450){sample("pause");checks->pause=!state.decks[0].playing;checks->phase=7;}
                 if(checks->phase==7||now-started>15000||!state.error.isEmpty()){
@@ -5584,7 +5625,7 @@ public:
                 d.grid.bpm.setText("125",false);d.grid.bpm.onTextChange();const bool gridLive=d.wave.bpm==125&&d.playing&&booth->transportCommands==count;
                 d.grid.earlier.onClick();d.grid.undo.onClick();d.grid.reset.onClick();const bool reset=d.wave.bpm==120&&d.wave.firstBeat==0;
                 d.hot[0].onClick();const bool cueSet=d.wave.hotCues[0].has_value();d.hot[0].onClick();
-                d.quantize.setToggleState(true,dontSendNotification);d.loop.onClick();d.loopHalf.onClick();d.loopTwice.onClick();d.loop.onClick();
+                d.quantize.setToggleState(true,dontSendNotification);d.loopA.onClick();d.loopHalf.onClick();d.loopTwice.onClick();d.loop.onClick();
                 booth->rate[0].setValue(1.01,sendNotificationSync);booth->channels[0].fader.setValue(.4,sendNotificationSync);
                 booth->mt[0].setToggleState(false,dontSendNotification);booth->mt[0].onClick();d.play.onClick();
                 booth->stopAudio();const bool pass=gridLive&&reset&&cueSet;
@@ -5946,6 +5987,19 @@ public:
             const bool deckFxColour=booth->fx.depth.findColour(Slider::rotarySliderFillColourId)==syzygy::mixerChannelColour(3);
             booth->fx.applyControl("fx.assign",16);
             const bool fxColours=globalFxColour&&deckFxColour;
+            Deck freshLoopDeck;
+            prepareMidiLoopDeck(freshLoopDeck);
+            const bool fourBeatReady=freshLoopDeck.loopA.isEnabled()&&!freshLoopDeck.loop.isEnabled();
+            freshLoopDeck.loop.onClick();
+            const bool emptyReloop=!freshLoopDeck.wave.loopActive;
+            freshLoopDeck.quantize.setToggleState(false,dontSendNotification);
+            freshLoopDeck.setPosition(4.);
+            if(freshLoopDeck.loopA.isEnabled())freshLoopDeck.loopA.onClick();
+            const bool firstLoop=emptyReloop&&freshLoopDeck.wave.loopActive&&freshLoopDeck.wave.loopEnd==6.;
+            freshLoopDeck.loop.onClick();
+            freshLoopDeck.loop.onClick();
+            const bool freshLoopControls=fourBeatReady&&firstLoop&&freshLoopDeck.wave.loopActive
+                &&freshLoopDeck.wave.loopStart==4.&&freshLoopDeck.wave.loopEnd==6.;
             prepareMidiLoopDeck(deck);
             deck.quantize.setToggleState(false,dontSendNotification);
             deck.setPosition(4.);
@@ -6046,8 +6100,8 @@ public:
             const bool mixerUnity=booth->master.getValue()==1.&&std::all_of(booth->channels.begin(),booth->channels.end(),
                 [](const auto& channel){return channel.fader.getValue()==1.&&channel.cue.getBottom()<=channel.name.getY()
                     &&channel.low.getX()<channel.mid.getX()&&channel.mid.getX()<channel.hi.getX();});
-            pass&=pairLayout&&waveformZoom&&viewOptions&&waveformLayouts&&loopControls&&mixerUnity&&fxColours&&trackDetails&&libraryKeys;
-            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"pairLayout",pairLayout},{"defaultCompact",defaultCompact},{"fxColours",fxColours},{"waveformLayouts",waveformLayouts},{"horizontalStack",horizontalStack},{"verticalStack",verticalStack},{"pairStack",pairStack},{"stackReturned",returned},{"loopControls",loopControls},{"fourBeat",fourBeat},{"halved",halved},{"doubled",doubled},{"exited",exited},{"recalled",recalled},{"mixerUnity",mixerUnity},{"viewOptions",viewOptions},{"viewSaved",viewSaved},{"trackDetails",trackDetails},{"libraryKeys",libraryKeys},{"controllerLayout",controllerLayout},{"compactLayout",compactLayout},{"customLayout",customLayout},{"viewReset",viewReset},{"waveformZoom",waveformZoom},{"pairAB",pairAB},{"pairCD",pairCD},{"pairToSingle",pairToSingle},{"pairToFour",pairToFour},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
+            pass&=pairLayout&&waveformZoom&&viewOptions&&waveformLayouts&&loopControls&&freshLoopControls&&mixerUnity&&fxColours&&trackDetails&&libraryKeys;
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"pairLayout",pairLayout},{"defaultCompact",defaultCompact},{"fxColours",fxColours},{"waveformLayouts",waveformLayouts},{"horizontalStack",horizontalStack},{"verticalStack",verticalStack},{"pairStack",pairStack},{"stackReturned",returned},{"loopControls",loopControls},{"freshLoopControls",freshLoopControls},{"fourBeatReady",fourBeatReady},{"emptyReloop",emptyReloop},{"fourBeat",fourBeat},{"halved",halved},{"doubled",doubled},{"exited",exited},{"recalled",recalled},{"mixerUnity",mixerUnity},{"viewOptions",viewOptions},{"viewSaved",viewSaved},{"trackDetails",trackDetails},{"libraryKeys",libraryKeys},{"controllerLayout",controllerLayout},{"compactLayout",compactLayout},{"customLayout",customLayout},{"viewReset",viewReset},{"waveformZoom",waveformZoom},{"pairAB",pairAB},{"pairCD",pairCD},{"pairToSingle",pairToSingle},{"pairToFour",pairToFour},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
                 {"performanceReadings",syzygy::object({{"offline",offlineReadings},{"measured",numericReadings},{"reconnecting",recoveringReadings}})}}));
             if(!pass)setApplicationReturnValue(1);quit();return;
         }
