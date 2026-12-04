@@ -1,8 +1,9 @@
-"""Exercise PLAY after local audio stop with a held CUE or queued room launch."""
+"""Exercise PLAY after local audio stop, including rejected loads during startup."""
 
 import argparse
 import importlib
 import json
+import math
 from pathlib import Path
 import subprocess
 
@@ -72,6 +73,53 @@ def main():
                 assert not deck(a)["cueHeld"] and deck(a)["nativePlaying"]
                 stages["lateRelease"] = deck(a)
             else:
+                replacement = probes.make_track(out / "replacement.wav", 24000, 5, 880)
+                fields = ("identity", "gridBpm", "gridOrigin", "cueBank", "unloadCalls", "publishCalls")
+
+                def retained_decks():
+                    return {booth.name: {key: deck(booth)[key] for key in fields} for booth in booths}
+
+                original = retained_decks()
+                b.batch(dict(t="audio-stop"), dict(t="play", deck=0),
+                        dict(t="load-during-clock-loss", deck=0, source=str(replacement), preparation=prepared))
+                acknowledge(b)
+                opening = b.report()
+                assert not opening["errors"], opening["errors"]
+                probes.wait_for(lambda: all(deck(booth)["nativePlaying"] for booth in booths),
+                                "first PLAY survives rejected load on both booths", seconds=5)
+                assert retained_decks() == original
+                a.command(t="finish-recording")
+                for booth in booths:
+                    probes.wait_for(lambda: not (r := booth.report())["recording"] and not r["recordFinalizing"],
+                                    booth.name + " previous take finalized")
+                for booth in booths:
+                    booth.command(t="record-recovered-take")
+                probes.wait_for(lambda: all((r := booth.report())["recording"] and
+                                            r["recordingReport"]["acceptedFrames"] >= 12000
+                                            for booth in booths), "both restarted booths record programme")
+                for booth in booths:
+                    booth.command(t="finish-recording")
+                programme = {}
+                for booth in booths:
+                    acknowledge(booth)
+                    take = probes.wait_for(lambda: r["recordingReport"] if
+                                           not (r := booth.report())["recording"] and not r["recordFinalizing"]
+                                           else None, booth.name + " recovered take finalized")
+                    pcm = probes.pcm_chunk(out / f"{booth.name}.recovered.wav")
+                    frames = len(pcm) // 2
+                    assert all(math.isfinite(sample) for sample in pcm)
+                    assert take["status"] == "PASS" and take["droppedFrames"] == 0, take
+                    assert frames == take["writtenFrames"] == take["acceptedFrames"] >= 12000, take
+                    rms = [math.sqrt(sum(sample * sample for sample in pcm[channel::2]) / frames)
+                           for channel in (0, 1)]
+                    assert min(rms) > .02, rms
+                    programme[booth.name] = {"frames": frames, "channelRms": rms, "report": take}
+                stages["clockRejectedLoadPreservesFirstPlay"] = {"opening": opening["decks"][0],
+                                                                 "decks": original, "programme": programme}
+                b.command(t="play", deck=0)
+                probes.wait_for(lambda: all(not deck(booth)["nativePlaying"] and not deck(booth)["playing"]
+                                            for booth in booths), "both booths paused before scheduled launch")
+
                 at = a.report()["session"]["sessionNow"] + 5000.
                 event = dict(deck=0, at=at, pos=2., rate=1., playing=True, launch=False,
                              seamless=False, ramp=False, slide=0)
