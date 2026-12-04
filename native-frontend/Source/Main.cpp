@@ -7205,6 +7205,10 @@ private:
                     booth->shared=std::make_unique<syzygy::SharedSession>();const auto seed=config["seedSolo"];booth->load(static_cast<size_t>(jlimit(0,3,static_cast<int>(seed["deck"]))),File(seed["source"].toString()),seed["preparation"]);
                 }else {booth->startShared(config);checks->networkStarted=true;}
                 const bool deviceFree=sourceSoftware||config["deviceFreeIpc"]==var(true);
+                if(deviceFree&&config["readViewPreferences"]==var(true)){
+                    booth->viewPreferences=syzygy::readBoothView(syzygy::boothViewPreferencesFile());
+                    booth->applyBoothView();
+                }
                 const auto testBudget=config["decodedAudioBudget"];
                 if(testBudget.isInt()||testBudget.isDouble()){
                     const auto budget=static_cast<std::size_t>(static_cast<double>(testBudget));
