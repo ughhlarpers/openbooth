@@ -168,7 +168,8 @@ try:
  else:
   start={n:frames(n) for n in base};time.sleep(.8)
   for n in base:window(n,'restored-master-local-zero',start[n]+9600,frames(n))
- assert abs(report('b')['master']-.8)<1e-9 and not any(report('b')['privateCue']) and abs(report('b')['phonesLevel']-.7)<1e-9 and report('b')['phonesMix']==0
+ expected_master=.8 if a.source_software else 1.
+ assert abs(report('b')['master']-expected_master)<1e-9 and not any(report('b')['privateCue']) and abs(report('b')['phonesLevel']-.7)<1e-9 and report('b')['phonesMix']==0
  if a.source_software:
   # Check fader repair before enabling Echo, whose tail continues after a channel mute.
   check_repaired_fader()

@@ -451,7 +451,14 @@ public:
             g.setColour(colour);g.strokePath(arc,PathStrokeType(weight,PathStrokeType::curved,PathStrokeType::rounded));
         };
         drawArc(end,Colour(0xff424953));
-        drawArc(angle,slider.findColour(Slider::rotarySliderFillColourId));
+        const auto tint=slider.findColour(Slider::rotarySliderFillColourId);
+        drawArc(angle,tint);
+        const float signal=static_cast<int>(slider.getProperties()["signalLevel"])*.01f;
+        if(signal>0){
+            Path meter;
+            meter.addCentredArc(centre.x,centre.y,radius*.60f,radius*.60f,0,start,start+signal*(end-start),true);
+            g.setColour(tint.withAlpha(.9f));g.strokePath(meter,PathStrokeType(weight*.75f));
+        }
         g.setColour(Colour(0xffe9edf2));
         g.drawLine(centre.x+std::sin(angle)*radius*.28f,centre.y-std::cos(angle)*radius*.28f,
                    centre.x+std::sin(angle)*radius*.55f,centre.y-std::cos(angle)*radius*.55f,weight);
@@ -461,6 +468,9 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     syzygy::Waveform wave, overview;
     syzygy::GridEditor grid;
     TextButton zoomOut{"-"},zoomIn{"+"};
+    TextButton loopMode{"AUTO"},loopA{"4 BEAT"},loopB{"x2"};
+    bool manualLoopMode=false;
+    std::function<void()> onLoopModeChange;
     TextButton unload{"UNLOAD"},play{"PLAY"},cueButton{"CUE"},loop{"LOOP 4"},loopHalf{"/2"},loopTwice{"x2"},edit{"GRID"};
     TextButton syncButton{"SYNC"},masterButton{"MASTER"};
     TextButton quantize{"Q"};
@@ -524,7 +534,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         deckPanel.setTitle("Deck controls");
         deckPanel.setTooltip("Show hot cues, loop controls, beat jumps or deck options");
         unload.setButtonText("EJECT");
-        for(auto* c:std::initializer_list<Component*>{&minus,&plus,&vinyl,&loopIn,&loopOut,&jumpBack,&jumpForward,&jumpSize,&title,&badge,&metadata,&wave,&overview,&zoomOut,&zoomIn,&unload,&play,&cueButton,&loop,&loopHalf,&loopTwice,&edit,&quantize,&quantizeDivision})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&minus,&plus,&vinyl,&loopIn,&loopOut,&jumpBack,&jumpForward,&jumpSize,&title,&badge,&metadata,&wave,&overview,&zoomOut,&zoomIn,&loopMode,&loopA,&loopB,&unload,&play,&cueButton,&loop,&loopHalf,&loopTwice,&edit,&quantize,&quantizeDivision})addAndMakeVisible(c);
         const char* divisions[]={"1/8","1/4","1/2","1 beat","1 bar","4 bars"};for(int i=0;i<6;++i)quantizeDivision.addItem(divisions[i],i+1);quantizeDivision.setSelectedId(4,dontSendNotification);
         quantize.setClickingTogglesState(true);quantize.setTooltip("Quantize musical actions to the selected division");quantizeDivision.setTooltip("Quantization division; beat jumps use at most one beat");
         quantize.onClick=[this]{if(onQuantization)onQuantization();};quantizeDivision.onChange=[this]{if(onQuantization)onQuantization();};
@@ -571,6 +581,10 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         };
         cueButton.setTooltip("Hold to audition the cue; Shift-click sets cue at the playhead");
         cueButton.onStateChange=[this]{cuePress(cueButton.isDown(),ModifierKeys::getCurrentModifiersRealtime().isShiftDown());};
+        loopMode.setTooltip("Switch between automatic and manual loop controls");
+        loopMode.onClick=[this]{manualLoopMode=!manualLoopMode;refreshLoopButtons();if(onLoopModeChange)onLoopModeChange();};
+        loopA.onClick=[this]{if(manualLoopMode)manualIn();else dedicatedBeatLoop(false);};
+        loopB.onClick=[this]{if(manualLoopMode)manualOut();else if(wave.loopActive)dedicatedBeatLoop(true);};
         loop.onClick=[this]{reloop();};
         addAndMakeVisible(autoLoop);
         autoLoop.setTooltip("Catch a loop at the playhead using the current quantization, or exit the active loop");
@@ -588,6 +602,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             menu.showMenuAsync(PopupMenu::Options().withTargetComponent(&loopSize),loopSizeMenuCallback());
         };
         loopHalf.onClick=[this]{resizeLoop(.5);};loopTwice.onClick=[this]{resizeLoop(2);};
+        refreshLoopButtons();
         edit.onClick=[this]{wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);gridOpen=!gridOpen;grid.setVisible(gridOpen);resized();if(onGridView)onGridView();};
         grid.position=[this]{return currentPosition();};grid.changed=[this]{wave.bpm=overview.bpm=grid.value.bpm;wave.firstBeat=overview.firstBeat=grid.value.origin;
             wave.beatTimes=overview.beatTimes=grid.value.variable?grid.value.beats:std::vector<double>{};wave.repaint();overview.repaint();
@@ -666,7 +681,16 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     void manualOut(){if(!track)return;if(wave.loopActive){toggleLoopAdjustment(2);return;}const auto pos=currentPosition();const auto start=wave.loopInMark.value_or(cuePoint<pos-.05?cuePoint:-1);if(start<0)return;auto end=quantize.getToggleState()?nearest(pos):pos;if(end<=start&&grid.value.bpm>0)end=grid.value.timeAt(grid.value.beatAt(start)+1);if(end<=start||end>wave.duration)return;
         wave.loopStart=start;wave.loopEnd=end;wave.loopActive=true;loopBeats=grid.value.bpm>0?grid.value.beatAt(end)-grid.value.beatAt(start):0;wave.loopInMark.reset();overview.loopInMark.reset();sendLoop("manual");}
     void adjustBoundary(double value){if(!wave.loopActive)return;const auto gap=std::min(.005,(wave.loopEnd-wave.loopStart)*.5);if(loopAdjust==1)wave.loopStart=jlimit(0.,wave.loopEnd-gap,value);else if(loopAdjust==2)wave.loopEnd=jlimit(wave.loopStart+gap,wave.duration,value);if(grid.value.bpm>0)loopBeats=grid.value.beatAt(wave.loopEnd)-grid.value.beatAt(wave.loopStart);sendLoop("adjust");}
-    void refreshLoopButtons(){loopIn.setButtonText(loopAdjust==1?"IN*":"IN");loopOut.setButtonText(loopAdjust==2?"OUT*":"OUT");loop.setButtonText(wave.loopActive?"EXIT":hasLoop?"RELOOP":"LOOP");
+    void refreshLoopButtons(){loopIn.setButtonText(loopAdjust==1?"IN*":"IN");loopOut.setButtonText(loopAdjust==2?"OUT*":"OUT");loop.setButtonText(wave.loopActive?"EXIT":"RELOOP");
+        loop.setEnabled(track&&(hasLoop||wave.loopActive));
+        loopMode.setButtonText(manualLoopMode?"MANUAL":"AUTO");
+        loopA.setButtonText(manualLoopMode?loopIn.getButtonText():wave.loopActive?"1/2":"4 BEAT");
+        loopB.setButtonText(manualLoopMode?loopOut.getButtonText():"x2");
+        loopA.setEnabled(track&&(manualLoopMode||grid.value.bpm>0));
+        loopB.setEnabled(track&&(manualLoopMode||(grid.value.bpm>0&&wave.loopActive)));
+        loopA.setTooltip(manualLoopMode?"Set Loop In, or adjust the active Loop In":"Start a four-beat loop, or halve the active loop");
+        loopB.setTooltip(manualLoopMode?"Set Loop Out, or adjust the active Loop Out":"Double the active loop");
+        loop.setTooltip("Exit the active loop or re-enter the last loop");
         autoLoop.setEnabled(track&&grid.value.bpm>0);
         autoLoop.setToggleState(wave.loopActive,dontSendNotification);
         const auto found=std::find_if(syzygy::beatLoopSizes.begin(),syzygy::beatLoopSizes.end(),
@@ -844,7 +868,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         const bool showTransport=viewPreferences.shows(View::transport);
         metadata.setVisible(showMetadata);
         deckPanel.setVisible(showPads);
-        for(auto* button:{&play,&cueButton,&loop,&edit})button->setVisible(showTransport);
+        for(auto* button:{&play,&cueButton,&loopMode,&loopA,&loopB,&loop,&edit})button->setVisible(showTransport);
         auto statusRow=r.removeFromTop(showMetadata||retryTransfer.isVisible()?(compact?17:21):0);
         if (retryTransfer.isVisible()) {
             retryTransfer.setBounds(statusRow.removeFromRight(jmin(126,statusRow.getWidth())).reduced(0,1));
@@ -856,7 +880,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         panel.removeFromLeft(8);
         if(showPads)r.removeFromBottom(tight?2:4);
         auto transportRow=r.removeFromBottom(showTransport?(tight?32:38):0);
-        placeControls(transportRow,{{&play,7},{&cueButton,6},{&loop,6},{&edit,5}},5);
+        placeControls(transportRow,{{&play,6},{&cueButton,5},{&loopMode,6},{&loopA,5},{&loopB,4},{&loop,6},{&edit,5}},3);
         if(showTransport)r.removeFromBottom(tight?1:3);
         const int view=showPads?deckPanel.getSelectedId():0;
         for(auto& pad:hot){pad.setVisible(view==1);if(view!=1)pad.setBounds({});}
@@ -874,11 +898,13 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
                                        {&hot[4],1},{&hot[5],1},{&hot[6],1},{&hot[7],1}},4);
         if(gridOpen)grid.setBounds(r.removeFromBottom(53));
         const int overviewHeight=tight?20:24;
-        auto overviewRow=viewPreferences.shows(View::overviewOnTop)?r.removeFromTop(overviewHeight):r.removeFromBottom(overviewHeight);
+        const bool stacked=wave.getParentComponent()!=this;
+        auto overviewRow=stacked?r.withHeight(jmin(68,r.getHeight())).withCentre(r.getCentre()):
+            viewPreferences.shows(View::overviewOnTop)?r.removeFromTop(overviewHeight):r.removeFromBottom(overviewHeight);
         zoomIn.setBounds(overviewRow.removeFromRight(26).reduced(1));
         zoomOut.setBounds(overviewRow.removeFromRight(26).reduced(1));
         overview.setBounds(overviewRow.reduced(0,2));
-        wave.setBounds(r.reduced(0,tight?1:2));
+        if(!stacked)wave.setBounds(r.reduced(0,tight?1:2));
     }
 };
 struct Job : ThreadPoolJob {
@@ -1115,7 +1141,10 @@ public:
     ThreadPool preparationJobs{1};
     ThreadPool analysisJobs{1};
     ThreadPool saves{1};
+    enum WaveformLayout {perDeck, stackedHorizontal, stackedVertical};
     syzygy::BoothViewPreferences viewPreferences;
+    Component waveformStack;
+    std::array<Label,4> waveformLabels;
     int automaticDeckCount=4;
     CallbackTimer gridSaveTimer,quantizationSaveTimer;
     struct GridSave {
@@ -1193,6 +1222,7 @@ public:
                     if(shared->hasLegacyJogPeer())status.setText("Match VINYL manually on the older DJ build",dontSendNotification);
                 }else if(engine.running())engine.send(syzygy::object({{"t","jogmode"},{"deck",static_cast<int>(i)},{"cdj",!vinyl}}));
             };
+            decks[i].onLoopModeChange=[this]{if(midiPicker.isVisible()){beginMidiPick(false);midiPicker.hovered=-1;midiPicker.repaint();}};
             decks[i].onUsb=[this,i]{
                 focusDeck(static_cast<int>(i));
                 library.target.setSelectedId(static_cast<int>(i+1),dontSendNotification);
@@ -1258,6 +1288,14 @@ public:
                 if(decks[i].playing||(decks[i].engineReady)){const bool applied=decks[i].transport(pos,decks[i].playing,false);if(applied&&before!=value){if(sharedTrackMode())shared->followTempo(static_cast<int>(i),{shared->now(),before,value});else followSoloTempo(i,{engine.nowNs()*1e-6,before,value});}}refreshSyncControls();
             };
             mt[i].onClick=[this,i]{if(sharedTrackMode()){shared->control("deck"+String(static_cast<int>(i))+".masterTempo",mt[i].getToggleState()?1.:0.);return;}if(engine.running())engine.send(syzygy::object({{"t","mt"},{"deck",static_cast<int>(i)},{"on",mt[i].getToggleState()},{"studio",true}}));};
+        }
+        addChildComponent(waveformStack);
+        for(auto& label:waveformLabels){
+            waveformStack.addChildComponent(label);
+            label.setInterceptsMouseClicks(false,false);
+            label.setJustificationType(Justification::centred);
+            label.setFont(FontOptions(12.f,Font::bold));
+            label.setColour(Label::backgroundColourId,Colour(0xff151719));
         }
         addChildComponent(midiPicker);midiPicker.chosen=[this](String target){midiPicker.setVisible(false);showMidi();midiPanel->chooseTarget(target);};midiPicker.cancelled=[this]{midiPicker.setVisible(false);showMidi();midiPanel->cancel.onClick();};
         addAndMakeVisible(midiButton);midiButton.onClick=[this]{showMidi();};
@@ -1343,7 +1381,7 @@ public:
             applyMonitoring();
             refreshAudioSummary();
         };
-        syzygy::rotary(master,.8);syzygy::rotary(phonesLevel,.7);syzygy::rotary(phonesMix,0);
+        syzygy::rotary(master,1);syzygy::rotary(phonesLevel,.7);syzygy::rotary(phonesMix,0);
         masterLabel.setText("MASTER",dontSendNotification);phonesLabel.setText("CUE LEVEL",dontSendNotification);mixLabel.setText("CUE / MIX",dontSendNotification);
         master.onValueChange=phonesLevel.onValueChange=phonesMix.onValueChange=[this]{applyMonitoring();};
         master.setTooltip("Local master output level");phonesLevel.setTooltip("Local headphone level on outputs 3-4");phonesMix.setTooltip("Headphones: selected CUE to shared master, equal-power blend");
@@ -2051,7 +2089,7 @@ public:
     void stopAudio(){
         startAudioAfterScan=false;
         if(cancelRoomEntry())refreshRoom();
-        for(size_t i=0;i<4;++i){cancelLoadPreflight(i);cancelAudioPlay(i);}for(size_t i=0;i<4;++i)flushSharedGrid(i);finishSharedJogForStop();ScopedValueSetter<bool> suppress(applyingShared,true);sharedJog={};localJog={};appliedTransport={};submittedTransports={};submittedLoops={};for(size_t i=0;i<4;++i)resetSharedServo(i);if(shared)shared->clock.audioLive=false;for(auto& d:decks){d.wave.endGesture();d.jog.end(Time::getMillisecondCounterHiRes(),true);}finishRecording();recordButton.setEnabled(false);stopTimer();++audioEpoch;engine.stop();audioReady=false;outputDevice.setEnabled(true);routing.setEnabled(true);refreshDevice.setEnabled(true);for(auto& c:channels)c.meter.update(0);masterMeter.update(0);for(auto& a:displayAnchors)a.valid=false;refreshAudioSummary();for(auto& d:decks){d.cueHeld=false;d.cueWasPlaying=false;d.playing=false;d.wave.setMoving(false);d.engineReady=false;d.play.setButtonText("PLAY");d.unload.setEnabled(true);}for(size_t i=0;i<4;++i){soloImported[i]=false;soloLoopStages[i].clear();decks[i].playbackRate=decks[i].nominalRate=rate[i].getValue();soloTimeline.reset(static_cast<int>(i),decks[i].generation,decks[i].wave.position,rate[i].getValue());soloProjectedAt[i]=0;}for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();status.setText("Native audio stopped",dontSendNotification);}
+        for(size_t i=0;i<4;++i){cancelLoadPreflight(i);cancelAudioPlay(i);}for(size_t i=0;i<4;++i)flushSharedGrid(i);finishSharedJogForStop();ScopedValueSetter<bool> suppress(applyingShared,true);sharedJog={};localJog={};appliedTransport={};submittedTransports={};submittedLoops={};for(size_t i=0;i<4;++i)resetSharedServo(i);if(shared)shared->clock.audioLive=false;for(auto& d:decks){d.wave.endGesture();d.jog.end(Time::getMillisecondCounterHiRes(),true);}finishRecording();recordButton.setEnabled(false);stopTimer();++audioEpoch;engine.stop();audioReady=false;outputDevice.setEnabled(true);routing.setEnabled(true);refreshDevice.setEnabled(true);for(auto& c:channels){c.meter.reset();syzygy::applyKnobSignal(c.fader,c.meter);}masterMeter.reset();syzygy::applyKnobSignal(master,masterMeter);for(auto& a:displayAnchors)a.valid=false;refreshAudioSummary();for(auto& d:decks){d.cueHeld=false;d.cueWasPlaying=false;d.playing=false;d.wave.setMoving(false);d.engineReady=false;d.play.setButtonText("PLAY");d.unload.setEnabled(true);}for(size_t i=0;i<4;++i){soloImported[i]=false;soloLoopStages[i].clear();decks[i].playbackRate=decks[i].nominalRate=rate[i].getValue();soloTimeline.reset(static_cast<int>(i),decks[i].generation,decks[i].wave.position,rate[i].getValue());soloProjectedAt[i]=0;}for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();status.setText("Native audio stopped",dontSendNotification);}
     void applyChannel(size_t i){if(!engine.running())return;auto& c=channels[i];const auto node="strip"+String(static_cast<int>(i));
         for(const auto& value:std::initializer_list<std::pair<String,double>>{{"model",2},{"trim",c.trim.getValue()},{"eqHi",c.hi.getValue()},{"eqMidHi",c.mid.getValue()},{"eqLo",c.low.getValue()},{"colorType",fx.color.selectedType},{"colorOn",1},{"color",c.filter.getValue()},{"fader",c.fader.getValue()}})engine.send(syzygy::mixerParam(node,value.first,value.second));applySoundColorFx();}
     Slider* sharedSlider(const String& path){if(!syzygy::mixerControlPath(path))return nullptr;auto& c=channels[static_cast<size_t>(path[2]-'0')];const auto name=path.substring(4);return name=="trim"?&c.trim:name=="eqHi"?&c.hi:name=="eqMidHi"?&c.mid:name=="eqLo"?&c.low:name=="color"?&c.filter:&c.fader;}
@@ -2236,6 +2274,9 @@ public:
     };
         for(size_t i=0;i<4;++i){auto& d=decks[i];auto& c=channels[i];midiPicker.navigation.push_back(&d.deckPanel);const auto deck="d"+String(static_cast<int>(i))+"@cdj-3000x:";const auto strip="mx@djm-a9:ch"+String(static_cast<int>(i))+".";add(d.syncButton,deck+"sync");add(d.masterButton,deck+"master");
             add(d.play,deck+"play");add(d.cueButton,deck+"cue");add(d.quantize,deck+"quantize");add(d.quantizeDivision,"midi:d"+String(static_cast<int>(i))+".quantize-division");add(mt[i],deck+"mastertempo");add(rate[i],deck+"tempo");add(tempoRange[i],deck+"temporange");add(tempoReset[i],deck+"temporeset");add(d.loop,deck+"reloop");add(d.loopHalf,"midi:d"+String(static_cast<int>(i))+".loop-half");add(d.loopTwice,"midi:d"+String(static_cast<int>(i))+".loop-double");add(d.minus,deck+"nudgeback");add(d.plus,deck+"nudgefwd");add(d.vinyl,deck+"jogmode/toggle");add(d.wave,deck+"jogtop");add(d.loopIn,deck+"loopin");add(d.loopOut,deck+"loopout");add(d.jumpBack,deck+"beatjumpl");add(d.jumpForward,deck+"beatjumpr");add(d.edit,deck+"screen/view=grid");add(d.grid.earlier,deck+"screen/grid=back");add(d.grid.later,deck+"screen/grid=forward");add(d.grid.reset,deck+"screen/grid=reset");
+            midiPicker.navigation.push_back(&d.loopMode);
+            add(d.loopA,deck+(d.manualLoopMode?"loopin":"beatloop4"));
+            add(d.loopB,deck+(d.manualLoopMode?"loopout":"beatloop8"));
             const auto localTarget="midi:d"+String(static_cast<int>(i))+".";
 
             add(d.autoLoop,localTarget+"auto-loop");add(d.loopSize,localTarget+"loop-size");
@@ -2501,8 +2542,12 @@ public:
             // pre-output programme tap to prove the live graph carries audio.
             engine.send(syzygy::object({{"t","mute"},{"on",false}}));for(size_t i=0;i<4;++i)upload(i);}
         if(recording&&engine.recorder.failed())finishRecording();tickSoloSync();tickAudioPlays();for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();
-        for(size_t i=0;i<4;++i)channels[i].meter.update(s.channelPeaks[i]);
+        for(size_t i=0;i<4;++i){
+            channels[i].meter.update(s.channelPeaks[i]);
+            syzygy::applyKnobSignal(channels[i].fader,channels[i].meter);
+        }
         masterMeter.update(syzygy::EngineFileHost::sourceOnly?s.mainsPeak:s.peak*master.getValue());
+        syzygy::applyKnobSignal(master,masterMeter);
         bool moving=false;const auto nowMs=Time::getMillisecondCounterHiRes();
         const auto deckMoving=[this,nowMs](size_t i){
             const auto& d=decks[i];
@@ -2800,6 +2845,7 @@ public:
             case 20: case 21: case 22: case 23: case 24: viewPreferences.sections^=1<<(command-20);break;
             case 30: case 31: case 32: case 33: viewPreferences.accent=command-30;break;
             case 40: viewPreferences={};break;
+            case 50: case 51: case 52: viewPreferences.waveform=command-50;break;
             default: return;
         }
         applyBoothView(command<=5||command==40);
@@ -2815,7 +2861,7 @@ public:
     }
     void showViewMenu(){
         using View=syzygy::BoothViewPreferences;
-        PopupMenu menu,sections,accent;
+        PopupMenu menu,sections,accent,waveforms;
         menu.setLookAndFeel(&skin);
         menu.addItem(5,"Automatic deck layout",true,viewPreferences.deckCount==0);
         menu.addItem(1,"One deck",true,viewPreferences.deckCount==1);
@@ -2834,6 +2880,10 @@ public:
         const std::array<const char*,4> names{"Mint","Blue","Amber","Violet"};
         for(size_t i=0;i<names.size();++i)accent.addItem(30+static_cast<int>(i),names[i],true,viewPreferences.accent==static_cast<int>(i));
         menu.addSubMenu("Accent color",accent);
+        waveforms.addItem(50,"Per deck",true,viewPreferences.waveform==perDeck);
+        waveforms.addItem(51,"Stacked horizontal",true,viewPreferences.waveform==stackedHorizontal);
+        waveforms.addItem(52,"Stacked vertical",true,viewPreferences.waveform==stackedVertical);
+        menu.addSubMenu("Waveforms",waveforms);
         menu.addSeparator();
         menu.addItem(40,"Reset View settings");
         menu.showMenuAsync(PopupMenu::Options{}.withTargetComponent(layoutButton),[safe=SafePointer<Booth>(this)](int result){
@@ -2848,6 +2898,46 @@ public:
         resized();
     }
     void setSingleDeck(bool enabled){setDeckView(enabled?1:4);}
+    void placeWaveforms(juce::Rectangle<int> bounds){
+        const bool stacked=viewPreferences.waveform!=perDeck;
+        const bool vertical=viewPreferences.waveform==stackedVertical;
+        waveformStack.setBounds(bounds);
+        waveformStack.setVisible(stacked);
+        const int count=singleDeck?1:pairDecks?2:4;
+        const int first=singleDeck?focused:pairDecks?(focused/2)*2:0;
+        auto rows=waveformStack.getLocalBounds();
+        for(size_t i=0;i<decks.size();++i){
+            auto& deck=decks[i];
+            auto& wave=deck.wave;
+            const int lane=static_cast<int>(i)-first;
+            const bool shown=lane>=0&&lane<count;
+            Component& parent=stacked?waveformStack:static_cast<Component&>(deck);
+            if(wave.getParentComponent()!=&parent){
+                wave.endGesture();
+                wave.setTransform({});
+                parent.addChildComponent(wave);
+                deck.resized();
+            }
+            wave.setVisible(!stacked||shown);
+            wave.directWhileMoving=singleDeck;
+            auto& label=waveformLabels[i];
+            label.setVisible(stacked&&shown);
+            if(!stacked||!shown)continue;
+            auto strip=vertical?rows.removeFromLeft(rows.getWidth()/(count-lane)).reduced(1,0)
+                               :rows.removeFromTop(rows.getHeight()/(count-lane)).reduced(0,1);
+            label.setText(deck.badge.getText(),dontSendNotification);
+            label.setColour(Label::textColourId,deck.badge.findColour(Label::textColourId));
+            label.setBounds((vertical?strip.removeFromTop(18):strip.removeFromLeft(19)));
+            if(vertical){
+                wave.setBounds(0,0,strip.getHeight(),strip.getWidth());
+                wave.setTransform(AffineTransform::rotation(MathConstants<float>::halfPi)
+                    .translated(static_cast<float>(strip.getRight()),static_cast<float>(strip.getY())));
+            }else{
+                wave.setTransform({});
+                wave.setBounds(strip);
+            }
+        }
+    }
     void resized() override {
         if(midiPicker.isVisible()){midiPicker.hovered=-1;midiPicker.repaint();}
         midiPicker.setBounds(getLocalBounds());
@@ -2926,6 +3016,17 @@ public:
             const int heightLimit=area.getHeight()/(narrowFocus?2:3);
             library.setBounds(area.removeFromBottom(jmin(libraryHeight,heightLimit)));
         }
+        const bool verticalWaveforms=viewPreferences.waveform==stackedVertical;
+        const int stackWidth=verticalWaveforms?jlimit(72,224,area.getWidth()/7):0;
+        juce::Rectangle<int> waveBounds;
+        if(viewPreferences.waveform==stackedHorizontal){
+            waveBounds=area.removeFromTop(jlimit(52,210,area.getHeight()/4));
+            area.removeFromTop(4);
+        }else if(verticalWaveforms){
+            waveBounds={area.getCentreX()-stackWidth/2,area.getY(),stackWidth,area.getHeight()};
+            if(singleDeck)waveBounds.setX(area.getRight()-170-stackWidth);
+        }
+        placeWaveforms(waveBounds);
         const bool showTempo=viewPreferences.shows(syzygy::BoothViewPreferences::tempo);
         const auto place=[this,showTempo](size_t i,juce::Rectangle<int> bounds){
             for(auto* control:std::initializer_list<Component*>{&mt[i],&tempoRange[i],&tempoReset[i],&rate[i]})control->setVisible(showTempo);
@@ -2933,10 +3034,10 @@ public:
             tempoRange[i].setBounds(footer.removeFromRight(54).reduced(2));
             tempoReset[i].setBounds(footer.removeFromRight(59).reduced(2));
             rate[i].setBounds(footer.reduced(3));decks[i].setBounds(bounds);};
-        for(auto& d:decks)d.wave.directWhileMoving=singleDeck;
         if(singleDeck){for(size_t i=0;i<4;++i){const bool visible=static_cast<int>(i)==focused;decks[i].setVisible(visible);channels[i].setVisible(visible);rate[i].setVisible(visible);tempoRange[i].setVisible(visible);tempoReset[i].setVisible(visible);mt[i].setVisible(visible);}
-            auto strip=area.removeFromRight(170);channels[static_cast<size_t>(focused)].setBounds(strip);place(static_cast<size_t>(focused),area);return;}
-        const int middle=jlimit(244,316,area.getWidth()/5),gap=8,w=(area.getWidth()-middle-gap*2)/2;
+            auto strip=area.removeFromRight(170);area.removeFromRight(stackWidth);channels[static_cast<size_t>(focused)].setBounds(strip);place(static_cast<size_t>(focused),area);return;}
+        const int mixerWidth=jlimit(244,316,area.getWidth()/5);
+        const int middle=mixerWidth+stackWidth,gap=8,w=(area.getWidth()-middle-gap*2)/2;
         if(pairDecks){
             const auto first=static_cast<size_t>(focused/2*2);
             for(size_t i=0;i<4;++i){
@@ -2946,7 +3047,7 @@ public:
                 if(!visible)continue;
                 const auto col=static_cast<int>(i-first);
                 place(i,{area.getX()+col*(w+middle+gap*2),area.getY(),w,area.getHeight()});
-                channels[i].setBounds(area.getX()+w+gap+col*(middle/2),area.getY(),middle/2,area.getHeight());
+                channels[i].setBounds(area.getX()+w+gap+col*(mixerWidth/2+stackWidth),area.getY(),mixerWidth/2,area.getHeight());
             }
             return;
         }
@@ -2960,7 +3061,7 @@ public:
             const int height=row==0?topHeight:deckSpace-topHeight;
             decks[i].setVisible(true);channels[i].setVisible(true);rate[i].setVisible(true);tempoRange[i].setVisible(true);tempoReset[i].setVisible(true);mt[i].setVisible(true);
             place(i,{area.getX()+col*(w+middle+gap*2),y,w,height});
-            channels[i].setBounds(area.getX()+w+gap+col*(middle/2),y,middle/2,height);
+            channels[i].setBounds(area.getX()+w+gap+col*(mixerWidth/2+stackWidth),y,mixerWidth/2,height);
         }
     }
 };
@@ -5426,7 +5527,7 @@ public:
                         valid&=footer[x]->isVisible()&&booth->getLocalBounds().contains(footer[x]->getBounds())&&!footer[x]->getBounds().isEmpty();
                         for(size_t y=x+1;y<footer.size();++y)valid&=!footer[x]->getBounds().intersects(footer[y]->getBounds());
                     }
-                    const std::array<Component*,4> primary{&d.play,&d.cueButton,&d.loop,&d.edit};
+                    const std::array<Component*,7> primary{&d.play,&d.cueButton,&d.loopMode,&d.loopA,&d.loopB,&d.loop,&d.edit};
                     const auto playBounds=d.play.getBounds();
                     const auto waveBounds=d.wave.getBounds();
                     const std::array<std::vector<Component*>,4> panels{{
@@ -5467,7 +5568,7 @@ public:
                     d.showTransferRetry(false);
                     retryPlacement&=d.metadata.getBounds()==fullStatus;
                 }
-                valid&=retryPlacement&&deckPanels&&rotaryChannelLevels&&primaryWidth>=42&&primaryHeight>=32;
+                valid&=retryPlacement&&deckPanels&&rotaryChannelLevels&&primaryWidth>=32&&primaryHeight>=32;
                 valid&=booth->getLocalBounds().contains(booth->library.getBounds())&&booth->getLocalBounds().contains(booth->outputDevice.getBounds());
                 if(booth->library.isVisible()){
                     const auto& table=booth->library.table;
@@ -5717,8 +5818,79 @@ public:
                 &&deck.metadata.isVisible()&&deck.play.isVisible()&&deck.deckPanel.isVisible()
                 &&booth->rate[0].isVisible()&&deck.overview.getY()>=deck.wave.getBottom();
             const bool viewOptions=controllerLayout&&compactLayout&&customLayout&&viewSaved&&viewReset;
-            pass&=pairLayout&&waveformZoom&&viewOptions;
-            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"pairLayout",pairLayout},{"viewOptions",viewOptions},{"viewSaved",viewSaved},{"controllerLayout",controllerLayout},{"compactLayout",compactLayout},{"customLayout",customLayout},{"viewReset",viewReset},{"waveformZoom",waveformZoom},{"pairAB",pairAB},{"pairCD",pairCD},{"pairToSingle",pairToSingle},{"pairToFour",pairToFour},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
+            booth->applyViewCommand(4);
+            prepareMidiLoopDeck(deck);
+            deck.quantize.setToggleState(false,dontSendNotification);
+            deck.setPosition(4.);
+            deck.loopA.onClick();
+            const bool fourBeat=deck.wave.loopActive&&deck.wave.loopStart==4.&&deck.wave.loopEnd==6.
+                &&deck.loopA.getButtonText()=="1/2"&&deck.loopB.isEnabled();
+            deck.loopA.onClick();
+            const bool halved=deck.wave.loopEnd==5.;
+            deck.loopB.onClick();
+            const bool doubled=deck.wave.loopEnd==6.;
+            deck.loop.onClick();
+            const bool exited=!deck.wave.loopActive&&deck.loop.getButtonText()=="RELOOP";
+            deck.loop.onClick();
+            const bool recalled=deck.wave.loopActive&&deck.wave.loopEnd==6.;
+            deck.loop.onClick();
+            deck.loopMode.onClick();
+            deck.setPosition(7.);
+            deck.loopA.onClick();
+            deck.setPosition(8.75);
+            deck.loopB.onClick();
+            const bool manualLoop=deck.wave.loopActive&&deck.wave.loopStart==7.&&deck.wave.loopEnd==8.75
+                &&deck.loopA.getButtonText()=="IN"&&deck.loopB.getButtonText()=="OUT";
+            const bool loopControls=fourBeat&&halved&&doubled&&exited&&recalled&&manualLoop;
+            std::vector<unsigned char> signal(27000);
+            for(size_t i=0;i<booth->decks.size();++i){
+                auto& d=booth->decks[i];
+                if(i>0)prepareMidiLoopDeck(d);
+                d.setPosition(10.+.125*static_cast<double>(i));
+                for(size_t bin=0;bin<signal.size()/3;++bin){
+                    const size_t phase=(bin+i*9)%75;
+                    signal[3*bin]=static_cast<unsigned char>(phase<26?135-4*phase:15+bin%11);
+                    signal[3*bin+1]=static_cast<unsigned char>(20+(bin*7+i*13)%40);
+                    signal[3*bin+2]=static_cast<unsigned char>(phase%19<3?93:13+bin%23);
+                }
+                d.wave.setWaveData(signal,{},60.);
+                d.overview.setWaveData(signal,{},60.);
+            }
+            const auto originalZoom=deck.wave.visibleSeconds();
+            booth->applyViewCommand(51);
+            const bool horizontalStack=booth->waveformStack.isVisible()
+                &&std::all_of(booth->decks.begin(),booth->decks.end(),[booth](const Deck& d){
+                    return d.wave.getParentComponent()==&booth->waveformStack&&d.wave.isVisible()&&!d.wave.isTransformed();
+                });
+            {
+                FileOutputStream png(out.getSiblingFile("stacked-horizontal.png"));
+                PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
+            }
+            booth->applyViewCommand(52);
+            bool verticalStack=true;
+            for(size_t i=0;i<booth->decks.size();++i){
+                auto& d=booth->decks[i];
+                const auto actual=booth->getLocalArea(&d.wave,d.wave.getLocalBounds());
+                verticalStack&=d.wave.isTransformed()&&actual.getWidth()<actual.getHeight()
+                    &&booth->waveformStack.getBounds().contains(actual)
+                    &&!actual.intersects(booth->channels[i].getBounds());
+            }
+            {
+                FileOutputStream png(out.getSiblingFile("stacked-vertical.png"));
+                PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
+            }
+            booth->applyViewCommand(2);
+            booth->focusDeck(2);
+            booth->resized();
+            const bool pairStack=!booth->decks[0].wave.isVisible()&&booth->decks[2].wave.isVisible();
+            booth->applyViewCommand(50);
+            const bool returned=!booth->waveformStack.isVisible()&&deck.wave.getParentComponent()==&deck
+                &&!deck.wave.isTransformed()&&deck.wave.visibleSeconds()==originalZoom&&deck.wave.bandBytes()==signal.size();
+            const bool waveformLayouts=horizontalStack&&verticalStack&&pairStack&&returned;
+            const bool mixerUnity=booth->master.getValue()==1.&&std::all_of(booth->channels.begin(),booth->channels.end(),
+                [](const auto& channel){return channel.fader.getValue()==1.&&channel.cue.getBottom()<=channel.fader.getY();});
+            pass&=pairLayout&&waveformZoom&&viewOptions&&waveformLayouts&&loopControls&&mixerUnity;
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"pairLayout",pairLayout},{"waveformLayouts",waveformLayouts},{"horizontalStack",horizontalStack},{"verticalStack",verticalStack},{"pairStack",pairStack},{"stackReturned",returned},{"loopControls",loopControls},{"fourBeat",fourBeat},{"halved",halved},{"doubled",doubled},{"exited",exited},{"recalled",recalled},{"manualLoop",manualLoop},{"mixerUnity",mixerUnity},{"viewOptions",viewOptions},{"viewSaved",viewSaved},{"controllerLayout",controllerLayout},{"compactLayout",compactLayout},{"customLayout",customLayout},{"viewReset",viewReset},{"waveformZoom",waveformZoom},{"pairAB",pairAB},{"pairCD",pairCD},{"pairToSingle",pairToSingle},{"pairToFour",pairToFour},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
                 {"performanceReadings",syzygy::object({{"offline",offlineReadings},{"measured",numericReadings},{"reconnecting",recoveringReadings}})}}));
             if(!pass)setApplicationReturnValue(1);quit();return;
         }

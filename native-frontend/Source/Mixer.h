@@ -1,6 +1,7 @@
 #pragma once
 #include "EngineFileHost.h"
 #include "../Engine/Crossfader.h"
+#include <tuple>
 #include <juce_gui_extra/juce_gui_extra.h>
 namespace syzygy {
 class LevelMeter final : public juce::Component {
@@ -9,22 +10,34 @@ public:
     void update(double peak){const auto now=juce::Time::getMillisecondCounterHiRes();const auto dt=last>0?(now-last)/1000:1;last=now;
         const auto next=juce::jlimit(0.0,2.0,std::max(std::isfinite(peak)?peak:0,level*std::exp(-dt*7)));
         if(std::abs(next-level)>.0002){level=next;repaint();}}
-    void paint(juce::Graphics& g)override{const auto r=getLocalBounds().toFloat();g.setColour(juce::Colour(0xff080a0c));g.fillRoundedRectangle(r,2);
-        const auto amount=static_cast<float>(juce::jlimit(0.0,1.0,(20*std::log10(std::max(level,.001))+60)/60));
-        auto lane=r.reduced(1);
+    void reset(){level=0;last=0;repaint();}
+    float normalized() const noexcept {
+        return static_cast<float>(juce::jlimit(0.0,1.0,(20*std::log10(std::max(level,.001))+60)/60));
+    }
+    void paint(juce::Graphics& g)override{
+        const auto lane=getLocalBounds().toFloat().reduced(1);
+        if(lane.isEmpty())return;
+        g.setColour(juce::Colour(0xff282a2b));g.fillRoundedRectangle(lane,2);
         const bool horizontal=lane.getWidth()>lane.getHeight();
-        const float length=horizontal?lane.getWidth():lane.getHeight();
-        const int count=juce::jlimit(1,20,static_cast<int>(length/4));
-        const float step=length/static_cast<float>(count);
-        for(int i=0;i<count;++i){
-            const auto mark=horizontal?juce::Rectangle<float>{lane.getX()+i*step,lane.getY(),step-1,lane.getHeight()}
-                :juce::Rectangle<float>{lane.getX(),lane.getBottom()-(i+1)*step,lane.getWidth(),step-1};
-            const float threshold=static_cast<float>(i+1)/count;
-            g.setColour(threshold>amount?juce::Colour(0xff26292a):threshold>.94f?juce::Colour(0xfffa6256)
-                         :threshold>.80f?juce::Colour(0xffecc35d):juce::Colour(0xff54cf91));
-            g.fillRect(mark);
-        }}
+        const auto from=horizontal?lane.getTopLeft():lane.getBottomLeft();
+        const auto to=horizontal?lane.getTopRight():lane.getTopLeft();
+        juce::ColourGradient gradient(juce::Colour(0xff45bf83),from,juce::Colour(0xfffa6256),to,false);
+        gradient.addColour(.80,juce::Colour(0xff78d895));
+        gradient.addColour(.91,juce::Colour(0xffecc35d));
+        g.setGradientFill(gradient);
+        auto fill=lane;
+        if(horizontal)fill.setWidth(fill.getWidth()*normalized());
+        else fill.removeFromTop(fill.getHeight()*(1-normalized()));
+        g.fillRoundedRectangle(fill,2);
+    }
 };
+inline void applyKnobSignal(juce::Slider& knob,const LevelMeter& meter){
+    const int percent=juce::roundToInt(meter.normalized()*100);
+    auto& properties=knob.getProperties();
+    if(properties["signalLevel"]==juce::var(percent))return;
+    properties.set("signalLevel",percent);
+    knob.repaint();
+}
 inline void rotary(juce::Slider& s,double neutral=.5){s.setSliderStyle(juce::Slider::RotaryVerticalDrag);s.setRange(0,1,.001);s.setValue(neutral,juce::dontSendNotification);
     s.setRotaryParameters(juce::MathConstants<float>::pi*1.25f,juce::MathConstants<float>::pi*2.75f,true);
     s.setTextBoxStyle(juce::Slider::NoTextBox,false,0,0);s.setDoubleClickReturnValue(true,neutral);}
@@ -38,7 +51,7 @@ public:
     std::function<void()> cueChanged;
     MixerChannel(){for(auto* c:std::initializer_list<juce::Component*>{&trim,&hi,&mid,&low,&filter,&fader,&cue,&meter,&name,&levelLabel,&trimLabel,&hiLabel,&midLabel,&lowLabel,&filterLabel})addAndMakeVisible(c);
         for(auto* s:{&trim,&hi,&mid,&low,&filter})rotary(*s);
-        rotary(fader,.7);fader.setDoubleClickReturnValue(true,1);fader.setTitle("Channel level");
+        rotary(fader,1);fader.setTitle("Channel level");
         const auto bind=[this](juce::Slider& s,const char* key){s.onValueChange=[this,&s,key]{if(changed)changed(key,s.getValue());};};
         bind(trim,"trim");bind(hi,"eqHi");bind(mid,"eqMidHi");bind(low,"eqLo");bind(filter,"color");bind(fader,"fader");
         cue.setClickingTogglesState(true);cue.setColour(juce::TextButton::buttonOnColourId,juce::Colour(0xff318d8b));
@@ -51,10 +64,16 @@ public:
         hi.setTooltip("High EQ; double-click for neutral");mid.setTooltip("Mid EQ; double-click for neutral");low.setTooltip("Low EQ; double-click for neutral");}
     void identify(int index){const juce::Colour colors[]{juce::Colour(0xffe95049),juce::Colour(0xffe6c94c),juce::Colour(0xff58b6d2),juce::Colour(0xffa788cf)};
         name.setText("CHANNEL "+juce::String(index+1)+" / "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+index)),juce::dontSendNotification);
-        name.setColour(juce::Label::textColourId,colors[index]);for(auto* s:{&trim,&hi,&mid,&low,&filter,&fader})s->setColour(juce::Slider::rotarySliderFillColourId,colors[index]);}
+        name.setColour(juce::Label::textColourId,colors[index]);for(auto* s:{&trim,&filter,&fader})s->setColour(juce::Slider::rotarySliderFillColourId,colors[index]);
+        cue.setColour(juce::TextButton::buttonOnColourId,colors[index].darker(.65f));
+        for(const auto& [band,label,color]:std::initializer_list<std::tuple<juce::Slider*,juce::Label*,juce::uint32>>{
+            {&hi,&hiLabel,0xff78caff},{&mid,&midLabel,0xffe7bf60},{&low,&lowLabel,0xffed826d}}){
+            band->setColour(juce::Slider::rotarySliderFillColourId,juce::Colour(color));
+            label->setColour(juce::Label::textColourId,juce::Colour(color));
+        }}
     void paint(juce::Graphics& g)override{
         g.fillAll(juce::Colour(0xff141516));
-        const auto controls=getLocalBounds().withHeight(cue.getBottom()+5).toFloat().reduced(1);
+        const auto controls=getLocalBounds().withHeight(filter.getBottom()+5).toFloat().reduced(1);
         g.setColour(juce::Colour(0xff1c1d1f));g.fillRect(controls);
         const auto mark=controls.reduced(10.f,0.f).withHeight(1.f).translated(0,4.f);
         g.setColour(name.findColour(juce::Label::textColourId).withAlpha(.9f));
@@ -62,7 +81,8 @@ public:
     }
     void resized()override{auto r=getLocalBounds().reduced(7);name.setBounds(r.removeFromTop(17));
         const int cueHeight=getHeight()<200?20:22;
-        const int beforeCue=r.getHeight()-cueHeight;
+        cue.setBounds(r.removeFromTop(cueHeight));
+        const int beforeCue=r.getHeight();
         const int knobRow=juce::jlimit(26,64,beforeCue/4);
         auto level=r.removeFromTop(juce::jlimit(0,116,beforeCue-2*knobRow));
         auto meterArea=level.removeFromRight(10);
@@ -74,7 +94,7 @@ public:
         const auto pair=[](juce::Rectangle<int> area,juce::Label& label,juce::Slider& slider){label.setBounds(area.removeFromTop(11));slider.setBounds(area);};
         auto eq=r.removeFromTop(knobRow);const auto third=eq.getWidth()/3;pair(eq.removeFromLeft(third),hiLabel,hi);pair(eq.removeFromLeft(third),midLabel,mid);pair(eq,lowLabel,low);
         auto tone=r.removeFromTop(knobRow);pair(tone.removeFromLeft(tone.getWidth()/2),trimLabel,trim);pair(tone,filterLabel,filter);
-        cue.setBounds(r.removeFromTop(cueHeight));}
+    }
 };
 class CrossfaderControls final : public juce::Component {
     juce::Label label;
