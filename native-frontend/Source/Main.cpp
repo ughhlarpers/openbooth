@@ -419,8 +419,8 @@ public:
         for(size_t i=0;i<syzygy::themeSwatches.size();++i){
             const auto role=static_cast<R>(i);
             const auto id=syzygy::themeColourId(role);
-            const bool cue=role>=R::cueA&&role<=R::cueH;
-            if(cue&&!appearance.active()[i])setColour(id,Colours::transparentBlack);
+            const bool importedTint=role==R::importedWaveTint||(role>=R::cueA&&role<=R::cueH);
+            if(importedTint&&!appearance.active()[i])setColour(id,Colours::transparentBlack);
             else setColour(id,c(role));
         }
         accent=c(R::accent);
@@ -3151,6 +3151,10 @@ public:
                 if(appearance.light!=light){appearance.light=light;appearanceChanged();}
             };
             panel.selectTheme=[this](const syzygy::NamedTheme& theme){applyNamedTheme(theme);};
+            panel.selectWaveform=[this](size_t index){
+                syzygy::applyWaveformPreset(appearance,index);
+                appearanceChanged();
+            };
             panel.saveTheme=[this]{
                 auto& editor=*appearanceWindow->panel;
                 try{
@@ -6407,6 +6411,15 @@ public:
             const auto savedThemes=syzygy::loadSavedThemes();
             themesPass&=savedThemes.size()==1&&savedThemes.front().name=="Booth fixture"
                 &&appearancePanel.themes.getNumItems()==static_cast<int>(syzygy::themePresets.size()+1);
+            const auto deckColourBefore=syzygy::themeColour(*booth,Theme::deckA);
+            const auto previousWaveMid=syzygy::themeColour(*booth,Theme::waveMid);
+            const auto lightPaletteBefore=booth->appearance.overrides[1];
+            appearancePanel.waveforms.setSelectedId(3,dontSendNotification);
+            appearancePanel.waveforms.onChange();
+            themesPass&=syzygy::themeColour(*booth,Theme::waveMid)!=previousWaveMid
+                &&syzygy::themeColour(*booth,Theme::deckA)==deckColourBefore
+                &&!syzygy::themeColour(*booth,Theme::importedWaveTint).isTransparent()
+                &&booth->appearance.overrides[1]==lightPaletteBefore;
             const auto sharedTheme=booth->currentTheme("Booth fixture");
             syzygy::writeTheme(themePath,sharedTheme);
             const auto importedTheme=syzygy::readTheme(themePath);
@@ -6415,6 +6428,11 @@ public:
                 &&importedTheme.appearance.overrides==sharedTheme.appearance.overrides;
             booth->applyNamedTheme(importedTheme);
             themesPass&=booth->appearance.overrides==sharedTheme.appearance.overrides;
+            appearancePanel.waveforms.setSelectedId(1,dontSendNotification);
+            appearancePanel.waveforms.onChange();
+            themesPass&=syzygy::themeColour(*booth,Theme::waveMid)==previousWaveMid
+                &&syzygy::themeColour(*booth,Theme::importedWaveTint).isTransparent();
+            booth->applyNamedTheme(importedTheme);
             const auto invalidTheme=out.getSiblingFile("invalid.openbooththeme");
             invalidTheme.replaceWithText("{\"format\":\"openbooth-theme\",\"version\":2}");
             bool invalidRejected=false;

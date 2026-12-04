@@ -56,6 +56,38 @@ inline NamedTheme makeThemePreset(size_t index){
     return theme;
 }
 
+struct WaveformPreset {
+    const char* name;
+    std::array<juce::uint32,3> dark, light;
+};
+inline constexpr std::array<WaveformPreset,6> waveformPresets{{
+    {"Classic",{},{}},
+    {"Ocean",{0xff127bdf,0xff1ddbb6,0xffd3f6ff},{0xff14499e,0xff007968,0xff477595}},
+    {"Ember",{0xffd44639,0xffffae41,0xffffefb2},{0xffa52526,0xffa55a0b,0xff755138}},
+    {"Aurora",{0xff754ce0,0xffed65b4,0xff91ffdc},{0xff592ea1,0xff9c2366,0xff0b735d}},
+    {"Spectrum",{0xff328df8,0xffedbb43,0xffef6f95},{0xff1e5195,0xff8b5500,0xff9a3655}},
+    {"Monochrome",{0xff89939d,0xffc4ccd4,0xfff4f7fa},{0xff465264,0xff5d6877,0xff253242}}
+}};
+
+inline void applyWaveformPreset(BoothAppearance& appearance,size_t index){
+    auto& palette=appearance.active();
+    const auto first=static_cast<size_t>(ThemeRole::waveLow);
+    constexpr auto imported=static_cast<size_t>(ThemeRole::importedWaveTint);
+    if(index==0){
+        std::fill_n(palette.begin()+first,7,0u);
+        palette[imported]=0;
+        return;
+    }
+    const auto& preset=waveformPresets[index];
+    const auto& triplet=appearance.light?preset.light:preset.dark;
+    const juce::Colour low(triplet[0]),mid(triplet[1]),high(triplet[2]);
+    const std::array colors{low,mid,high,low.interpolatedWith(mid,.5f),
+        low.interpolatedWith(high,.5f),mid.interpolatedWith(high,.5f),
+        mid.interpolatedWith(high,.66f).interpolatedWith(low,.25f)};
+    for(size_t i=0;i<colors.size();++i)palette[first+i]=colors[i].getARGB();
+    palette[imported]=mid.getARGB();
+}
+
 inline constexpr size_t maxSavedThemes=64;
 inline juce::File themesFolder(){return boothAppearanceFile().getSiblingFile("themes");}
 
@@ -78,7 +110,8 @@ inline NamedTheme readTheme(const juce::File& file){
     for(size_t mode=0;mode<result.appearance.overrides.size();++mode){
         const auto encoded=data[mode==0?"darkColors":"lightColors"];
         const auto* colours=encoded.getArray();
-        if(!colours||colours->size()!=static_cast<int>(themeSwatches.size()))
+        if(!colours||colours->size()<static_cast<int>(ThemeRole::importedWaveTint)
+            ||colours->size()>static_cast<int>(themeSwatches.size()))
             throw std::runtime_error("The theme is missing palette colors");
         for(int i=0;i<colours->size();++i){
             const auto& value=colours->getReference(i);

@@ -7,11 +7,12 @@ class AppearancePanel final : public juce::Component, private juce::ChangeListen
 public:
     juce::TextButton dark{"Dark"}, light{"Light"}, resetColour{"Reset color"}, resetTheme{"Reset theme"};
     juce::TextButton save{"Save theme"}, importFile{"Import"}, exportFile{"Export"};
-    juce::ComboBox themes, role;
+    juce::ComboBox themes, waveforms, role;
     juce::TextEditor name;
     juce::Label status;
     std::function<void(const NamedTheme&)> selectTheme;
     std::function<void()> saveTheme, importTheme, exportTheme;
+    std::function<void(size_t)> selectWaveform;
     juce::ColourSelector picker{juce::ColourSelector::showColourAtTop|juce::ColourSelector::showSliders|juce::ColourSelector::showColourspace};
     std::function<void(bool)> switchMode;
     std::function<void(ThemeRole,juce::Colour)> editColour;
@@ -20,7 +21,7 @@ public:
     std::function<juce::Colour(ThemeRole)> currentColour;
 
     AppearancePanel(){
-        for(auto* child:std::initializer_list<juce::Component*>{&dark,&light,&themes,&name,&save,&importFile,&exportFile,&status,&role,&picker,&resetColour,&resetTheme})
+        for(auto* child:std::initializer_list<juce::Component*>{&dark,&light,&themes,&name,&save,&importFile,&exportFile,&status,&waveforms,&role,&picker,&resetColour,&resetTheme})
             addAndMakeVisible(child);
         themes.setTitle("Theme presets and saved themes");
         themes.setTextWhenNothingSelected("Choose a preset or saved theme");
@@ -39,6 +40,18 @@ public:
         importFile.onClick=[this]{if(importTheme)importTheme();};
         exportFile.onClick=[this]{if(exportTheme)exportTheme();};
         reloadThemes();
+        waveforms.setTitle("Waveform color presets");
+        waveforms.setTextWhenNothingSelected("Choose a waveform palette");
+        for(size_t i=0;i<waveformPresets.size();++i)
+            waveforms.addItem(waveformPresets[i].name,static_cast<int>(i)+1);
+        waveforms.onChange=[this]{
+            const int id=waveforms.getSelectedId();
+            if(id<=0||!selectWaveform)return;
+            const auto index=static_cast<size_t>(id-1);
+            selectWaveform(index);
+            status.setText("Waveforms: "+juce::String(waveformPresets[index].name),juce::dontSendNotification);
+            waveforms.setSelectedId(0,juce::dontSendNotification);
+        };
         role.setTitle("Color to customize");
         for(size_t i=0;i<themeSwatches.size();++i)role.addItem(themeSwatches[i].name,static_cast<int>(i)+1);
         role.setSelectedId(1,juce::dontSendNotification);
@@ -48,7 +61,7 @@ public:
         resetColour.onClick=[this]{if(clearColour)clearColour(selectedRole());};
         resetTheme.onClick=[this]{if(clearTheme)clearTheme();};
         picker.addChangeListener(this);
-        setSize(416,548);
+        setSize(416,578);
     }
     ~AppearancePanel() override { picker.removeChangeListener(this); }
 
@@ -88,6 +101,8 @@ public:
         save.setBounds(actions.removeFromRight(85).reduced(2,0));
         name.setBounds(actions.reduced(2,0));
         status.setBounds(area.removeFromTop(23));
+        waveforms.setBounds(area.removeFromTop(28));
+        area.removeFromTop(6);
         role.setBounds(area.removeFromTop(30));
         area.removeFromTop(8);
         auto buttons=area.removeFromBottom(32);
@@ -110,7 +125,7 @@ public:
     AppearancePanel* panel=new AppearancePanel;
     AppearanceWindow():DocumentWindow("OpenBooth Appearance",juce::Colour(0xff17191b),DocumentWindow::closeButton){
         setContentOwned(panel,true);
-        centreWithSize(416,548);
+        centreWithSize(416,578);
     }
     void closeButtonPressed() override {setVisible(false);}
 };

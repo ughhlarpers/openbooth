@@ -243,12 +243,15 @@ private:
         const float amplitude = getHeight() * .47f;
         std::array<juce::Path, 7> paths;
         if(bands.empty()){
+            const auto tintId=themeColourId(ThemeRole::importedWaveTint);
+            const auto& look=getLookAndFeel();
+            const auto tint=look.isColourSpecified(tintId)?look.findColour(tintId):juce::Colours::transparentBlack;
             for(int x=0;x<width;x+=stride){const int next=std::min(width,x+stride);const auto left=(start+x*span/width)*150,right=(start+next*span/width)*150;
                 int height=0,color=0;
                 for(int i=std::max(0,static_cast<int>(std::floor(left)));i<std::min(static_cast<int>(rgb.size()/2),static_cast<int>(std::ceil(right)));++i){
                     const int word=rgb[static_cast<size_t>(i*2)]*256+rgb[static_cast<size_t>(i*2+1)],h=(word>>2)&31;
                     if(h>height){height=h;color=((word>>13)<<6)|(((word>>10)&7)<<3)|((word>>7)&7);}}
-                if(height>0){const auto h=std::max(1.f,height/31.f*amplitude);g.setColour(juce::Colour::fromRGB(static_cast<juce::uint8>((color>>6)*36),static_cast<juce::uint8>(((color>>3)&7)*36),static_cast<juce::uint8>(std::min(255,40+(color&7)*32))));
+                if(height>0){const auto h=std::max(1.f,height/31.f*amplitude);g.setColour(tint.isTransparent()?juce::Colour::fromRGB(static_cast<juce::uint8>((color>>6)*36),static_cast<juce::uint8>(((color>>3)&7)*36),static_cast<juce::uint8>(std::min(255,40+(color&7)*32))):tint);
                     g.fillRect(static_cast<float>(x),getHeight()*.5f-h,static_cast<float>(next-x),h*2);}
             }
         }else{

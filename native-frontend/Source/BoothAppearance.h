@@ -9,7 +9,7 @@ enum class ThemeRole {
     waveLow, waveMid, waveHigh, waveLowMid, waveLowHigh, waveMidHigh, waveAll,
     deckA, deckB, deckC, deckD, meterLow, meterHigh, warning, clip,
     cueA, cueB, cueC, cueD, cueE, cueF, cueG, cueH,
-    key1, key2, key3, key4, key5, key6, key7, key8, key9, key10, key11, key12, count
+    key1, key2, key3, key4, key5, key6, key7, key8, key9, key10, key11, key12, importedWaveTint, count
 };
 
 struct ThemeSwatch { const char* name; juce::uint32 dark, light; };
@@ -40,7 +40,8 @@ inline constexpr std::array<ThemeSwatch,static_cast<size_t>(ThemeRole::count)> t
     {"Camelot 5",0xfff5ae8a,0xff8f421d}, {"Camelot 6",0xfffa8d95,0xffa0283c},
     {"Camelot 7",0xffee8ab4,0xff922958}, {"Camelot 8",0xffd58de0,0xff723587},
     {"Camelot 9",0xffbc97f5,0xff5d4194}, {"Camelot 10",0xffaaadf7,0xff3d4e9a},
-    {"Camelot 11",0xff93caf9,0xff195c96}, {"Camelot 12",0xff83eaf0,0xff0b6573}
+    {"Camelot 11",0xff93caf9,0xff195c96}, {"Camelot 12",0xff83eaf0,0xff0b6573},
+    {"Imported RGB waveform tint",0xff76a9ff,0xff195c96}
 }};
 
 inline int themeColourId(ThemeRole role) noexcept { return 0x29a0000 + static_cast<int>(role); }
