@@ -1009,6 +1009,134 @@ struct MidiInputTests {
                   reloaded.name=="Saved rename"&&reloaded.layered&&reloaded.bindings.size()==1
                   &&edits.router.name==reloaded.name&&edits.router.layered);
         }
+        {
+            const auto makeLearnPanel=[&](const char* profileName){
+                auto made=std::make_unique<MidiPanel>();
+                made->profileFile=MidiPanel::profileDirectory().getChildFile(profileName);
+                made->profileFile.deleteFile();
+                made->router.bindings.clear();
+                made->router.name="Learn pickup test";
+                made->router.layers={0,1};
+                juce::Array<juce::MidiDeviceInfo> learnDevices;
+                learnDevices.add({"Learn Controller","learn"});
+                made->setDeviceChoices(learnDevices);
+                made->ports.push_back(std::make_unique<MidiPanel::InputPort>(*made,"learn"));
+                made->device.setSelectedId(1,juce::dontSendNotification);
+                made->device.onChange();
+                return made;
+            };
+            {
+                std::vector<MidiRouter::Event> events;
+                double live=.5;
+                auto learnPanel=makeLearnPanel("learn-pickup-inverted.json");
+                learnPanel->router.pickupPosition=[&](const juce::String&){return live;};
+                learnPanel->router.emit=[&](const auto& event){events.push_back(event);if(event.kind=="abs")live=event.value;};
+                learnPanel->invert.setToggleState(true,juce::dontSendNotification);
+                const auto sendLearn=[&](const MidiPacket& packet){learnPanel->findPort("learn")->enqueue(packet);learnPanel->drain();};
+                check("Inverted CC Learn arms",learnPanel->chooseTarget("mx@djm-a9:ch0.fader"));
+                sendLearn({1,0,7,0});
+                check("Inverted CC Learn arms pickup without applying its value",
+                      learnPanel->router.bindings.size()==1
+                      &&learnPanel->router.bindings[0].invert
+                      &&events.size()==1&&events.back().kind=="pickup"
+                      &&events.back().target=="mx@djm-a9:ch0.fader"&&live==.5);
+                sendLearn({1,0,7,0});
+                check("Inverted CC holds on same-side movement",live==.5&&events.size()==1);
+                sendLearn({1,0,7,127});
+                check("Inverted CC holds through the crossing",
+                      live==.5&&events.size()==2&&events.back().kind=="pickup-complete"
+                      &&events.back().target=="mx@djm-a9:ch0.fader");
+                sendLearn({1,0,7,32});
+                check("Inverted CC applies the next distinct movement",
+                      events.size()==3&&events.back().kind=="abs"
+                      &&events.back().target=="mx@djm-a9:ch0.fader"
+                      &&std::abs(events.back().value-(1.-32./127.))<1e-9
+                      &&std::abs(live-(1.-32./127.))<1e-9);
+                learnPanel->profileFile.deleteFile();
+            }
+            {
+                std::vector<MidiRouter::Event> events;
+                double live=.5;
+                auto learnPanel=makeLearnPanel("learn-pickup-pitch.json");
+                learnPanel->router.pickupPosition=[&](const juce::String&){return live;};
+                learnPanel->router.emit=[&](const auto& event){events.push_back(event);if(event.kind=="abs")live=event.value;};
+                const auto sendLearn=[&](const MidiPacket& packet){learnPanel->findPort("learn")->enqueue(packet);learnPanel->drain();};
+                check("Pitch-bend Learn arms",learnPanel->chooseTarget("d0@cdj-3000x:tempo"));
+                sendLearn({2,0,0,16383});
+                check("Pitch-bend Learn arms pickup without applying its value",
+                      learnPanel->router.bindings.size()==1
+                      &&learnPanel->router.bindings[0].source.type==2
+                      &&events.size()==1&&events.back().kind=="pickup"
+                      &&events.back().target=="d0@cdj-3000x:tempo"&&live==.5);
+                sendLearn({2,0,0,0});
+                check("Pitch bend holds through the crossing",
+                      live==.5&&events.size()==2&&events.back().kind=="pickup-complete"
+                      &&events.back().target=="d0@cdj-3000x:tempo");
+                sendLearn({2,0,0,4000});
+                check("Pitch bend applies the next distinct movement",
+                      events.size()==3&&events.back().kind=="abs"
+                      &&events.back().target=="d0@cdj-3000x:tempo"
+                      &&std::abs(events.back().value-4000./16383.)<1e-9
+                      &&std::abs(live-4000./16383.)<1e-9);
+                learnPanel->profileFile.deleteFile();
+            }
+            {
+                std::vector<MidiRouter::Event> events;
+                double live0=.5,live2=.5;
+                auto learnPanel=makeLearnPanel("learn-pickup-bank.json");
+                learnPanel->router.layered=true;
+                learnPanel->router.pickupPosition=[&](const juce::String& target){
+                    if(target=="mx@djm-a9:ch0.fader")return live0;
+                    if(target=="mx@djm-a9:ch2.fader")return live2;
+                    return .5;
+                };
+                learnPanel->router.emit=[&](const auto& event){
+                    events.push_back(event);
+                    if(event.kind=="abs"){
+                        if(event.target=="mx@djm-a9:ch0.fader")live0=event.value;
+                        else if(event.target=="mx@djm-a9:ch2.fader")live2=event.value;
+                    }
+                };
+                const auto sendLearn=[&](const MidiPacket& packet){learnPanel->findPort("learn")->enqueue(packet);learnPanel->drain();};
+                check("Banked CC Learn arms",learnPanel->chooseTarget("mx@djm-a9:ch0.fader"));
+                sendLearn({1,0,7,0});
+                check("Banked CC Learn arms pickup on the current deck",
+                      learnPanel->router.bindings.size()==1
+                      &&events.size()==1&&events.back().kind=="pickup"
+                      &&events.back().target=="mx@djm-a9:ch0.fader"&&live0==.5&&live2==.5);
+                sendLearn({1,0,7,0});
+                learnPanel->router.switchBank("left");
+                check("Bank switch clears the pending sample without moving either deck",
+                      learnPanel->router.layers==std::array<int,2>{2,1}
+                      &&events.size()==1&&events[0].kind=="pickup"
+                      &&events[0].target=="mx@djm-a9:ch0.fader"&&live0==.5&&live2==.5);
+                sendLearn({1,0,7,127});
+                check("Banked CC waits on the new deck",
+                      live0==.5&&live2==.5&&events.size()==2
+                      &&events[1].kind=="pickup"&&events[1].target=="mx@djm-a9:ch2.fader");
+                sendLearn({1,0,7,127});
+                check("Banked CC holds on same-side movement",
+                      live0==.5&&live2==.5&&events.size()==2
+                      &&events[1].kind=="pickup"&&events[1].target=="mx@djm-a9:ch2.fader");
+                sendLearn({1,0,7,0});
+                check("Banked CC holds through the crossing",
+                      live0==.5&&live2==.5&&events.size()==3
+                      &&events[2].kind=="pickup-complete"&&events[2].target=="mx@djm-a9:ch2.fader");
+                sendLearn({1,0,7,32});
+                check("Banked CC applies the next distinct movement to the new deck only",
+                      live0==.5&&std::abs(live2-32./127.)<1e-9&&events.size()==4
+                      &&events[0].kind=="pickup"&&events[0].target=="mx@djm-a9:ch0.fader"
+                      &&events[1].kind=="pickup"&&events[1].target=="mx@djm-a9:ch2.fader"
+                      &&events[2].kind=="pickup-complete"&&events[2].target=="mx@djm-a9:ch2.fader"
+                      &&events[3].kind=="abs"&&events[3].target=="mx@djm-a9:ch2.fader"
+                      &&std::abs(events[3].value-32./127.)<1e-9
+                      &&std::none_of(events.begin(),events.end(),[](const auto& event){
+                          return event.kind=="abs"&&event.target=="mx@djm-a9:ch0.fader";
+                      }));
+                learnPanel->profileFile.deleteFile();
+            }
+        }
+
         return object({{"status",passed?"PASS":"FAIL"},{"checks",checks},{"capture",report},{"audioDeviceOpened",false},{"midiDeviceOpened",false}});
     }
 };
