@@ -894,7 +894,12 @@ public:
     TextButton fxButton{"FX"};
     bool fxOpen=false;
     double lastFxBpm=0;
-    juce::int64 manualFxOrigin=0;
+    struct FxGridAnchor {
+        juce::int64 nativeAt;
+        double phase,beatsPerSecond;
+        double phaseAt(juce::int64 now) const {return phase+(now-nativeAt)*1e-9*beatsPerSecond;}
+    };
+    std::optional<FxGridAnchor> lastFxGrid;
     std::map<String,double> fxParameters,roomFxAtStart;
     var fxGridObservation;
     int lastFxSource=0;
@@ -2062,13 +2067,32 @@ public:
         const auto bpm=d.grid.value.tempoAt(trackPosition)*std::abs(d.playbackRate);
         fx.updateTempo(bpm>0?bpm:120);
     }
-    void sendFxGrid(std::optional<double> targetPosition={}){if(!audioReady||(sharedTrackMode()&&!shared->clock.synced()))return;const auto i=static_cast<size_t>(jlimit(0,3,fx.source.getSelectedId()-1));const auto& d=decks[i];
+    void sendFxGrid(std::optional<double> targetPosition={}){
+        const bool inRoom=sharedTrackMode();
+        if(!audioReady||(inRoom&&!shared->clock.synced()))return;
+        const auto i=static_cast<size_t>(jlimit(0,3,fx.source.getSelectedId()-1));
+        const auto& d=decks[i];
         const auto trackPosition=targetPosition?*targetPosition:position(i);
         updateAutomaticFxTempo(i,trackPosition);
-        const auto bpm=fx.effectiveBpm();if(!manualFxOrigin)manualFxOrigin=engine.nowNs();double phase=fx.automatic.getToggleState()&&d.grid.value.bpm>0?d.grid.value.beatAt(trackPosition):(engine.nowNs()-manualFxOrigin)*1e-9*bpm/60;
-        if(sharedTrackMode()&&(!fx.automatic.getToggleState()||d.grid.value.bpm<=0)){const auto manual=shared->journal.winner("fx.bpm"),automatic=shared->journal.winner("fx.automatic");const double origin=std::max(static_cast<double>(manual["at"]),static_cast<double>(automatic["at"]));phase=(shared->now()-origin)*1e-3*bpm/60;}
+        const auto bpm=fx.effectiveBpm();
+        const auto bps=bpm/60;
+        const auto gridAt=engine.nowNs();
+        const auto sessionAt=inRoom?shared->now():0.;
+        // Start the new rate at the beat already reached on the native clock.
+        double phase=lastFxGrid?lastFxGrid->phaseAt(gridAt):0.;
+        if(fx.automatic.getToggleState()&&d.grid.value.bpm>0){
+            phase=d.grid.value.beatAt(trackPosition);
+        }else if(inRoom){
+            const auto manual=shared->journal.winner("fx.bpm"),automatic=shared->journal.winner("fx.automatic");
+            const auto origin=std::max(static_cast<double>(manual["at"]),static_cast<double>(automatic["at"]));
+            phase=(sessionAt-origin)*1e-3*bps;
+        }
         for(int stripIndex=0;stripIndex<4;++stripIndex){const auto node="strip"+String(stripIndex),key=node+":beatMs";const double beatMs=jlimit(50.,3000.,60000/std::max(20.,bpm));if(!fxParameters.count(key)||fxParameters[key]!=beatMs){fxParameters[key]=beatMs;engine.command(syzygy::mixerParam(node,"beatMs",beatMs));}}
-        const auto gridAt=engine.nowNs();fxGridObservation=syzygy::object({{"phase",phase},{"bps",bpm/60},{"sessionAt",sharedTrackMode()?shared->now():0.},{"nativeAt",gridAt}});engine.command(syzygy::object({{"t","grid"},{"phase",phase},{"bps",bpm/60},{"at_ns",gridAt}}));lastFxBpm=bpm;lastFxSource=fx.source.getSelectedId();lastFxAutomatic=fx.automatic.getToggleState();fxGridSent=true;}
+        engine.command(syzygy::object({{"t","grid"},{"phase",phase},{"bps",bps},{"at_ns",gridAt}}));
+        lastFxGrid=FxGridAnchor{gridAt,phase,bps};
+        fxGridObservation=syzygy::object({{"phase",phase},{"bps",bps},{"sessionAt",sessionAt},{"nativeAt",gridAt}});
+        lastFxBpm=bpm;lastFxSource=fx.source.getSelectedId();lastFxAutomatic=fx.automatic.getToggleState();fxGridSent=true;
+    }
     void applyFx(){const auto i=static_cast<size_t>(jlimit(0,3,fx.source.getSelectedId()-1));updateAutomaticFxTempo(i,decks[i].wave.position);
         if(!audioReady||!engine.running())return;
         const auto sendChanged=[this](String node,String name,double value,bool smoothing=false){const auto key=node+":"+name;const auto old=fxParameters.find(key);if(old!=fxParameters.end()&&old->second==value)return;fxParameters[key]=value;
@@ -2372,7 +2396,7 @@ public:
     void timerCallback()override{if(shared)shared->clock.audioLive=std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.playing;});const auto s=engine.snapshot();if(!s.error.isEmpty()){const auto error=s.error;if(recording||(recordOpening&&!recordStopRequested)){recordingSourceInterrupted=true;engine.recorder.sourceFailed();}stopAudio();showAudioOutputFailure(error);return;}
         if(!audioReady&&Time::getMillisecondCounterHiRes()-audioStarted>6000){stopAudio();showAudioOutputFailure("Native audio did not answer within six seconds");return;}
         if(s.ready&&!audioReady){if(routing.getSelectedId()==2&&s.channels<4){stopAudio();showAudioOutputFailure("Private CUE requires at least four output channels; this endpoint exposes "+String(s.channels)+". Choose Stereo output or a capable output device.");return;}
-            fxParameters.clear();fxGridSent=false;manualFxOrigin=0;audioReady=true;refreshAudioSummary();refreshRecordingStatus();outputDevice.setEnabled(false);routing.setEnabled(false);refreshDevice.setEnabled(false);status.setText("Native output: "+s.device,dontSendNotification);
+            fxParameters.clear();fxGridSent=false;lastFxGrid.reset();audioReady=true;refreshAudioSummary();refreshRecordingStatus();outputDevice.setEnabled(false);routing.setEnabled(false);refreshDevice.setEnabled(false);status.setText("Native output: "+s.device,dontSendNotification);
             if(silentLiveCheck)engine.send(syzygy::object({{"t","mute"},{"on",true}}));
             for(const auto* node:{"hold","mainOut","masterDry","monitorGain","talkOver"})engine.send(syzygy::object({{"t","param"},{"node",node},{"name","gain"},{"op","value"},{"value",silentLiveCheck&&(String(node)=="hold"||String(node)=="mainOut")?0:1}}));
             // Live channel strips default to closed faders. Deck gain alone
@@ -4737,7 +4761,25 @@ public:
         }
         if(args.size()==2&&args[0]=="--fx-controls-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();booth->startSimulation(out.withFileExtension("ipc.json"));const auto started=Time::getMillisecondCounterHiRes();testTimer=std::make_unique<CallbackTimer>();
-            testTimer->action=[this,booth,out,started]{if(booth->audioReady){auto& f=booth->fx;
+            testTimer->action=[this,booth,out,started,beforeTempoEdit=var{},tempoEditStart=0.]() mutable {
+                if(booth->audioReady){auto& f=booth->fx;
+                if(beforeTempoEdit.isVoid()){
+                    f.automatic.setToggleState(false,dontSendNotification);
+                    f.automatic.onClick();
+                    beforeTempoEdit=booth->fxGridObservation;
+                    tempoEditStart=Time::getMillisecondCounterHiRes();
+                    return;
+                }
+                if(Time::getMillisecondCounterHiRes()-tempoEditStart<300)return;
+                f.bpm.setValue(160,sendNotificationSync);
+                const auto afterTempoEdit=booth->fxGridObservation;
+                const auto elapsed=(static_cast<int64>(afterTempoEdit["nativeAt"])-static_cast<int64>(beforeTempoEdit["nativeAt"]))*1e-9;
+                const auto expectedPhase=static_cast<double>(beforeTempoEdit["phase"])+elapsed*static_cast<double>(beforeTempoEdit["bps"]);
+                const auto tempoEditPhaseError=std::abs(static_cast<double>(afterTempoEdit["phase"])-expectedPhase);
+                const bool manualPhaseContinuous=elapsed>=.25&&std::abs(static_cast<double>(afterTempoEdit["bps"])-160./60)<1e-9
+                    &&tempoEditPhaseError<.001;
+                f.automatic.setToggleState(true,dontSendNotification);
+                f.automatic.onClick();
                 f.effect.setSelectedId(1,dontSendNotification);bool ordered=true;for(int i=2;i<=17;++i){f.effect.step(1);ordered&=f.effect.getSelectedId()==i;}f.effect.step(1);ordered&=f.effect.getSelectedId()==17;for(int i=16;i>=1;--i){f.effect.step(-1);ordered&=f.effect.getSelectedId()==i;}f.effect.step(-1);ordered&=f.effect.getSelectedId()==1;
                 syzygy::MidiRouter effectMidi;
                 effectMidi.emit=[booth](const auto& event){booth->midiAction(event);};
@@ -4799,11 +4841,11 @@ public:
                     static_cast<int>(booth->shared->journal.winner("scfx.type")["value"])==0;
                 booth->shared->stop();
                 testTimer->stopTimer();
-                const bool pass=ordered&&fractionalFxEncoder&&directSelectionClearsRemainder&&reversalAtFxLimit&&assignment&&manual&&autoTempo&&pendingBeatReverted&&
+                const bool pass=manualPhaseContinuous&&ordered&&fractionalFxEncoder&&directSelectionClearsRemainder&&reversalAtFxLimit&&assignment&&manual&&autoTempo&&pendingBeatReverted&&
                     pendingColorReverted&&partialStateWins&&readyEditsApply;
                 Timer::callAfterDelay(400,[this,booth,out,pass,ordered,assignment,manual,autoTempo,
-                    fractionalFxEncoder,directSelectionClearsRemainder,reversalAtFxLimit,
-                    pendingBeatReverted,pendingColorReverted,partialStateWins,readyEditsApply]{booth->stopAudio();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"effectOrderAndWheelBounds",ordered},{"fractionalFxEncoder",fractionalFxEncoder},{"directSelectionClearsRemainder",directSelectionClearsRemainder},{"reversalAtFxLimit",reversalAtFxLimit},{"assignmentInterlock",assignment},{"manualBpm",manual},{"automaticTempoFollowsPitch",autoTempo},{"pendingBeatFxKeepsState",pendingBeatReverted},{"pendingColorFxKeepsState",pendingColorReverted},{"partialStateKeepsWinner",partialStateWins},{"readyEditsApply",readyEditsApply}}));if(!pass)setApplicationReturnValue(1);quit();});return;}
+                    fractionalFxEncoder,directSelectionClearsRemainder,reversalAtFxLimit,manualPhaseContinuous,tempoEditPhaseError,
+                    pendingBeatReverted,pendingColorReverted,partialStateWins,readyEditsApply]{booth->stopAudio();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"effectOrderAndWheelBounds",ordered},{"fractionalFxEncoder",fractionalFxEncoder},{"directSelectionClearsRemainder",directSelectionClearsRemainder},{"reversalAtFxLimit",reversalAtFxLimit},{"assignmentInterlock",assignment},{"manualBpm",manual},{"manualPhaseContinuous",manualPhaseContinuous},{"tempoEditPhaseErrorBeats",tempoEditPhaseError},{"automaticTempoFollowsPitch",autoTempo},{"pendingBeatFxKeepsState",pendingBeatReverted},{"pendingColorFxKeepsState",pendingColorReverted},{"partialStateKeepsWinner",partialStateWins},{"readyEditsApply",readyEditsApply}}));if(!pass)setApplicationReturnValue(1);quit();});return;}
                 if(Time::getMillisecondCounterHiRes()-started>8000){booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}};testTimer->startTimer(10);return;
         }
         if(args.size()==2&&args[0]=="--native-fx-audio-test"){
