@@ -125,6 +125,14 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
         ports.back()->input->start();
         return true;
     }
+    template<class Open>
+    bool openInputWithPickup(const juce::MidiDeviceInfo& info,Open open){
+        if(!open(info))return false;
+        // MIDI callbacks only enqueue. Protect the current values before the
+        // message thread drains the new port's first packet.
+        router.armInputPickup(info.identifier,info.identifier==legacyPort);
+        return true;
+    }
     void updateInputWatch(){
         if(ports.empty()&&reconnectInputs.isEmpty())stopTimer();
         else if(!isTimerRunning())startTimer(2000);
@@ -144,6 +152,25 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
             if(reconnectInputs.getReference(i).identifier==id)reconnectInputs.remove(i);
         removePort(id);
         updateInputWatch();
+    }
+    template<class Open>
+    void connectSelectedInput(Open open){
+        const auto id=selectedPort();
+        if(id.isEmpty()){status.setText("Select a MIDI input first",juce::dontSendNotification);return;}
+        if(findPort(id)||wantsReconnect(id)){
+            forgetInput(id);
+            scanDevices();
+            status.setText("Disconnected selected input",juce::dontSendNotification);
+            persistRememberedInputs();
+            return;
+        }
+        const auto info=devices[device.getSelectedItemIndex()];
+        if(!openInputWithPickup(info,open)){status.setText("MIDI input could not open. Check whether another app is using it.",juce::dontSendNotification);return;}
+        if(stableInputId(info))reconnectInputs.add(info);
+        updateInputWatch();
+        refreshSelectedInput();
+        status.setText(juce::String(ports.size())+" inputs connected. Select an input to map or disconnect it.",juce::dontSendNotification);
+        persistRememberedInputs();
     }
     void readRememberedInputs(){
         const auto file=startupInputFile();
@@ -230,12 +257,8 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
             const auto current=deviceInfo(requested.identifier);
             if(current==available.end())choices.add(requested.withName(requested.name+" (waiting for reconnect)"));
             if(findPort(requested.identifier))continue;
-            if(current!=available.end()&&open(*current)){
-                // The callback queues packets. Arm pickup here before their
-                // first message-thread drain so returning axes cannot jump.
-                router.armInputPickup(requested.identifier,requested.identifier==legacyPort);
-                ++restored;
-            }else ++waiting;
+            if(current!=available.end()&&openInputWithPickup(*current,open))++restored;
+            else ++waiting;
         }
         const bool choicesChanged=devices!=choices;
         setDeviceChoices(choices);
@@ -419,24 +442,7 @@ public:
             }
         };
         device.onChange=[this]{cancelLearnIfSelectionChanged();refreshSelectedInput();};
-        connect.onClick=[this]{
-            const auto id=selectedPort();
-            if(id.isEmpty()){status.setText("Select a MIDI input first",juce::dontSendNotification);return;}
-            if(findPort(id)||wantsReconnect(id)){
-                forgetInput(id);
-                scanDevices();
-                status.setText("Disconnected selected input",juce::dontSendNotification);
-                persistRememberedInputs();
-                return;
-            }
-            const auto info=devices[device.getSelectedItemIndex()];
-            if(!openInput(info)){status.setText("MIDI input could not open. Check whether another app is using it.",juce::dontSendNotification);return;}
-            if(stableInputId(info))reconnectInputs.add(info);
-            updateInputWatch();
-            refreshSelectedInput();
-            status.setText(juce::String(ports.size())+" inputs connected. Select an input to map or disconnect it.",juce::dontSendNotification);
-            persistRememberedInputs();
-        };
+        connect.onClick=[this]{connectSelectedInput([this](const auto& info){return openInput(info);});};
         const auto arm=[this](int kind){
             const auto input=selectedPort();
             router.releaseInput(input,input==legacyPort);
