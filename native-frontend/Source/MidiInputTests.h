@@ -537,6 +537,7 @@ struct MidiInputTests {
         check("Learning waits for the selected input",panel.router.bindings.size()==1);
         check("Left CDJ learns PLAY",learn(1,"left","d0@cdj-3000x:play",0,7));
         check("Identical right CDJ bytes learn independent PLAY",learn(2,"right","d1@cdj-3000x:play",0,7));
+        booth.channels[0].fader.setValue(1,juce::sendNotificationSync);
         check("Mixer learns CC on a third port",learn(3,"mixer","mx@djm-a9:ch0.fader",1,7));
         check("Left CUE learns",learn(1,"left","d0@cdj-3000x:cue",0,6));
         check("Right CUE learns",learn(2,"right","d1@cdj-3000x:cue",0,6));
@@ -557,7 +558,8 @@ struct MidiInputTests {
         click("left");
         check("Scoped PLAY overrides the legacy mapping on the same input",a.playing&&b.playing&&a.quantize.getToggleState()==originalQ);
         send("mixer",{1,0,7,48});
-        check("Mixer fader changes while both decks play",std::abs(booth.channels[0].fader.getValue()-48./127)<.001&&a.playing&&b.playing);
+        check("A fader already aligned at learn time responds while both decks play",
+              std::abs(booth.channels[0].fader.getValue()-48./127)<.001&&a.playing&&b.playing);
         click("left");click("right");
         send("right",{0,0,8,127});
         send("right",{1,0,10,2});
@@ -579,6 +581,12 @@ struct MidiInputTests {
         const auto levelBeforeLearn=booth.channels[0].fader.getValue();
         send("mixer",{1,0,7,5});
         check("Learning a mixer mapping preserves the other input and does not move the fader",
+              a.cueHeld&&a.playing&&booth.channels[0].fader.getValue()==levelBeforeLearn);
+        send("mixer",{1,0,7,42});
+        check("Relearning waits for pickup on a live fader",
+              a.cueHeld&&a.playing&&booth.channels[0].fader.getValue()==levelBeforeLearn);
+        send("mixer",{1,0,7,65});
+        check("Crossing the live fader level takes over without applying the crossing sample",
               a.cueHeld&&a.playing&&booth.channels[0].fader.getValue()==levelBeforeLearn);
         send("left",{0,0,6,0});
         check("Original input releases its CUE after learning",!a.cueHeld&&!a.playing);
@@ -603,13 +611,18 @@ struct MidiInputTests {
         panel.chooseTarget("mx@djm-a9:ch0.eqHi");
         send("mixer",{1,0,7,127});
         check("Successful retry reports the mapping without moving the knob",
-              panel.status.getText().startsWith("Mapped:")&&booth.channels[0].hi.getValue()==eqBefore);
+              panel.status.getText().startsWith("Mapped:")&&booth.status.getText().contains("Match the hardware")
+              &&booth.channels[0].hi.getValue()==eqBefore);
+        send("mixer",{1,0,7,32});
+        check("Crossing after a successful retry leaves EQ and the held CUE unchanged",
+              a.cueHeld&&a.playing&&booth.channels[0].hi.getValue()==eqBefore);
         send("mixer",{1,0,7,127});
         check("The retried binding now drives EQ while CUE remains held",
               a.cueHeld&&a.playing&&booth.channels[0].hi.getValue()==1);
         {MidiPanel reloaded;check("The retried binding persists across opening a new panel",
                                  juce::JSON::toString(reloaded.router.save())==juce::JSON::toString(panel.router.save()));}
         check("Restore channel fader mapping for the remaining tests",learn(3,"mixer","mx@djm-a9:ch0.fader",1,7));
+        send("mixer",{1,0,7,32});
         send("left",{0,0,6,0});
         select(1);
         send("left",{0,0,6,127});

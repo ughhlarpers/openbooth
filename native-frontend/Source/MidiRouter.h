@@ -96,14 +96,23 @@ class MidiRouter {
         return binding.inputId.isEmpty()?legacyInput:binding.inputId==inputId;
     }
 
-    void armPickup(size_t index){
+    static double normalizedAxisValue(const MidiBinding& binding,int raw,int maximum){
+        auto normalized=static_cast<double>(raw)/maximum;
+        if(binding.mode=="center-7bit")
+            normalized=raw<63?.5*raw/63.:raw>65?.5+.5*(raw-65)/62.:.5;
+        return binding.invert?1.-normalized:normalized;
+    }
+
+    bool armPickup(size_t index){
         const auto& b=bindings[index];
         const bool pitch=b.target.endsWith("@cdj-3000x:tempo");
         const bool channelKnob=b.target.startsWith("mx@djm-a9:ch")&&!b.target.endsWith(".xfassign");
         const bool programmeLevel=b.target=="control:master.gain"||b.target=="mx@djm-a9:xf.pos";
-        if((pitch||channelKnob||programmeLevel)&&
-           (b.mode=="absolute"||b.mode=="cc14"||b.mode=="center-7bit"))
-            positions[index]=-1;
+        if(!(pitch||channelKnob||programmeLevel)||
+           (b.mode!="absolute"&&b.mode!="cc14"&&b.mode!="center-7bit"))
+            return false;
+        positions[index]=-1;
+        return true;
     }
 
     template<class Predicate>
@@ -263,19 +272,13 @@ public:
             const auto delta=relative(b.mode=="jog-offset"?"relative-offset":b.mode=="jog-signed"?"relative-signed":"relative-2c",value)*sign*b.sensitivity;if(delta)output(routed,"rel",delta);return;
         }
         if(b.mode=="absolute"||b.mode=="cc14"||b.mode=="center-7bit"){
-            const auto normalize=[&](int raw){
-                auto normalized=static_cast<double>(raw)/max;
-                if(b.mode=="center-7bit")
-                    normalized=raw<63?.5*raw/63.:raw>65?.5+.5*(raw-65)/62.:.5;
-                return b.invert?1.-normalized:normalized;
-            };
-            const auto normalized=normalize(value);
+            const auto normalized=normalizedAxisValue(b,value,max);
             if(const auto pending=positions.find(i);pending!=positions.end()){
                 if(pickupPosition){
                     const auto destination=pickupPosition(routed);
                     const auto previous=pending->second;
                     const bool crossed=previous>=0&&
-                        (normalize(previous)-destination)*(normalized-destination)<=0.;
+                        (normalizedAxisValue(b,previous,max)-destination)*(normalized-destination)<=0.;
                     if(!crossed&&std::abs(normalized-destination)>.5/max){
                         pending->second=value;
                         if(previous<0)output(routed,"pickup");
@@ -299,7 +302,7 @@ public:
         if(b.source.type<0||b.source.type>2||b.source.channel<0||b.source.channel>15||b.source.number<0||b.source.number>127||b.threshold<1||b.threshold>127||!std::isfinite(b.sensitivity)||b.sensitivity<.05||b.sensitivity>8)throw std::runtime_error("Invalid MIDI mapping range");
         if((b.mode=="cc14"||(b.mode=="jog-position14"&&b.source.type==1))&&(b.lsb<0||b.lsb>127||b.lsb==b.source.number))throw std::runtime_error("14-bit CC requires a distinct LSB controller");
         if(b.modifier){const auto& m=*b.modifier;if(m.type<0||m.type>1||m.channel<0||m.channel>15||m.number<0||m.number>127||m.value<1||m.value>127||m==b.source)throw std::runtime_error("Invalid modifier button");}}
-    void bind(MidiBinding b){validate(b);std::optional<size_t> replace;
+    size_t bind(MidiBinding b){validate(b);std::optional<size_t> replace;
         for(size_t i=0;i<bindings.size();++i){const auto& old=bindings[i];const bool sameModifier=(!old.modifier&&!b.modifier)||(old.modifier&&b.modifier&&*old.modifier==*b.modifier);if(old.inputId!=b.inputId||!sameModifier||old.source.type!=b.source.type||old.source.channel!=b.source.channel)continue;
             if(old.source==b.source&&old.lsb==b.lsb){replace=i;continue;}
             for(int n:{b.source.number,b.lsb})if(n>=0&&(n==old.source.number||n==old.lsb))throw std::runtime_error("MIDI source overlaps an existing 14-bit mapping");}
@@ -309,7 +312,28 @@ public:
             // and their active control state.
             releaseBindings([&](size_t index){return index==*replace;});
             bindings[*replace]=std::move(b);
-        }else bindings.push_back(std::move(b));}
+            return *replace;
+        }
+        bindings.push_back(std::move(b));
+        return bindings.size()-1;
+    }
+    void bindLearned(MidiBinding binding){
+        const auto index=bind(std::move(binding));
+        if(!pickupPosition||!armPickup(index))return;
+        const auto& learned=bindings[index];
+        // Learn consumes the MSB of a 14-bit CC. Wait for a complete pair.
+        if(learned.lsb>=0)return;
+        const int raw=learned.source.value;
+        const int maximum=learned.source.type==2?16383:127;
+        const auto routed=bindingTarget(learned);
+        const auto destination=pickupPosition(routed);
+        if(std::abs(normalizedAxisValue(learned,raw,maximum)-destination)<=.5/maximum){
+            positions.erase(index);
+            return;
+        }
+        positions[index]=raw;
+        output(routed,"pickup");
+    }
     bool removeBinding(size_t index){
         if(index>=bindings.size())return false;
         releaseBindings([&](size_t row){return row==index;});

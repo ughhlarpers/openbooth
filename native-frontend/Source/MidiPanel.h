@@ -611,7 +611,7 @@ public:
                 // A failed write returns the input to normal routing with its old mapping.
                 learning=0;
                 saveProfile(candidate.save());
-                router.bind(std::move(binding));
+                router.bindLearned(std::move(binding));
                 refreshTable();
                 status.setText("Mapped: "+selected.label,juce::dontSendNotification);
             }catch(const std::exception& e){status.setText(e.what(),juce::dontSendNotification);}
