@@ -1,4 +1,5 @@
 // Read-only adapter around the recovered production PDB and ANLZ readers.
+import {createHash} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {parsePdb} from './rekordbox-pdb.mjs';
@@ -14,6 +15,11 @@ async function resolve(relative){
  return target;
 }
 const legacyKind='legacy-usb',oneLibraryKind='onelibrary';
+// A legacy export can reuse a numeric row ID on the same drive. Tie current
+// browser selections to the exported path the DJ actually selected.
+function legacySelector(track){
+ return `${legacyKind}:${track.id}:${createHash('sha256').update(track.filePath).digest('hex')}`;
+}
 const selectedKind=operation==='track'
  ?[legacyKind,oneLibraryKind].find(kind=>idOrOutput.startsWith(kind+':'))
  :undefined;
@@ -41,13 +47,20 @@ if(!database){
  throw Error('No supported rekordbox USB export found on this drive');
 }
 if(operation==='catalog'){
- if(sourceKind===legacyKind)for(const track of database.tracks)track.contentId=legacyKind+':'+track.id;
+ if(sourceKind===legacyKind)for(const track of database.tracks)track.contentId=legacySelector(track);
  await fs.writeFile(idOrOutput,JSON.stringify({tracks:database.tracks,playlists:[...database.playlists.values()],entries:database.playlistEntries,health:database.health,sourceKind}),{flag:'wx'});
 }else if(operation==='track'||operation==='track-file'){
  const relative=operation==='track-file'?path.relative(root,await fs.realpath(idOrOutput)).replaceAll('\\','/').toLowerCase():null;
- const numericId=Number(selectedKind===legacyKind?idOrOutput.slice(legacyKind.length+1):idOrOutput);
+ // Accept the old short selector for callers that supply only an ID.
+ const [,legacyId,pathDigest]=selectedKind===legacyKind
+  ? /^legacy-usb:(\d+)(?::([a-f0-9]{64}))?$/.exec(idOrOutput)??[]
+  : [];
+ const numericId=Number(legacyId??idOrOutput);
  const track=database.tracks.find(t=>operation==='track'?
-  (selectedKind===oneLibraryKind?t.contentId===idOrOutput:t.id===numericId):t.filePath.replaceAll('\\','/').replace(/^\/+/, '').toLowerCase()===relative);
+  (selectedKind===oneLibraryKind?t.contentId===idOrOutput:
+   t.id===numericId&&(!pathDigest||legacySelector(t)===idOrOutput)):
+  t.filePath.replaceAll('\\','/').replace(/^\/+/, '').toLowerCase()===relative);
+ if(!track&&pathDigest)throw Error('USB export track changed. Refresh the library and choose the track again');
  if(!track){if(operation==='track-file'){await fs.writeFile(lastOutput,JSON.stringify({prepared:false,unlisted:true}),{flag:'wx'});process.exit(0);}throw Error('Track is no longer in this USB export');}
  const audio=await resolve(track.filePath);let analysis=null,analysisError='';
  if(track.analyzePath)for(const extension of ['.DAT','.EXT','.2EX'])try{
