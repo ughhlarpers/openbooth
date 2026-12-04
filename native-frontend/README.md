@@ -5,11 +5,11 @@ Extract the whole ZIP and launch **Syzygy Native Preview.exe**. Keep the other f
 ## Start a set
 
 1. Load an audio file onto a paused deck, or use **BROWSE** to open the library and drag a track onto it. To pick a local file, choose the target deck and select **OPEN FILE** inside Browse. Use the deck-count button to open View and choose an automatic, one-, two-, or four-deck layout. Choose A/B or C/D in the two-deck view. Hidden decks keep playing.
-2. Open **AUDIO** to choose the output device and listening setup while audio is off. For ordinary speakers or a two-channel interface, choose **Stereo output**. For private headphone monitoring, choose **Speakers 1-2 / headphones 3-4** on an output that exposes at least four channels.
+2. Open **Settings → Audio** to choose the output device and listening setup while audio is off. For ordinary speakers or a two-channel interface, choose **Stereo output**. For private headphone monitoring, choose **Speakers 1-2 / headphones 3-4** on an output that exposes at least four channels.
 3. Press **PLAY** when you’re ready. If you disabled audio, **PLAY** opens the selected output again. Use the channel **LEVEL** knobs to mix and **MASTER** for local speaker level.
 4. Use a deck's **CUE** for transport cueing. Use the mixer channel's **CUE** for private headphones, **CUE LEVEL** for headphone volume, and **CUE / MIX** to blend cue with the programme.
 
-**Default system output** tracks the operating system's default. If a device is missing, reconnect it and reopen **AUDIO** with audio off, or use **Refresh devices**. **Disable audio** stops local output and finalizes recording. A shared room can keep playing on the other booths. **Enable audio** lets you hear a running room without issuing a deck PLAY command.
+**Default system output** tracks the operating system's default. If a device is missing, reconnect it and reopen **Settings → Audio** with audio off, or use **Refresh devices**. **Disable audio** stops local output and finalizes recording. A shared room can keep playing on the other booths. **Enable audio** lets you hear a running room without issuing a deck PLAY command.
 
 ## Library and beatgrids
 
@@ -28,6 +28,8 @@ Source-engine decks accept WAV, MP3, FLAC, AIFF and Ogg, with sample rates from 
 
 Open **View** from the deck-count button. **Compact** is the default. **Full**, **Compact**, and **Controller** choose which deck rows are visible. **Deck controls** lets you adjust individual rows and move the overview above the main waveform. **Waveforms** switches between per-deck waveforms, horizontal lanes above the booth, and vertical lanes in the center. **Accent color** changes the shared controls. Choices are saved locally, and hidden controls keep their MIDI assignments.
 
+Use the gear menu to switch between Dark and Light or open **Appearance and colors**. Pick a color, enter an RGB value, or drag the picker for a live preview. Each mode keeps its own palette. **Reset color** restores the selected color, and **Reset theme** restores the selected mode. Appearance changes apply locally to the display. Track metadata and imported cue data keep their original values. The same menu opens Audio, MIDI, Room, Recording and takes, Stream output, and Performance.
+
 - The deck panel selector switches between **Hot cues**, **Loops**, **Beat jump** and **Options**. **Options** includes eject and quantization controls. **Q** enables timing quantization. **SYNC** follows the tempo master, and **MASTER** selects the tempo leader. A quantized start may show **QUEUED**. Press it again to cancel the pending start.
 - Use an empty hot cue slot to set a cue and an occupied slot to trigger it. Ctrl replaces it and Shift deletes it. Shift and the deck's **CUE** set its main cue.
 - **4 BEAT** catches a four-beat loop and becomes **1/2** while looping. Use **x2** to double the loop. **EXIT** leaves the loop. **RELOOP** becomes available after the first loop and recalls its boundaries. The **Loops** tab still has additional lengths and adjustments. **J-** and **J+** use the selected beat jump length. Jumping with a loop active moves the loop and playhead together.
@@ -38,7 +40,7 @@ Open **View** from the deck-count button. **Compact** is the default. **Full**, 
 
 ## MIDI and controllers
 
-1. Open **MIDI**, choose **REFRESH**, select an input and choose **CONNECT**. Connect each device separately. The status line shows the selected input and its CDJ deck assignments. Older mappings with no assigned input use the first connected device.
+1. Open **Settings → MIDI**, choose **REFRESH**, select an input and choose **CONNECT**. Connect each device separately. The status line shows the selected input and its CDJ deck assignments. Older mappings with no assigned input use the first connected device.
 2. Choose **PICK ON SCREEN** and click a highlighted control. Press a hardware button or move a knob to learn it. Use **LEARN SHIFT** first for a chord. Escape closes the picker. You can open **FX** while picking a target.
 3. On each connected player input, choose the **CDJ-3000 / Deck A** through **CDJ-3000 / Deck D** preset for the intended deck, choose the MIDI channel, and select **ADD PRESET**. Choose the **DJM-A9** preset on the mixer input and add it the same way. On a mapped CDJ, hold **TRACK FILTER** and press **Hot Cue A–D** to assign the player to that deck. If another player already controls the destination, their assignments swap.
 4. To learn a clickable loop encoder, map its turn to the loop-length selector in a relative mode, then map its press to **AUTO LOOP**. Relative encoders can also control beat jump length and library browsing.
@@ -49,7 +51,7 @@ For troubleshooting, open **MIDI MONITOR**, select **START CAPTURE**, move the c
 
 ## Shared booth
 
-Open **ROOM** and enter your DJ name. Pause decks and clear queued actions before hosting or joining. Share the room code privately. The Room panel shows whether transport uses a direct connection, relay, or both. If it reports a version mismatch, use matching Syzygy versions.
+Open **Settings → Room** and enter your DJ name. Pause decks and clear queued actions before hosting or joining. Share the room code privately. The Room panel shows whether transport uses a direct connection, relay, or both. If it reports a version mismatch, use matching Syzygy versions.
 
 Each booth renders audio locally. The room shares track preparation and performance state. Headphone CUE and local output level stay local. On a signaling interruption, Syzygy tries to reconnect while local playback continues. If the networking helper stops, use **Back to Solo**. Loaded tracks and an active local recording can stay in place.
 
@@ -59,12 +61,12 @@ A self-hosted room endpoint can be set under **Self-hosted service**. Use the [s
 
 - **REC** records the stereo programme to WAV, including mixer and FX. Private headphone CUE and local master output level stay out of the take. **STOP REC**, disabling audio or closing Syzygy normally finalizes the file.
 - While the file is opening, **CANCEL REC** stops the take before it captures audio. An empty WAV may remain if the file was already opened.
-- Open **TAKE** to see recording status, show the saved file, or choose the folder for future takes. The default is **Documents/Syzygy Recordings**.
+- Open **Settings → Recording and takes** to see recording status, show the saved file, or choose the folder for future takes. The default is **Documents/Syzygy Recordings**.
 - **Take saved** confirms Syzygy could read the finalized WAV header and verify its file length. A missing or damaged file appears as **Incomplete take** with the intended path.
-- After an interruption, use **TAKE → Recover WAV** and select the stopped recording. Syzygy saves a separate copy when the header and available audio disagree. It preserves the original. **Recovered partial WAV** means a consistent header declared frames that were missing from disk.
+- After an interruption, use **Settings → Recording and takes → Recover WAV** and select the stopped recording. Syzygy saves a separate copy when the header and available audio disagree. It preserves the original. **Recovered partial WAV** means a consistent header declared frames that were missing from disk.
 
 ## Performance and preview status
 
-**PERF** shows process CPU and memory, audio buffers, room clock and transfer information, and waveform paint timing. Paint timing measures the waveform work. **Reduce moving waveform detail** lightens the scrolling display while keeping the overview, beatgrid and cue markers. **Export 8s deck preview** in **PERF** writes a raw stereo Float32 diagnostic. Use **REC** for an ordinary WAV.
+**Settings → Performance** shows process CPU and memory, audio buffers, room clock and transfer information, and waveform paint timing. Paint timing measures the waveform work. **Reduce moving waveform detail** lightens the scrolling display while keeping the overview, beatgrid and cue markers. **Export 8s deck preview** in **Performance** writes a raw stereo Float32 diagnostic. Use **REC** for an ordinary WAV.
 
 Read the bundled preview notes for this ZIP's validation status. Follow the [booth acceptance guide](docs/BOOTH-ACCEPTANCE.md) for physical devices and listening, and use the [room rehearsal guide](docs/MIXED-OS-ROOM-ACCEPTANCE.md) from two endpoints to verify separate networks. Current macOS acceptance is pending. Syzygy is in pre-1.0 development.

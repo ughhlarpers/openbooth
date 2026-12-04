@@ -1,4 +1,5 @@
 #pragma once
+#include "BoothAppearance.h"
 #include "EngineFileHost.h"
 #include <juce_gui_extra/juce_gui_extra.h>
 
@@ -69,7 +70,7 @@ public:
         take = file;
         hasFile = fileAvailable;
         status.setText(title, juce::dontSendNotification);
-        status.setColour(juce::Label::textColourId, warning ? juce::Colour(0xffffc675) : juce::Colours::white);
+        status.setColour(juce::Label::textColourId, themeColour(*this,warning?ThemeRole::warning:ThemeRole::text));
         detail.setText(message, juce::dontSendNotification);
         const auto path = file == juce::File{} ? juce::String{} : file.getFullPathName();
         if (location.getText() != path) location.setText(path, false);
@@ -77,7 +78,7 @@ public:
         reveal.setEnabled(hasFile);
     }
 
-    void paint(juce::Graphics& graphics) override { graphics.fillAll(juce::Colour(0xff17191b)); }
+    void paint(juce::Graphics& graphics) override { graphics.fillAll(themeColour(*this,ThemeRole::panel)); }
     void resized() override {
         auto area = getLocalBounds().reduced(20, 14);
         status.setBounds(area.removeFromTop(36));

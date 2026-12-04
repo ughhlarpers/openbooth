@@ -1,4 +1,5 @@
 #pragma once
+#include "BoothAppearance.h"
 #include "EngineFileHost.h"
 #include "../Engine/Crossfader.h"
 #include <juce_gui_extra/juce_gui_extra.h>
@@ -23,13 +24,13 @@ public:
     void paint(juce::Graphics& g)override{
         const auto lane=getLocalBounds().toFloat().reduced(1);
         if(lane.isEmpty())return;
-        g.setColour(juce::Colour(0xff282a2b));g.fillRoundedRectangle(lane,2);
+        g.setColour(themeColour(*this,ThemeRole::well));g.fillRoundedRectangle(lane,2);
         const bool horizontal=lane.getWidth()>lane.getHeight();
         const auto from=horizontal?lane.getTopLeft():lane.getBottomLeft();
         const auto to=horizontal?lane.getTopRight():lane.getTopLeft();
-        juce::ColourGradient gradient(juce::Colour(0xff45bf83),from,juce::Colour(0xfffa6256),to,false);
-        gradient.addColour(.80,juce::Colour(0xff78d895));
-        gradient.addColour(.91,juce::Colour(0xffecc35d));
+        juce::ColourGradient gradient(themeColour(*this,ThemeRole::meterLow),from,themeColour(*this,ThemeRole::clip),to,false);
+        gradient.addColour(.80,themeColour(*this,ThemeRole::meterHigh));
+        gradient.addColour(.91,themeColour(*this,ThemeRole::warning));
         g.setGradientFill(gradient);
         auto fill=lane;
         if(horizontal)fill.setWidth(fill.getWidth()*envelope.normalized());
@@ -44,9 +45,9 @@ inline void applyKnobSignal(juce::Slider& knob,const MeterEnvelope& meter){
     properties.set("signalLevel",percent);
     knob.repaint();
 }
-inline juce::Colour mixerChannelColour(size_t channel) {
-    constexpr std::array<juce::uint32,4> colours{0xffe95049,0xffe6c94c,0xff58b6d2,0xffa788cf};
-    return juce::Colour(colours[channel]);
+inline juce::Colour mixerChannelColour(size_t channel,const juce::Component* owner=nullptr) {
+    const auto index=static_cast<size_t>(ThemeRole::deckA)+channel;
+    return owner?themeColour(*owner,static_cast<ThemeRole>(index)):juce::Colour(themeSwatches[index].dark);
 }
 inline void rotary(juce::Slider& s,double neutral=.5){s.setSliderStyle(juce::Slider::RotaryVerticalDrag);s.setRange(0,1,.001);s.setValue(neutral,juce::dontSendNotification);
     s.setRotaryParameters(juce::MathConstants<float>::pi*1.25f,juce::MathConstants<float>::pi*2.75f,true);
@@ -73,16 +74,16 @@ public:
         trim.setTooltip("Input trim; double-click for unity");filter.setTooltip("Selected Sound Color FX amount; double-click for centre bypass");fader.setTooltip("Channel level; double-click for full level");
         hi.setTooltip("High EQ; double-click for neutral");mid.setTooltip("Mid EQ; double-click for neutral");low.setTooltip("Low EQ; double-click for neutral");}
     MeterEnvelope inputSignal;
-    void identify(int index){const auto tint=mixerChannelColour(static_cast<size_t>(index));
+    void identify(int index){const auto tint=mixerChannelColour(static_cast<size_t>(index),this);
         name.setText("CHANNEL "+juce::String(index+1)+" / "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+index)),juce::dontSendNotification);
         for(auto* label:{&name,&hiLabel,&midLabel,&lowLabel,&trimLabel,&filterLabel,&levelLabel})
             label->setColour(juce::Label::textColourId,tint);
         for(auto* s:{&trim,&filter,&fader,&hi,&mid,&low})s->setColour(juce::Slider::rotarySliderFillColourId,tint);
-        cue.setColour(juce::TextButton::buttonOnColourId,tint.darker(.65f));}
+        cue.setColour(juce::TextButton::buttonOnColourId,tint.interpolatedWith(themeColour(*this,ThemeRole::control),.62f));}
     void paint(juce::Graphics& g)override{
-        g.fillAll(juce::Colour(0xff141516));
+        g.fillAll(themeColour(*this,ThemeRole::panel));
         const auto controls=getLocalBounds().withHeight(filter.getBottom()+5).toFloat().reduced(1);
-        g.setColour(juce::Colour(0xff1c1d1f));g.fillRect(controls);
+        g.setColour(themeColour(*this,ThemeRole::raised));g.fillRect(controls);
         const auto mark=controls.reduced(10.f,0.f).withHeight(1.f).translated(0,4.f);
         g.setColour(name.findColour(juce::Label::textColourId).withAlpha(.9f));
         g.fillRect(mark);

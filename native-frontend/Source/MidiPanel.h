@@ -1,4 +1,5 @@
 #pragma once
+#include "BoothAppearance.h"
 #include "Inpulse500Profile.h"
 #include "ClubMidiProfiles.h"
 #include "MidiInputTrace.h"
@@ -622,8 +623,8 @@ public:
         if(prior!=router.layers)refreshTable();
     }
     int getNumRows()override{return static_cast<int>(router.bindings.size());}
-    void paintListBoxItem(int row,juce::Graphics& g,int width,int height,bool selected)override{g.fillAll(juce::Colour(selected?0xff693b36:row%2?0xff1a1c1f:0xff131518));if(row<0||row>=getNumRows())return;const auto& b=router.bindings[static_cast<size_t>(row)];const auto* t=router.target(b.target);g.setColour(juce::Colours::white);g.drawText((t?t->label:b.target)+"   |   "+b.source.key()+"   "+b.mode+(b.inputId.isEmpty()?"   |   Default input":"   |   "+b.inputId)+(b.modifier?" + SHIFT":""),8,0,width-16,height,juce::Justification::centredLeft);}
-    void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff101113));}
+    void paintListBoxItem(int row,juce::Graphics& g,int width,int height,bool selected)override{g.fillAll(themeColour(*this,selected?ThemeRole::selection:row%2?ThemeRole::raised:ThemeRole::panel));if(row<0||row>=getNumRows())return;const auto& b=router.bindings[static_cast<size_t>(row)];const auto* t=router.target(b.target);g.setColour(themeColour(*this,ThemeRole::text));g.drawText((t?t->label:b.target)+"   |   "+b.source.key()+"   "+b.mode+(b.inputId.isEmpty()?"   |   Default input":"   |   "+b.inputId)+(b.modifier?" + SHIFT":""),8,0,width-16,height,juce::Justification::centredLeft);}
+    void paint(juce::Graphics& g)override{g.fillAll(themeColour(*this,ThemeRole::panel));}
     void resized()override{
         auto r=getLocalBounds().reduced(12);
         const bool compact=r.getWidth()<855;

@@ -24,6 +24,7 @@
 #include "AudioPanel.h"
 #include "AudioPreferences.h"
 #include "BoothViewPreferences.h"
+#include "AppearancePanel.h"
 #include "ProgrammeOutputPanel.h"
 #include "RecordingPanel.h"
 #include "RecordingRecovery.h"
@@ -410,7 +411,59 @@ public:
 
 class Skin : public LookAndFeel_V4 {
 public:
-    static constexpr juce_wchar playSymbol=0xe037, pauseSymbol=0xe034, recordSymbol=0xe061;
+    static constexpr juce_wchar playSymbol=0xe037, pauseSymbol=0xe034, recordSymbol=0xe061,
+        settingsSymbol=0xe8b8;
+    void usePalette(const syzygy::BoothAppearance& appearance){
+        using R=syzygy::ThemeRole;
+        const auto c=[&](R role){return appearance.colour(role);};
+        for(size_t i=0;i<syzygy::themeSwatches.size();++i){
+            const auto role=static_cast<R>(i);
+            const auto id=syzygy::themeColourId(role);
+            const bool cue=role>=R::cueA&&role<=R::cueH;
+            if(cue&&!appearance.active()[i])setColour(id,Colours::transparentBlack);
+            else setColour(id,c(role));
+        }
+        accent=c(R::accent);
+        setColourScheme(ColourScheme(c(R::panel),c(R::raised),c(R::panel),c(R::border),
+            c(R::text),c(R::accent),c(R::text),c(R::selection),c(R::text)));
+        setColour(TextButton::buttonColourId,c(R::control));
+        setColour(TextButton::buttonOnColourId,c(R::selection));
+        setColour(TextButton::textColourOffId,c(R::text));
+        setColour(TextButton::textColourOnId,c(R::text));
+        setColour(Label::textColourId,c(R::text));
+        setColour(ToggleButton::textColourId,c(R::text));
+        setColour(ComboBox::backgroundColourId,c(R::raised));
+        setColour(ComboBox::textColourId,c(R::text));
+        setColour(ComboBox::arrowColourId,c(R::text));
+        setColour(ComboBox::outlineColourId,c(R::border));
+        setColour(PopupMenu::backgroundColourId,c(R::panel));
+        setColour(PopupMenu::textColourId,c(R::text));
+        setColour(PopupMenu::highlightedBackgroundColourId,c(R::selection));
+        setColour(PopupMenu::highlightedTextColourId,c(R::text));
+        setColour(TextEditor::backgroundColourId,c(R::raised));
+        setColour(TextEditor::textColourId,c(R::text));
+        setColour(TextEditor::outlineColourId,c(R::border));
+        setColour(TextEditor::highlightColourId,c(R::selection));
+        setColour(TextEditor::highlightedTextColourId,c(R::text));
+        setColour(ListBox::backgroundColourId,c(R::panel));
+        setColour(TableHeaderComponent::backgroundColourId,c(R::raised));
+        setColour(TableHeaderComponent::textColourId,c(R::text));
+        setColour(TableHeaderComponent::outlineColourId,c(R::border));
+        setColour(Slider::thumbColourId,accent);
+        setColour(Slider::rotarySliderFillColourId,accent);
+        setColour(Slider::textBoxTextColourId,c(R::text));
+    }
+    std::unique_ptr<Drawable> menuIcon(juce_wchar code){
+        if(!symbols)return {};
+        Image image(Image::ARGB,24,24,true);
+        Graphics graphics(image);
+        graphics.setColour(findColour(TextButton::textColourOffId));
+        graphics.setFont(Font(FontOptions(symbols).withHeight(19.f)));
+        graphics.drawText(String::charToString(code),image.getBounds(),Justification::centred,false);
+        auto icon=std::make_unique<DrawableImage>();
+        icon->setImage(image);
+        return icon;
+    }
     const Typeface::Ptr symbols=Typeface::createSystemTypefaceFor(
         SyzygyFontData::MaterialSymbolsRoundedRegular_ttf,SyzygyFontData::MaterialSymbolsRoundedRegular_ttfSize);
     Colour accent{0xff7be0bd};
@@ -430,7 +483,7 @@ public:
             }
         }
         g.setColour(button.findColour(button.getToggleState()?TextButton::textColourOnId:TextButton::textColourOffId).withMultipliedAlpha(button.isEnabled()?1.f:.5f));
-        const juce_wchar icon=label=="PLAY"?playSymbol:label=="PAUSE"?pauseSymbol:label=="REC"?recordSymbol:0;
+        const juce_wchar icon=label=="PLAY"?playSymbol:label=="PAUSE"?pauseSymbol:label=="REC"?recordSymbol:label=="Settings"?settingsSymbol:0;
         if(icon!=0&&symbols){
             const int iconSize=jmin(16,bounds.getHeight());
             const int textWidth=GlyphArrangement::getStringWidthInt(face,label);
@@ -447,7 +500,7 @@ public:
     void drawButtonBackground(Graphics& g, Button& button, const Colour& base, bool hover, bool down) override {
         const auto bounds=button.getLocalBounds().toFloat().reduced(.5f);
         const bool playing=button.getButtonText()=="PAUSE";
-        const auto face=playing?Colour(0xff202825):base;
+        const auto face=playing?syzygy::themeColour(button,syzygy::ThemeRole::selection):base;
         g.setColour(down?face.brighter(.30f):hover?face.brighter(.15f):face);
         g.fillRoundedRectangle(bounds,3);
         if(playing||button.hasKeyboardFocus(false)){
@@ -455,17 +508,11 @@ public:
             g.drawRoundedRectangle(bounds,3,1.4f);
         }
     }
-    Skin() { setColour(TextButton::buttonColourId, Colour(0xff242526));
-        setColour(TextButton::textColourOffId, Colour(0xffe7e7e7));
-        setColour(ComboBox::backgroundColourId,Colour(0xff171819));
-        setColour(ComboBox::outlineColourId,Colour(0xff28292b));
-        setColour(PopupMenu::backgroundColourId,Colour(0xff202122));
-        setColour(Slider::thumbColourId, Colour(0xffe7463d));
-        setColour(Slider::rotarySliderFillColourId, Colour(0xffe7463d)); }
+    Skin(){usePalette({});}
     void drawLinearSlider(Graphics& g,int x,int y,int width,int height,float position,float,float,Slider::SliderStyle style,Slider& slider)override {
-        g.setColour(Colour(0xff080a0c));
+        g.setColour(syzygy::themeColour(slider,syzygy::ThemeRole::well));
         if(style==Slider::LinearVertical){const auto centre=static_cast<float>(x)+width*.5f;g.fillRoundedRectangle(centre-2,static_cast<float>(y),4,static_cast<float>(height),2);
-            g.setColour(Colour(0xffc4cad0));g.fillRoundedRectangle(centre-13,position-4,26,8,1);}
+            g.setColour(syzygy::themeColour(slider,syzygy::ThemeRole::muted));g.fillRoundedRectangle(centre-13,position-4,26,8,1);}
         else {g.fillRoundedRectangle(static_cast<float>(x),static_cast<float>(y)+height*.5f-2,static_cast<float>(width),4,2);g.setColour(slider.findColour(Slider::thumbColourId));g.fillRoundedRectangle(position-4,static_cast<float>(y)+height*.5f-7,8,14,2);}
     }
     void drawRotarySlider(Graphics& g, int x, int y, int width, int height, float position,
@@ -482,9 +529,9 @@ public:
             const auto edge=radius*scale;
             return juce::Rectangle<float>(centre.x-edge,centre.y-edge,edge*2,edge*2);
         };
-        g.setColour(Colour(0xff0c0e10));g.fillEllipse(circle(1.f));
+        g.setColour(syzygy::themeColour(slider,syzygy::ThemeRole::well));g.fillEllipse(circle(1.f));
         const auto cap=circle(.69f);
-        g.setColour(Colour(0xff303235));g.fillEllipse(cap);
+        g.setColour(syzygy::themeColour(slider,syzygy::ThemeRole::knob));g.fillEllipse(cap);
         const auto angle=start+position*(end-start),ring=radius*.86f;
         const auto weight=jlimit(1.25f,3.f,radius*.105f);
         const auto drawArc=[&](float limit,Colour colour){
@@ -492,7 +539,7 @@ public:
             Path arc;arc.addCentredArc(centre.x,centre.y,ring,ring,0,start,limit,true);
             g.setColour(colour);g.strokePath(arc,PathStrokeType(weight,PathStrokeType::curved,PathStrokeType::rounded));
         };
-        drawArc(end,Colour(0xff424953));
+        drawArc(end,syzygy::themeColour(slider,syzygy::ThemeRole::knobRing));
         const auto tint=slider.findColour(Slider::rotarySliderFillColourId);
         drawArc(angle,tint);
         const float signal=static_cast<int>(slider.getProperties()["signalLevel"])*.01f;
@@ -501,11 +548,35 @@ public:
             meter.addCentredArc(centre.x,centre.y,radius*.60f,radius*.60f,0,start,start+signal*(end-start),true);
             g.setColour(tint.withAlpha(.9f));g.strokePath(meter,PathStrokeType(weight*.75f));
         }
-        g.setColour(Colour(0xffe9edf2));
+        g.setColour(syzygy::themeColour(slider,syzygy::ThemeRole::text));
         g.drawLine(centre.x+std::sin(angle)*radius*.28f,centre.y-std::cos(angle)*radius*.28f,
                    centre.x+std::sin(angle)*radius*.55f,centre.y-std::cos(angle)*radius*.55f,weight);
     }
 };
+void themeWindow(DocumentWindow& window,Skin& skin){
+    using R=syzygy::ThemeRole;
+    const auto background=skin.findColour(syzygy::themeColourId(R::ribbon));
+    const auto foreground=skin.findColour(syzygy::themeColourId(R::text));
+    window.sendLookAndFeelChange();
+    window.setBackgroundColour(background);
+    window.setColour(DocumentWindow::textColourId,foreground);
+   #if JUCE_WINDOWS
+    if(window.isUsingNativeTitleBar()){
+        static const auto dwm=::LoadLibraryExW(L"dwmapi.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        using SetAttribute=HRESULT (WINAPI *)(HWND,DWORD,LPCVOID,DWORD);
+        static const auto setAttribute=dwm?reinterpret_cast<SetAttribute>(
+            ::GetProcAddress(dwm,"DwmSetWindowAttribute")):nullptr;
+        if(auto* peer=window.getPeer();peer&&setAttribute){
+            const auto rgb=[](Colour value){return RGB(value.getRed(),value.getGreen(),value.getBlue());};
+            const auto handle=static_cast<HWND>(peer->getNativeHandle());
+            const auto caption=rgb(background),text=rgb(foreground);
+            if(SUCCEEDED(setAttribute(handle,35,&caption,sizeof(caption)))
+                &&SUCCEEDED(setAttribute(handle,36,&text,sizeof(text))))return;
+        }
+        window.setUsingNativeTitleBar(false);
+    }
+   #endif
+}
 struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     syzygy::Waveform wave, overview;
     syzygy::GridEditor grid;
@@ -856,7 +927,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         const auto key=syzygy::HarmonicKey::parse(originalKey);
         trackKey.setText(key?key.label():(track?"--":""),dontSendNotification);
         trackKey.setTooltip(originalKey.isNotEmpty()?originalKey:"Track key unavailable");
-        const auto colour=key.colour();
+        const auto colour=key.colour(this);
         trackKey.setColour(Label::textColourId,colour);
         trackKey.setColour(Label::backgroundColourId,track?colour.withAlpha(.17f):Colours::transparentBlack);
         trackKey.setColour(Label::outlineColourId,track?colour.withAlpha(.55f):Colours::transparentBlack);
@@ -869,7 +940,19 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     void refreshMetadata(){refreshTrackDetails();if(!track)return;const auto bpm=grid.value.bpm;const bool edited=std::abs(bpm-track->grid.bpm)>1e-7||std::abs(grid.value.origin-track->grid.origin)>1e-7;
         metadata.setText((loadError.isEmpty()?String{}:"Load failed | previous shared track restored | ")+String(track->fromSharedAnalysis?"SHARED ":String{})+(track->prepared?"REKORDBOX":"NATIVE")+String(edited?" + LOCAL GRID | ":" | ")+clockText(clockSeconds(track->duration))+" | "+
             (bpm>0?String(bpm,3)+" -> "+String(bpm*nominalRate,2)+" BPM":"Grid unavailable")+" | "+track->key,dontSendNotification);}
-    void refreshHot(){for(size_t i=0;i<hot.size();++i){hot[i].setColour(TextButton::buttonColourId,wave.hotCues[i]?hotColors[i].darker(.35f):Colour(0xff25282b));wave.hotColors[i]=hotColors[i].getARGB();}overview.hotColors=wave.hotColors;wave.repaint();overview.repaint();}
+    void refreshHot(){
+        using R=syzygy::ThemeRole;
+        for(size_t i=0;i<hot.size();++i){
+            const auto hue=syzygy::themedCueColour(*this,i,hotColors[i]);
+            const auto face=wave.hotCues[i]?hue.darker(.35f):syzygy::themeColour(*this,R::control);
+            hot[i].setColour(TextButton::buttonColourId,face);
+            hot[i].setColour(TextButton::textColourOffId,wave.hotCues[i]?face.contrasting():syzygy::themeColour(*this,R::text));
+            wave.hotColors[i]=hue.getARGB();
+        }
+        overview.hotColors=wave.hotColors;
+        wave.repaint();
+        overview.repaint();
+    }
     std::optional<double> loopEndAt(double start,double beats)const{
         if(grid.value.bpm<=0||!std::isfinite(start)||!std::isfinite(beats)||beats<=0)return {};
         const double end=grid.value.timeAt(grid.value.beatAt(start)+beats);
@@ -928,14 +1011,14 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         const auto color=playing||queuedStart?Colour(0xffffb64a):Colour(0xff5ddcc8);
         g.setColour(color.withAlpha(.08f));g.fillRoundedRectangle(getLocalBounds().toFloat().reduced(2),5);
         g.setColour(color);g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(2),5,2);
-        auto box=getLocalBounds().reduced(14).withHeight(42);g.setColour(Colour(0xf0181a1d));g.fillRoundedRectangle(box.toFloat(),4);
+        auto box=getLocalBounds().reduced(14).withHeight(42);g.setColour(syzygy::themeColour(*this,syzygy::ThemeRole::raised).withAlpha(.94f));g.fillRoundedRectangle(box.toFloat(),4);
         const String caption=queuedStart?"Cancel queued playback before loading":
             playing?"Pause this deck before loading":"Release to load: "+draggedTitle;
         g.setColour(color);g.drawFittedText(caption,box.reduced(8),Justification::centredLeft,1);
     }
     void paint(Graphics& g)override{
         const auto bounds=getLocalBounds().toFloat();
-        g.setColour(Colour(0xff141517));g.fillRect(bounds);
+        g.setColour(syzygy::themeColour(*this,syzygy::ThemeRole::panel));g.fillRect(bounds);
     }
     void showTransferRetry(bool visible) {
         if (retryTransfer.isVisible()==visible) return;
@@ -1039,7 +1122,10 @@ BorderSize<int> windowFrame(Component& window){
 class Booth : public Component, public DragAndDropContainer, private Timer {
 public:
     Skin skin;
-    TextButton midiButton{"MIDI"},roomButton{"ROOM"},performanceButton{"PERF"},programmeButton{"STREAM"};
+    TextButton settingsButton{"Settings"};
+    std::unique_ptr<syzygy::AppearanceWindow> appearanceWindow;
+    syzygy::BoothAppearance appearance;
+    CallbackTimer appearanceSaveTimer;
     std::unique_ptr<syzygy::ProgrammeOutputWindow> programmeWindow;
     syzygy::WavePaintStats wavePaints;
     std::unique_ptr<syzygy::PerformanceWindow> performanceWindow;
@@ -1121,7 +1207,7 @@ public:
     syzygy::LevelMeter masterMeter;
     syzygy::MeterEnvelope masterInputSignal;
     std::array<std::shared_ptr<std::atomic_bool>,4> cancelled;
-    TextButton render{"Export 8s deck preview"},recordButton{"REC"},takeButton{"TAKE"};
+    TextButton render{"Export 8s deck preview"},recordButton{"REC"};
     std::unique_ptr<syzygy::RecordingWindow> recordingWindow;
     std::unique_ptr<FileChooser> recordingFolderChooser;
     std::unique_ptr<FileChooser> recordingRecoveryChooser;
@@ -1133,7 +1219,7 @@ public:
     bool recordingResultFileAvailable=false;
     double recordingRate=0;
     var lastRecordingReport;
-    TextButton libraryButton{"BROWSE"},ribbonTools{"MORE"},audioButton{"Enable audio"},audioSettingsButton{"AUDIO"},layoutButton{"4 DECKS"};
+    TextButton libraryButton{"BROWSE"},audioButton{"Enable audio"},layoutButton{"4 DECKS"};
     ComboBox deckPair;
     Label audioSummary;
     ComboBox deckFocus;
@@ -1415,7 +1501,6 @@ public:
             label.setColour(Label::backgroundColourId,Colour(0xff151719));
         }
         addChildComponent(midiPicker);midiPicker.chosen=[this](String target){midiPicker.setVisible(false);showMidi();midiPanel->chooseTarget(target);};midiPicker.cancelled=[this]{midiPicker.setVisible(false);showMidi();midiPanel->cancel.onClick();};
-        addAndMakeVisible(midiButton);midiButton.onClick=[this]{showMidi();};
         addAndMakeVisible(fxButton);addChildComponent(fx);fxButton.onClick=[this]{
             fxOpen=!fxOpen;fx.setVisible(fxOpen);resized();
             if(midiPicker.isVisible()){
@@ -1429,29 +1514,16 @@ public:
         addAndMakeVisible(heading);heading.setText("SYZYGY",dontSendNotification);
         heading.setFont(FontOptions(21.f,Font::bold));heading.setColour(Label::textColourId,Colour(0xffeeeeee));
         heading.setBorderSize({0,9,0,0});
-        addAndMakeVisible(status);status.setText("Offline Solo | Load a track and press PLAY | ROOM opens the shared booth",dontSendNotification);
-        addAndMakeVisible(libraryButton);addChildComponent(audioButton);addAndMakeVisible(audioSettingsButton);addAndMakeVisible(audioSummary);addAndMakeVisible(layoutButton);addAndMakeVisible(library);
+        addAndMakeVisible(status);status.setText("Offline Solo | Load a track and press PLAY",dontSendNotification);
+        addAndMakeVisible(libraryButton);addChildComponent(audioButton);addAndMakeVisible(audioSummary);addAndMakeVisible(layoutButton);addAndMakeVisible(library);
         libraryButton.onClick=[this]{toggleLibrary();};
         libraryButton.setTooltip("Show or hide the track browser, including Open File");
         library.target.onChange=[this]{refreshLibraryKey();};
         library.fileRequested=[this]{chooseTrackFile(static_cast<size_t>(jmax(0,library.target.getSelectedItemIndex())));};
-        addChildComponent(ribbonTools);
-        ribbonTools.onClick=[this]{
-            PopupMenu menu;
-            menu.addItem(1,programmeButton.getButtonText());
-            menu.addItem(2,takeButton.getButtonText());
-            menu.addItem(3,performanceButton.getButtonText());
-            if(!midiButton.isVisible())menu.addItem(4,midiButton.getButtonText());
-            if(!fxButton.isVisible())menu.addItem(5,fxButton.getButtonText());
-            menu.showMenuAsync(PopupMenu::Options{}.withTargetComponent(ribbonTools),[safe=SafePointer<Booth>(this)](int result){
-                if(!safe)return;
-                if(result==1)safe->programmeButton.onClick();
-                if(result==2)safe->takeButton.onClick();
-                if(result==3)safe->performanceButton.onClick();
-                if(result==4)safe->midiButton.onClick();
-                if(result==5)safe->fxButton.onClick();
-            });
-        };
+        addAndMakeVisible(settingsButton);
+        settingsButton.setTooltip("Appearance, Audio, MIDI, Room, Recording, Stream and Performance");
+        settingsButton.onClick=[this]{showSettingsMenu();};
+        appearanceSaveTimer.action=[this]{appearanceSaveTimer.stopTimer();saveAppearance();};
         layoutButton.setTooltip("Choose the deck layout and visible controls");
         layoutButton.onClick=[this]{showViewMenu();};
         addChildComponent(deckPair);
@@ -1467,7 +1539,6 @@ public:
             focusDeck(deckFocus.getSelectedItemIndex());
             resized();
         };
-        audioSettingsButton.onClick=[this]{showAudio();};
         audioButton.onClick=[this]{if(engine.running()||startAudioAfterScan)stopAudio();else openAudio();};
         libraryWatch.action=[this]{pollLibraryStamp();};library.refreshRequested=[this]{refreshDrives();};library.openRequested=[this](File root){openUsb(root);};
         library.loadRequested=[this](File root,int id,int deck,String contentId){focusDeck(deck);loadUsb(static_cast<size_t>(deck),root,id,contentId);resized();};
@@ -1504,14 +1575,14 @@ public:
         master.onValueChange=phonesLevel.onValueChange=phonesMix.onValueChange=[this]{applyMonitoring();};
         master.setTooltip("Local master output level");phonesLevel.setTooltip("Local headphone level on outputs 3-4");phonesMix.setTooltip("Headphones: selected CUE to shared master, equal-power blend");
         refreshAudioSummary();applyMonitoring();
-        addAndMakeVisible(programmeButton);programmeButton.onClick=[this]{showProgrammeOutput();};
         addAndMakeVisible(recordButton);recordButton.setEnabled(false);recordButton.setTooltip("Record the programme to stereo Float32 WAV; excludes local master and private CUE");recordButton.onClick=[this]{if(recording||recordOpening)finishRecording();else startRecording();};
-        addAndMakeVisible(takeButton);takeButton.setTooltip("Check this take and find its recording file");
-        takeButton.onClick=[this]{showRecording();};
         render.setTooltip("Writes an eight-second stereo Float32 deck preview to Documents/Syzygy Native Renders.");
-        render.onClick=[this]{renderProgramme();};addAndMakeVisible(performanceButton);performanceButton.onClick=[this]{showPerformance();};addAndMakeVisible(roomButton);addAndMakeVisible(roomState);roomButton.onClick=[this]{showRoom();};roomState.setText("Offline Solo",dontSendNotification);setSize(1440,900);beginMidiPick(false);refreshSyncControls();
+        render.onClick=[this]{renderProgramme();};addAndMakeVisible(roomState);roomState.setText("Offline Solo",dontSendNotification);setSize(1440,900);beginMidiPick(false);refreshSyncControls();
     }
     ~Booth() override {
+        PopupMenu::dismissAllActiveMenus();
+        if(appearanceSaveTimer.isTimerRunning()){appearanceSaveTimer.stopTimer();saveAppearance();}
+        appearanceWindow.reset();
         cancelRoomEntry();
         libraryWatch.stopTimer();
         if(libraryCatalogueCancel)libraryCatalogueCancel->store(true);
@@ -2161,7 +2232,7 @@ public:
     void showAudio(){
         const bool opening=!audioWindow||!audioWindow->isVisible();
         if(!audioWindow){audioWindow=std::make_unique<syzygy::AudioWindow>(outputDevice,routing,refreshDevice,audioButton);audioWindow->setLookAndFeel(&skin);audioWindow->panel->readState=[this]{return audioState();};}
-        refreshAudioSummary();audioWindow->setVisible(true);audioWindow->toFront(true);audioWindow->panel->begin();if(opening&&!engine.running())scanOutputs();
+        refreshAudioSummary();themeWindow(*audioWindow,skin);audioWindow->setVisible(true);audioWindow->toFront(true);audioWindow->panel->begin();if(opening&&!engine.running())scanOutputs();
     }
     void setProgrammeOutput(bool on){
         try{if(on){if(!audioReady)throw std::runtime_error("Start audio before enabling the programme feed");engine.programmeOutput.start(engine.snapshot().rate);}
@@ -2173,7 +2244,7 @@ public:
         if(!programmeWindow){programmeWindow=std::make_unique<syzygy::ProgrammeOutputWindow>();programmeWindow->setLookAndFeel(&skin);
             programmeWindow->panel->readState=[this]{auto r=engine.programmeOutput.report();r.getDynamicObject()->setProperty("audioReady",audioReady);return r;};
             programmeWindow->panel->change=[this](bool on){setProgrammeOutput(on);};}
-        programmeWindow->setVisible(true);programmeWindow->toFront(true);programmeWindow->panel->begin();
+        themeWindow(*programmeWindow,skin);programmeWindow->setVisible(true);programmeWindow->toFront(true);programmeWindow->panel->begin();
     }
     String audioPlayPlan(size_t i)const{return sharedTrackMode()?JSON::toString(var(shared->timelines.transportPlan(static_cast<int>(i),shared->now())),true):String{};}
     void cancelAudioPlay(size_t i){pendingAudioPlays[i].reset();decks[i].setAudioPending(false);}
@@ -2375,6 +2446,7 @@ public:
                 auto& fader=rate[static_cast<size_t>(target[1]-'0')];
                 return fader.valueToProportionOfLength(fader.getValue());
             };
+            midiWindow->setLookAndFeel(&skin);
             midiWindow->setContentOwned(midiPanel,true);
             const auto bounds=fittedWindowBounds(getParentMonitorArea(),windowFrame(*midiWindow),{900,570});
             if(!bounds.isEmpty())midiWindow->setBounds(bounds);
@@ -2387,7 +2459,7 @@ public:
             const auto bounds=fittedWindowBounds(workArea,frame,{900,570});
             if(!bounds.isEmpty())midiWindow->setBounds(bounds);
         }
-        midiWindow->setVisible(true);
+        themeWindow(*midiWindow,skin);midiWindow->setVisible(true);
         midiWindow->toFront(true);
     }
     void beginMidiPick(bool show=true){midiPicker.entries.clear();midiPicker.navigation={&layoutButton,&deckFocus,&deckPair,&fxButton,&libraryButton};const auto add=[this](Component& c,const String& target){
@@ -2738,7 +2810,7 @@ public:
             };
         }
         refreshRecordingStatus();
-        recordingWindow->setVisible(true);
+        themeWindow(*recordingWindow,skin);recordingWindow->setVisible(true);
         recordingWindow->toFront(true);
     }
     void refreshRecordingStatus(){
@@ -2749,7 +2821,6 @@ public:
         const bool failed=outcome=="FAIL"||outcome=="RECOVERY_FAILED";
         const auto missingFrames=static_cast<int64>(lastRecordingReport["missingDeclaredFrames"]);
         const bool partialRecovery=outcome=="RECOVERED"&&missingFrames>0;
-        takeButton.setColour(TextButton::buttonColourId,failed||partialRecovery?Colour(0xff744426):Colour(0xff25282b));
         if(!recordingWindow)return;
         auto& panel=*recordingWindow->panel;
         panel.updateFolder(recordingDestination(),recordingFolder!=File{},recordOpening||recording||recordFinalizing||recordRecovering);
@@ -2924,9 +2995,9 @@ public:
         }),true);
     }
     void paint(Graphics& g) override {
-        g.fillAll(Colour(0xff0e0f10));
+        g.fillAll(syzygy::themeColour(*this,syzygy::ThemeRole::background));
         auto ribbon=getLocalBounds().reduced(6,4).removeFromTop(38).toFloat();
-        g.setColour(Colour(0xff191a1c));g.fillRect(ribbon);
+        g.setColour(syzygy::themeColour(*this,syzygy::ThemeRole::ribbon));g.fillRect(ribbon);
     }
     void paintOverChildren(Graphics& g)override{remoteCursors.paint(g);}
     bool keyPressed(const KeyPress& key)override{return midiPicker.isVisible()&&midiPicker.keyPressed(key);}
@@ -2966,12 +3037,131 @@ public:
         }
         refreshLibraryKey();
     }
-    void applyBoothView(bool updateDeckLayout=true){
-        constexpr std::array<juce::uint32,4> accents{0xff7be0bd,0xff70bdff,0xffffbe75,0xffd8afff};
-        skin.accent=Colour(accents[static_cast<size_t>(viewPreferences.accent)]);
-        skin.setColour(Slider::thumbColourId,skin.accent);
-        skin.setColour(Slider::rotarySliderFillColourId,skin.accent);
+    syzygy::BoothAppearance effectiveAppearance() const {
+        auto effective=appearance;
+        auto& accent=effective.active()[static_cast<size_t>(syzygy::ThemeRole::accent)];
+        if(!accent&&viewPreferences.accent>0){
+            constexpr std::array<juce::uint32,3> dark{0xff70bdff,0xffffbe75,0xffd8afff};
+            constexpr std::array<juce::uint32,3> light{0xff175b93,0xff934a15,0xff673f98};
+            accent=(effective.light?light:dark)[static_cast<size_t>(viewPreferences.accent-1)];
+        }
+        return effective;
+    }
+    void applyAppearance(){
+        using R=syzygy::ThemeRole;
+        skin.usePalette(effectiveAppearance());
+        heading.setColour(Label::textColourId,syzygy::themeColour(*this,R::text));
+        for(size_t i=0;i<decks.size();++i){
+            auto tint=syzygy::mixerChannelColour(i,&channels[i]);
+            channels[i].identify(static_cast<int>(i));
+            decks[i].badge.setColour(Label::textColourId,tint);
+            waveformLabels[i].setColour(Label::textColourId,tint);
+            waveformLabels[i].setColour(Label::backgroundColourId,syzygy::themeColour(*this,R::panel));
+            decks[i].metadata.setColour(Label::textColourId,syzygy::themeColour(*this,R::muted));
+            decks[i].zoomLabel.setColour(Label::textColourId,syzygy::themeColour(*this,R::muted));
+            const auto masterColor=syzygy::themeColour(*this,R::warning);
+            decks[i].masterButton.setColour(TextButton::buttonOnColourId,masterColor);
+            decks[i].masterButton.setColour(TextButton::textColourOnId,masterColor.contrasting());
+            decks[i].refreshTrackDetails();
+            decks[i].refreshHot();
+            decks[i].wave.refreshAppearance();
+            decks[i].overview.refreshAppearance();
+        }
         fx.setAccent(skin.accent);
+        sendLookAndFeelChange();
+        for(auto* tool:std::initializer_list<DocumentWindow*>{appearanceWindow.get(),audioWindow.get(),
+                midiWindow.get(),roomWindow.get(),recordingWindow.get(),performanceWindow.get(),programmeWindow.get()})
+            if(tool)themeWindow(*tool,skin);
+        if(auto* main=dynamic_cast<DocumentWindow*>(getTopLevelComponent()))themeWindow(*main,skin);
+        if(recordingWindow)refreshRecordingStatus();
+        if(appearanceWindow)appearanceWindow->panel->refresh(appearance.light);
+        repaint();
+    }
+    void saveAppearance(){
+        const auto data=appearance;
+        saves.addJob(new Job([data,safe=SafePointer<Booth>(this)]{
+            try{syzygy::saveBoothAppearance(syzygy::boothAppearanceFile(),data);}
+            catch(const std::exception& e){
+                const String error=e.what();
+                MessageManager::callAsync([safe,error]{
+                    if(safe&&!safe->closing->load())safe->status.setText(error,dontSendNotification);
+                });
+            }
+        }),true);
+    }
+    void appearanceChanged(){
+        applyAppearance();
+        appearanceSaveTimer.startTimer(220);
+    }
+    void showAppearance(){
+        if(!appearanceWindow){
+            appearanceWindow=std::make_unique<syzygy::AppearanceWindow>();
+            appearanceWindow->setLookAndFeel(&skin);
+            auto& panel=*appearanceWindow->panel;
+            panel.switchMode=[this](bool light){
+                if(appearance.light!=light){appearance.light=light;appearanceChanged();}
+            };
+            panel.currentColour=[this](syzygy::ThemeRole role){return effectiveAppearance().colour(role);};
+            panel.editColour=[this](syzygy::ThemeRole role,Colour colour){
+                appearance.active()[static_cast<size_t>(role)]=colour.getARGB();
+                appearanceChanged();
+            };
+            panel.clearColour=[this](syzygy::ThemeRole role){
+                appearance.active()[static_cast<size_t>(role)]=0;
+                if(role==syzygy::ThemeRole::accent&&viewPreferences.accent){applyViewCommand(30);}
+                appearanceChanged();
+            };
+            panel.clearTheme=[this]{
+                appearance.active()={};
+                if(viewPreferences.accent)applyViewCommand(30);
+                appearanceChanged();
+            };
+        }
+        themeWindow(*appearanceWindow,skin);
+        appearanceWindow->panel->refresh(appearance.light);
+        appearanceWindow->setVisible(true);
+        appearanceWindow->toFront(true);
+    }
+    PopupMenu settingsMenu(){
+        PopupMenu menu;
+        menu.setLookAndFeel(&skin);
+        const auto add=[&](int id,const String& label,juce_wchar icon){
+            PopupMenu::Item item(label);
+            item.itemID=id;
+            item.setImage(skin.menuIcon(icon));
+            menu.addItem(std::move(item));
+        };
+        add(1,appearance.light?"Switch to dark mode":"Switch to light mode",appearance.light?0xe51c:0xe518);
+        add(2,"Appearance and colors",0xe40a);
+        menu.addSeparator();
+        add(3,"Audio",0xe050);
+        add(4,"MIDI",0xe312);
+        add(5,"Room",0xe7ef);
+        add(6,"Recording and takes",Skin::recordSymbol);
+        add(7,"Stream output",0xe639);
+        add(8,"Performance",0xe9e4);
+        return menu;
+    }
+    void openSetting(int id){
+        switch(id){
+            case 1: appearance.light=!appearance.light;appearanceChanged();break;
+            case 2: showAppearance();break;
+            case 3: showAudio();break;
+            case 4: showMidi();break;
+            case 5: showRoom();break;
+            case 6: showRecording();break;
+            case 7: showProgrammeOutput();break;
+            case 8: showPerformance();break;
+        }
+    }
+    void showSettingsMenu(){
+        settingsMenu().showMenuAsync(PopupMenu::Options{}.withTargetComponent(settingsButton)
+            .withMinimumWidth(218).withStandardItemHeight(30),[safe=SafePointer<Booth>(this)](int id){
+                if(safe)safe->openSetting(id);
+            });
+    }
+    void applyBoothView(bool updateDeckLayout=true){
+        applyAppearance();
         for(auto& deck:decks){deck.viewPreferences=viewPreferences;deck.resized();}
         if(updateDeckLayout)setDeckView(viewPreferences.deckCount==0?automaticDeckCount:viewPreferences.deckCount);
         else resized();
@@ -3090,24 +3280,12 @@ public:
         auto area=getLocalBounds().reduced(6,4);
         auto ribbon=area.removeFromTop(38).reduced(5,4);
         area.removeFromTop(4);
-        const bool narrow=getWidth()<1000;
         const bool tiny=getWidth()<890;
         heading.setBounds(ribbon.removeFromLeft(tiny?0:76));
         const auto action=[&ribbon](Component& control,int width){control.setBounds(ribbon.removeFromRight(width).reduced(2,1));};
-        for(auto* control:{&programmeButton,&takeButton,&performanceButton})control->setVisible(!narrow);
-        ribbonTools.setVisible(narrow);
-        if(narrow)action(ribbonTools,49);
-        else{
-            action(programmeButton,58);
-            action(takeButton,43);
-            action(performanceButton,43);
-        }
+        action(settingsButton,82);
         action(recordButton,tiny?67:70);
-        action(roomButton,tiny?45:47);
-        midiButton.setVisible(!tiny);
-        fxButton.setVisible(!tiny);
-        if(!tiny){action(midiButton,42);action(fxButton,34);}
-        action(audioSettingsButton,tiny?47:49);
+        action(fxButton,34);
         action(layoutButton,tiny?59:66);
         deckFocus.setVisible(singleDeck);
         deckPair.setVisible(pairDecks);
@@ -3231,34 +3409,10 @@ public:
 #include "BoothServo.h"
 #include "Inpulse500Tests.h"
 class Window : public DocumentWindow {
-#if JUCE_WINDOWS
-    bool darkenCaption(){
-        // Windows 11 supports explicit caption colors independent of the
-        // user's system theme. Keep native window controls when available.
-        static const auto dwm=::LoadLibraryExW(L"dwmapi.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
-        using SetAttribute=HRESULT (WINAPI *)(HWND,DWORD,LPCVOID,DWORD);
-        static const auto setAttribute=dwm?reinterpret_cast<SetAttribute>(
-            ::GetProcAddress(dwm,"DwmSetWindowAttribute")):nullptr;
-        auto* peer=getPeer();
-        if(!setAttribute||!peer)return false;
-        const auto handle=static_cast<HWND>(peer->getNativeHandle());
-        constexpr DWORD immersiveDarkMode=20,captionColour=35,captionText=36;
-        const BOOL dark=TRUE;
-        const COLORREF background=RGB(21,23,25),foreground=RGB(231,233,235);
-        setAttribute(handle,immersiveDarkMode,&dark,sizeof(dark));
-        return SUCCEEDED(setAttribute(handle,captionColour,&background,sizeof(background)))
-            &&SUCCEEDED(setAttribute(handle,captionText,&foreground,sizeof(foreground)));
-    }
-#endif
 public:
     Window(bool visible=true,bool normalLaunch=false):DocumentWindow("Syzygy Development "+String(SYZYGY_VERSION),Colour(0xff151719),DocumentWindow::allButtons){
         setUsingNativeTitleBar(true);setContentOwned(new Booth(),true);setResizable(true,false);
-       #if JUCE_WINDOWS
-        if(!darkenCaption()){
-            setUsingNativeTitleBar(false);
-            setColour(DocumentWindow::textColourId,Colour(0xffe7e9eb));
-        }
-       #endif
+        themeWindow(*this,static_cast<Booth*>(getContentComponent())->skin);
         const auto& desktop=Desktop::getInstance();
         const auto* display=desktop.getDisplays().getDisplayForPoint(desktop.getMainMouseSource().getScreenPosition().roundToInt());
         if(visible&&display){
@@ -3276,6 +3430,7 @@ public:
         if(normalLaunch){
             auto& booth=*static_cast<Booth*>(getContentComponent());
             booth.viewPreferences=syzygy::readBoothView(syzygy::boothViewPreferencesFile());
+            booth.appearance=syzygy::readBoothAppearance(syzygy::boothAppearanceFile());
             booth.applyBoothView();
         }
         setVisible(visible);
@@ -3897,7 +4052,7 @@ public:
             booth->phonesLevel.setValue(1,dontSendNotification);
             booth->phonesMix.setValue(0,dontSendNotification);
             booth->audioStarter=[booth]{return booth->startSourceSoftware();};
-            booth->takeButton.onClick();
+            booth->showRecording();
             booth->decks[0].play.onClick();
             struct Checks {
                 int step=0;
@@ -4101,7 +4256,7 @@ public:
                     }
                     booth->recordingWindow->closeButtonPressed();
                     booth->status.setText("Unrelated booth message",dontSendNotification);
-                    booth->takeButton.onClick();
+                    booth->showRecording();
                     auto& panel=*booth->recordingWindow->panel;
                     checks->takeIncompleteVisible=panel.status.getText()=="Incomplete take"&&panel.reveal.isEnabled()
                         &&panel.take==interrupted&&panel.location.getText()==interrupted.getFullPathName()
@@ -5683,7 +5838,7 @@ public:
             const bool defaultCompact=booth->viewPreferences.sections==syzygy::BoothViewPreferences::compact
                 &&!booth->decks[0].deckPanel.isVisible();
             booth->applyViewCommand(10);
-            const auto uiFont=booth->skin.getTextButtonFont(booth->midiButton,30).getTypefacePtr()->getName();
+            const auto uiFont=booth->skin.getTextButtonFont(booth->settingsButton,30).getTypefacePtr()->getName();
             const auto titleFace=Font(FontOptions(20.f,Font::bold)).getTypefacePtr();
             const auto titleFont=titleFace->getName();
             const auto italicFace=Font(FontOptions(14.f,Font::italic)).getTypefacePtr();
@@ -5697,7 +5852,7 @@ public:
                 &&boldItalicFace->getName()==uiFont&&boldItalicFace->getStyle()=="Bold Italic"&&transportSymbols;
             for(const auto size:std::array<Point<int>,4>{{{1024,650},{1366,768},{1440,900},{1920,1080}}})for(bool single:{false,true})for(bool grid:{false,true})for(bool effects:{false,true})for(bool library:{false,true}){
                 booth->libraryOpen=library;booth->fxOpen=effects;booth->fx.setVisible(effects);booth->singleDeck=single;booth->focused=0;booth->decks[0].gridOpen=grid;booth->decks[0].grid.setVisible(grid);booth->setSize(size.x,size.y);booth->resized();for(auto& d:booth->decks)d.resized();
-                const std::array<Component*,10> toolbar{&booth->heading,&booth->programmeButton,&booth->recordButton,&booth->takeButton,&booth->midiButton,&booth->fxButton,&booth->layoutButton,&booth->audioSettingsButton,&booth->libraryButton,&booth->audioSummary};
+                const std::array<Component*,7> toolbar{&booth->heading,&booth->settingsButton,&booth->recordButton,&booth->fxButton,&booth->layoutButton,&booth->libraryButton,&booth->audioSummary};
                 bool valid=true;for(size_t i=0;i<toolbar.size();++i){valid&=booth->getLocalBounds().contains(toolbar[i]->getBounds())&&!toolbar[i]->getBounds().isEmpty();for(size_t j=i+1;j<toolbar.size();++j)valid&=!toolbar[i]->getBounds().intersects(toolbar[j]->getBounds());}
                 const auto focusBounds=booth->deckFocus.getBounds();
                 valid&=booth->deckFocus.isVisible()==single;
@@ -6118,6 +6273,61 @@ public:
                 FileOutputStream png(out.getSiblingFile("deck-details-and-keys.png"));
                 PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
             }
+
+            using Theme=syzygy::ThemeRole;
+            const auto themeIndex=[](Theme role){return static_cast<size_t>(role);};
+            const auto settings=booth->settingsMenu();
+            std::array<bool,8> settingsEntries{};
+            PopupMenu::MenuItemIterator items(settings);
+            while(items.next()){
+                const auto& item=items.getItem();
+                if(item.itemID>0&&item.itemID<=static_cast<int>(settingsEntries.size()))
+                    settingsEntries[static_cast<size_t>(item.itemID-1)]=item.image!=nullptr&&item.isEnabled;
+            }
+            bool appearanceSettings=booth->settingsButton.isVisible()
+                &&std::all_of(settingsEntries.begin(),settingsEntries.end(),[](bool found){return found;});
+            for(auto glyph:{static_cast<int>(Skin::settingsSymbol),0xe51c,0xe518,0xe40a,0xe050,0xe312,0xe7ef,
+                    static_cast<int>(Skin::recordSymbol),0xe639,0xe9e4}){
+                appearanceSettings&=symbols&&static_cast<bool>(symbols->getNominalGlyphForCodepoint(static_cast<juce_wchar>(glyph)));
+            }
+            booth->openSetting(1);
+            appearanceSettings&=booth->appearance.light
+                &&syzygy::themeColour(*booth,Theme::panel).getPerceivedBrightness()>.8f
+                &&syzygy::themeColour(deck.wave,Theme::waveform).getPerceivedBrightness()>.8f;
+            {
+                FileOutputStream png(out.getSiblingFile("light-booth.png"));
+                PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
+            }
+            booth->openSetting(2);
+            auto& appearancePanel=*booth->appearanceWindow->panel;
+            appearanceSettings&=appearancePanel.light.getToggleState();
+            const auto testTint=Colour::fromRGB(44,84,138);
+            appearancePanel.role.setSelectedId(static_cast<int>(Theme::deckA)+1,dontSendNotification);
+            appearancePanel.editColour(Theme::deckA,testTint);
+            appearanceSettings&=deck.badge.findColour(Label::textColourId)==testTint
+                &&booth->channels[0].low.findColour(Slider::rotarySliderFillColourId)==testTint;
+            const auto appearanceFile=out.getSiblingFile("appearance-round-trip.json");
+            syzygy::saveBoothAppearance(appearanceFile,booth->appearance);
+            const auto roundTrip=syzygy::readBoothAppearance(appearanceFile);
+            appearanceSettings&=roundTrip.light&&roundTrip.active()[themeIndex(Theme::deckA)]==testTint.getARGB()
+                &&roundTrip.overrides[0][themeIndex(Theme::deckA)]==0;
+            {
+                FileOutputStream png(out.getSiblingFile("light-appearance.png"));
+                PNGImageFormat().writeImageToStream(appearancePanel.createComponentSnapshot(appearancePanel.getLocalBounds()),png);
+            }
+            appearancePanel.resetColour.onClick();
+            appearanceSettings&=deck.badge.findColour(Label::textColourId)!=testTint;
+            appearancePanel.dark.onClick();
+            appearanceSettings&=!booth->appearance.light
+                &&syzygy::themeColour(*booth,Theme::panel).getPerceivedBrightness()<.2f;
+            {
+                FileOutputStream boothPng(out.getSiblingFile("dark-booth.png"));
+                PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),boothPng);
+                FileOutputStream png(out.getSiblingFile("dark-appearance.png"));
+                PNGImageFormat().writeImageToStream(appearancePanel.createComponentSnapshot(appearancePanel.getLocalBounds()),png);
+            }
+            booth->appearanceWindow->closeButtonPressed();
+            pass&=appearanceSettings;
             deck.playing=false;
             booth->libraryOpen=false;
             booth->refreshLibraryKey();
@@ -6146,7 +6356,7 @@ public:
                 [](const auto& channel){return channel.fader.getValue()==1.&&channel.cue.getBottom()<=channel.name.getY()
                     &&channel.low.getX()<channel.mid.getX()&&channel.mid.getX()<channel.hi.getX();});
             pass&=pairLayout&&waveformZoom&&viewOptions&&waveformLayouts&&loopControls&&freshLoopControls&&mixerUnity&&fxColours&&trackDetails&&libraryKeys;
-            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"pairLayout",pairLayout},{"defaultCompact",defaultCompact},{"fxColours",fxColours},{"waveformLayouts",waveformLayouts},{"horizontalStack",horizontalStack},{"verticalStack",verticalStack},{"pairStack",pairStack},{"stackReturned",returned},{"loopControls",loopControls},{"freshLoopControls",freshLoopControls},{"fourBeatReady",fourBeatReady},{"emptyReloop",emptyReloop},{"fourBeat",fourBeat},{"halved",halved},{"doubled",doubled},{"exited",exited},{"recalled",recalled},{"mixerUnity",mixerUnity},{"viewOptions",viewOptions},{"viewSaved",viewSaved},{"trackDetails",trackDetails},{"libraryKeys",libraryKeys},{"controllerLayout",controllerLayout},{"compactLayout",compactLayout},{"customLayout",customLayout},{"viewReset",viewReset},{"waveformZoom",waveformZoom},{"pairAB",pairAB},{"pairCD",pairCD},{"pairToSingle",pairToSingle},{"pairToFour",pairToFour},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"pairLayout",pairLayout},{"defaultCompact",defaultCompact},{"fxColours",fxColours},{"appearanceSettings",appearanceSettings},{"waveformLayouts",waveformLayouts},{"horizontalStack",horizontalStack},{"verticalStack",verticalStack},{"pairStack",pairStack},{"stackReturned",returned},{"loopControls",loopControls},{"freshLoopControls",freshLoopControls},{"fourBeatReady",fourBeatReady},{"emptyReloop",emptyReloop},{"fourBeat",fourBeat},{"halved",halved},{"doubled",doubled},{"exited",exited},{"recalled",recalled},{"mixerUnity",mixerUnity},{"viewOptions",viewOptions},{"viewSaved",viewSaved},{"trackDetails",trackDetails},{"libraryKeys",libraryKeys},{"controllerLayout",controllerLayout},{"compactLayout",compactLayout},{"customLayout",customLayout},{"viewReset",viewReset},{"waveformZoom",waveformZoom},{"pairAB",pairAB},{"pairCD",pairCD},{"pairToSingle",pairToSingle},{"pairToFour",pairToFour},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
                 {"performanceReadings",syzygy::object({{"offline",offlineReadings},{"measured",numericReadings},{"reconnecting",recoveringReadings}})}}));
             if(!pass)setApplicationReturnValue(1);quit();return;
         }

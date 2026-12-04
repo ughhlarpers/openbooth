@@ -1,4 +1,5 @@
 #pragma once
+#include "BoothAppearance.h"
 #include <array>
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -40,15 +41,13 @@ struct HarmonicKey {
         return {(minor?minorNumbers:majorNumbers)[static_cast<size_t>((pitch+12)%12)],!minor};
     }
 
-    juce::Colour colour() const {
-        // Match the hues around the Camelot wheel, with legible light tones for the dark booth.
-        constexpr std::array<juce::uint32,12> wheel{
-            0xff85f3b9,0xff9af091,0xffb7e578,0xffd8d57f,0xfff5ae8a,0xfffa8d95,
-            0xffee8ab4,0xffd58de0,0xffbc97f5,0xffaaadf7,0xff93caf9,0xff83eaf0
-        };
-        if(!*this)return juce::Colours::lightgrey;
-        const auto hue=juce::Colour(wheel[static_cast<size_t>(number-1)]);
-        return major?hue:hue.interpolatedWith(juce::Colours::white,.19f);
+    juce::Colour colour(const juce::Component* owner=nullptr) const {
+        if(!*this)return owner?themeColour(*owner,ThemeRole::muted):juce::Colours::lightgrey;
+        const auto index=static_cast<size_t>(ThemeRole::key1)+static_cast<size_t>(number-1);
+        const auto hue=owner?themeColour(*owner,static_cast<ThemeRole>(index)):juce::Colour(themeSwatches[index].dark);
+        if(major)return hue;
+        const auto backdrop=owner?themeColour(*owner,ThemeRole::panel):juce::Colours::black;
+        return hue.interpolatedWith(backdrop.contrasting(),.16f);
     }
 };
 

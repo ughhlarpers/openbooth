@@ -1,4 +1,5 @@
 #pragma once
+#include "BoothAppearance.h"
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "EngineFileHost.h"
 namespace syzygy {
@@ -31,7 +32,7 @@ public:
         bool contained=true;for(auto* c:std::initializer_list<const juce::Component*>{&title,&status,&note,&link,&enable,&copy})contained&=getLocalBounds().contains(c->getBounds())&&!c->getBounds().isEmpty();
         return object({{"contained",contained},{"copyEnabled",copy.isEnabled()},{"enableEnabled",enable.isEnabled()},{"polling",isTimerRunning()},{"status",status.getText()}});
     }
-    void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff17191b));}
+    void paint(juce::Graphics& g)override{g.fillAll(themeColour(*this,ThemeRole::panel));}
     void resized()override{
         auto a=getLocalBounds().reduced(22);title.setBounds(a.removeFromTop(32));a.removeFromTop(10);status.setBounds(a.removeFromTop(32));
         link.setBounds(a.removeFromTop(32));a.removeFromTop(10);auto buttons=a.removeFromTop(32);enable.setBounds(buttons.removeFromLeft(140));buttons.removeFromLeft(10);copy.setBounds(buttons.removeFromLeft(150));a.removeFromTop(12);note.setBounds(a);

@@ -37,7 +37,7 @@ class BeatFx final : public juce::Component, private juce::Timer {
         targetAccent=boothAccent;
         size_t selected=0,count=0;
         for(size_t i=0;i<4;++i)if(assign[i].getToggleState()){selected=i;++count;}
-        if(count==1&&!assign[4].getToggleState())targetAccent=mixerChannelColour(selected);
+        if(count==1&&!assign[4].getToggleState())targetAccent=mixerChannelColour(selected,this);
         for(auto* knob:{&time,&depth})knob->setColour(juce::Slider::rotarySliderFillColourId,targetAccent);
         for(auto* label:{&title,&timeLabel,&depthLabel})label->setColour(juce::Label::textColourId,targetAccent);
         for(auto& band:frequency)band.setColour(juce::TextButton::buttonOnColourId,targetAccent.darker(1.7f));
@@ -84,7 +84,7 @@ public:
     void setAccent(juce::Colour colour){
         boothAccent=colour;
         for(size_t i=0;i<assign.size();++i){
-            const auto tint=i<4?mixerChannelColour(i):colour;
+            const auto tint=i<4?mixerChannelColour(i,this):colour;
             assign[i].setColour(juce::TextButton::buttonOnColourId,tint.darker(1.15f));
             assign[i].setColour(juce::TextButton::textColourOffId,tint);
         }
@@ -114,7 +114,7 @@ public:
     }
     double effectiveBpm()const{return automatic.getToggleState()?automaticBpm:bpm.getValue();}
     void updateTempo(double value){automaticBpm=value;if(automatic.getToggleState())bpm.setValue(value,juce::dontSendNotification);}
-    void paint(juce::Graphics& g)override{g.setColour(juce::Colour(0xff191b1e));g.fillRoundedRectangle(getLocalBounds().toFloat(),5);}
+    void paint(juce::Graphics& g)override{g.setColour(themeColour(*this,ThemeRole::raised));g.fillRoundedRectangle(getLocalBounds().toFloat(),5);}
     static int preferredHeight(int width,bool libraryShowing){return width<1000&&!libraryShowing?100:72;}
     void resized()override{
         const bool threeRows=getHeight()>=96;
