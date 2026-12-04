@@ -210,6 +210,8 @@ jobs:
       - name: Verify playback and recording through a delayed relay reconnect
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          python native-frontend/tools/test-mixed-room-evidence.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/mixed-room-acceptance.py delayed-relay --exe "$exe" --out ci-evidence/delayed-relay
           exit $LASTEXITCODE
       - name: Verify Performance panel counters during native room playback
