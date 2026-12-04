@@ -18,8 +18,9 @@ juce::var retain(const juce::var& fact){
 }
 }
 bool validCueFact(const juce::var& f){
-    if(!f.isObject()||f["t"].toString()!="cue-edit"||!f["peer"].isString()||!validPeer(f["peer"].toString())||!f["loadPeer"].isString()||!validPeer(f["loadPeer"].toString())||!integer(f["deck"],0,3)||!integer(f["slot"],-1,7)||!integer(f["seq"],1,9007199254740991.)||!integer(f["loadSeq"],1,9007199254740991.)||!eventNumber(f["at"])||!std::isfinite(static_cast<double>(f["at"]))||!f.hasProperty("cue"))return false;
+    if(!f.isObject()||f["t"].toString()!="cue-edit"||!f["peer"].isString()||!validPeer(f["peer"].toString())||!f["loadPeer"].isString()||!validPeer(f["loadPeer"].toString())||!integer(f["deck"],0,3)||!integer(f["slot"],-1,11)||!integer(f["seq"],1,9007199254740991.)||!integer(f["loadSeq"],1,9007199254740991.)||!eventNumber(f["at"])||!std::isfinite(static_cast<double>(f["at"]))||!f.hasProperty("cue"))return false;
     if(f["peer"].toString()==f["loadPeer"].toString()&&static_cast<juce::int64>(f["seq"])<=static_cast<juce::int64>(f["loadSeq"]))return false;
+    if(static_cast<int>(f["slot"])>=8&&f["peer"]!=f["loadPeer"])return false;
     const auto c=f["cue"];if(static_cast<int>(f["slot"])==-1)return c.isObject()&&number(c["timeSec"],0,86400);if(c.isVoid())return true;
     if(!c.isObject()||!number(c["timeSec"],0,86400)||!c["comment"].isString()||c["comment"].toString().length()>512||!c["color"].isObject())return false;
     for(const auto* field:{"r","g","b"})if(!integer(c["color"][field],0,255))return false;
@@ -48,7 +49,7 @@ CueJournal::Result CueJournal::ingest(const juce::var& f){
     slot[stamp.peer]=retain(f);++d.version;return Result::retained;
 }
 juce::var CueJournal::winner(const juce::var& load,int index)const{
-    if(!load.isObject()||load["identity"].toString().isEmpty()||index< -1||index>7)return {};
+    if(!load.isObject()||load["identity"].toString().isEmpty()||index< -1||index>11)return {};
     const int deck=load["deck"];if(deck<0||deck>3)return {};const auto& d=decks[static_cast<size_t>(deck)];const auto bank=d.banks.find(load["peer"].toString()+":"+juce::String(static_cast<juce::int64>(load["seq"])));if(bank==d.banks.end())return {};
     const auto& slot=bank->second.slots[static_cast<size_t>(index+1)];auto stamp=eventStamp(load);juce::var result;
     // Seed is the load author's initial version. An own newer sequence replaces

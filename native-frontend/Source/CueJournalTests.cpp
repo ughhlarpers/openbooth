@@ -24,6 +24,23 @@ juce::var cueJournalTests(){
     run("Main cue pending generation and deck isolation",[&]{const auto l=load(),next=load(3);CueJournal j;j.observeLoad(l);j.ingest(point(next,"bbbb",1,200,10));require(j.winner(l,-1).isVoid()&&j.winner(load(3,1),-1).isVoid(),"Pending main cue leaked");j.observeLoad(next);require(static_cast<double>(j.winner(next,-1)["cue"]["timeSec"])==10&&j.ingest(point(l,"cccc",1,400,20))==CueJournal::Result::duplicate,"Main cue crossed a reload");});
     run("Main cue is a bounded non-deletable position with no monitor payload",[&]{const auto l=load();CueJournal j;auto f=point(l,"bbbb",1,200,10);f["cue"].getDynamicObject()->setProperty("phones",1.);f["cue"].getDynamicObject()->setProperty("loopTimeSec",999.);require(j.ingest(f)==CueJournal::Result::retained&&cueFitsLoad(l,f),"Irrelevant main cue payload changed its position contract");const auto v=j.winner(l,-1);require(v["cue"].getDynamicObject()->getProperties().size()==1,"Unrelated monitor metadata retained");f.getDynamicObject()->setProperty("cue",juce::var{});require(!validCueFact(f),"Main cue deletion accepted");f=point(l,"bbbb",2,300,-1);require(!validCueFact(f),"Negative main cue accepted");f=point(l,"bbbb",2,300,181);require(!cueFitsLoad(l,f),"Out-of-track main cue projected");});
     run("A temporarily losing load keeps its own initial main cue",[&]{const auto a=load();auto b=load();b.getDynamicObject()->setProperty("peer","bbbb");b.getDynamicObject()->setProperty("at",150.);DeckTimeline timeline;CueJournal j;for(const auto& l:{a,b}){timeline.ingest(l);j.observeLoad(l);}j.ingest(point(a,"aaaa",2,100,9.25));j.ingest(point(b,"bbbb",2,150,5.25));require(static_cast<double>(j.winner(timeline.load(0),-1)["cue"]["timeSec"])==5.25,"Winning load seed was lost");auto later=b.clone();later.getDynamicObject()->setProperty("seq",3);later.getDynamicObject()->setProperty("at",50.);timeline.ingest(later);j.observeLoad(later);require(static_cast<double>(j.winner(timeline.load(0),-1)["cue"]["timeSec"])==9.25,"Inactive load discarded its prepared main cue");});
+    run("Owner suggestions survive repair without overwriting saved cues",[&]{
+        const auto l=load();
+        CueJournal source;
+        source.observeLoad(l);
+        require(source.ingest(edit(l,"bbbb",1,200,25.,10))==CueJournal::Result::invalid,"Non-owner proposal was accepted");
+        source.ingest(edit(l,"bbbb",1,200,12.,2));
+        const auto proposal=edit(l,"aaaa",2,300,25.,10);
+        require(source.ingest(proposal)==CueJournal::Result::retained,"Owner suggestion was refused");
+        CueJournal peer;
+        for(const auto& f:source.snapshot())peer.ingest(f);
+        peer.observeLoad(l);
+        require(peer.winner(l,10)["cue"]["timeSec"]==juce::var(25.)&&
+                peer.winner(l,2)["cue"]["timeSec"]==juce::var(12.),"Repair combined saved and suggested cues");
+        require(peer.ingest(proposal)==CueJournal::Result::duplicate,"Duplicate suggestion was retained");
+        require(peer.ingest(edit(l,"aaaa",3,310,-1.,10))==CueJournal::Result::retained&&
+                peer.winner(l,10)["cue"].isVoid()&&peer.winner(l,2).isObject(),"Dismissal changed saved cue");
+    });
     bool pass=true;for(const auto& row:rows)pass&=row["status"].toString()=="PASS";return object({{"status",pass?"PASS":"FAIL"},{"rows",rows},{"simulation",true},{"audioDeviceOpened",false}});
 }
 }

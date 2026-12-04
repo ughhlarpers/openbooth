@@ -43,6 +43,8 @@ public:
     std::vector<double> beatTimes;
     std::array<std::optional<double>,8> hotCues;
     std::array<juce::uint32,8> hotColors{0xffe7463d,0xfff28c32,0xffffd85a,0xfff2e9c8,0xff5db1d1,0xff3567ad,0xff65528d,0xff4e8b78};
+    std::array<juce::String,8> suggestionLabels;
+    std::array<std::optional<double>,8> suggestionTimes;
     double loopStart=0,loopEnd=0;
     bool loopActive=false;
     std::optional<double> loopInMark;
@@ -155,7 +157,26 @@ public:
                 g.drawVerticalLine(static_cast<int>(x), 0, static_cast<float>(getHeight()));
             }
         }
-        for(size_t i=0;i<hotCues.size();++i)if(hotCues[i]&&*hotCues[i]>=start&&*hotCues[i]<start+span){const auto x=static_cast<int>((*hotCues[i]-start)/span*width);const auto cue=juce::Colour(hotColors[i]);g.setColour(cue);g.fillRect(x,0,16,14);g.setColour(cue.contrasting());g.drawText(juce::String::charToString(static_cast<juce::juce_wchar>('A'+i)),x,0,16,14,juce::Justification::centred);}
+        for(size_t i=0;i<hotCues.size();++i){
+            const auto point=hotCues[i]?hotCues[i]:suggestionTimes[i];
+            if(!point||*point<start||*point>=start+span)continue;
+            const auto x=static_cast<int>((*point-start)/span*width);
+            const auto cue=juce::Colour(hotColors[i]);
+            auto label=juce::String::charToString(static_cast<juce::juce_wchar>('A'+i));
+            const bool suggestion=suggestionLabels[i].isNotEmpty();
+            if(suggestion)label+=" "+suggestionLabels[i];
+            const int markerWidth=suggestion?std::max(16,std::min(94,getWidth()-x)):16;
+            g.setColour(cue);
+            if(suggestion){
+                g.drawRect(x,0,markerWidth,14);
+                g.drawVerticalLine(x,14.f,static_cast<float>(getHeight()));
+            }else{
+                g.fillRect(x,0,markerWidth,14);
+                g.setColour(cue.contrasting());
+                g.drawText(label,x,0,16,14,juce::Justification::centred);
+            }
+            if(suggestion)g.drawFittedText(label,x+1,0,markerWidth-2,14,juce::Justification::centred,1);
+        }
         g.setColour(themeColour(*this,ThemeRole::playhead));
         const int playhead = overview ? overviewPlayheadColumn(position)
                                       : static_cast<int>((position - start) / span * width);

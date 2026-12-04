@@ -5,9 +5,10 @@ bool validCueFact(const juce::var&);
 bool cueFitsLoad(const juce::var& load,const juce::var& fact);
 // Each slot retains the latest sequence from every editor, including deletions.
 // Slot -1 is the main transport cue; slots 0..7 are the hot cues.
+// Slots 8..11 are preview-only suggestions authored by the load owner.
 // A load's prepared bank is the initial candidate; edits never rewrite it on disk.
 class CueJournal {
-    struct Bank {juce::String loadPeer;juce::int64 loadSeq=0;std::array<std::map<juce::String,juce::var>,9> slots;};
+    struct Bank {juce::String loadPeer;juce::int64 loadSeq=0;std::array<std::map<juce::String,juce::var>,13> slots;};
     struct Deck {uint64_t version=0;std::map<juce::String,Bank> banks;std::map<juce::String,juce::int64> knownLoads;};
     std::array<Deck,4> decks;
     size_t factCount=0;

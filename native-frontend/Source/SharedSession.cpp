@@ -96,7 +96,7 @@ void SharedSession::wire(const juce::String& from,const juce::var& data){
         if(type=="deck-follow"){if(data["peer"].toString()==from)applyFollowFact(data);processFollow();notify();return;}
         if(type=="grid-edit"){if(data["peer"].toString()==from)applyGridFact(data);return;}
         if(type=="deck-jog"){if(data["peer"].toString()==from)applyJogFact(data);return;}
-        if(type=="cue-edit"){applyCueFact(data);notify();return;}
+        if(type=="cue-edit"){if(static_cast<int>(data["slot"])<8||data["peer"].toString()==from)applyCueFact(data);notify();return;}
         if(type=="control"){
             const auto path=data["path"].toString();const auto before=journal.winner(path);
             if(crossfaderControlPath(path)&&!crossfaderPeers.contains(from))return;
