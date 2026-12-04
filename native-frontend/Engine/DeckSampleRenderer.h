@@ -29,10 +29,10 @@ public:
         bool repeatPausedFrame=false;
     };
     struct Frame {float left=0,right=0;};
-    bool reset(StereoGrainSearch::Query source,bool corrections=true) noexcept {
-        ready=false;query=source;correct=corrections;path=0;bendLive=false;
+    bool reset(StereoGrainSearch::Query source,std::span<const double> weights,bool corrections) noexcept {
+        ready=false;query=source;bendWindow=weights;correct=corrections;path=0;bendLive=false;
         previousL=previousR=offsetL=offsetR=0;
-        if(!bendRenderer.reset(source,0)||!directRenderer.reset(source.left,source.right,source.trackRate,source.outputRate,corrections)||!steadyRenderer.reset(source))return false;
+        if(!bendRenderer.reset(source,0,bendWindow)||!directRenderer.reset(source.left,source.right,source.trackRate,source.outputRate,corrections)||!steadyRenderer.reset(source))return false;
         repeatLength=static_cast<int>(std::round(.1736*source.outputRate));
         repeatCursor=-1;decay=std::exp(-1/(.0015*source.outputRate));ready=true;return true;
     }
@@ -43,7 +43,7 @@ public:
         if(input.repeatPausedFrame){
             // A paused CDJ deck auditions a fixed window ending at its anchor.
             // Restart reads fresh sampler history and never splices this window.
-            if(path!=0 && !reset(query,correct))return {};
+            if(path!=0 && !reset(query,bendWindow,correct))return {};
             if(input.discontinuous || repeatCursor<0 || repeatCursor>=repeatLength){
                 repeatStart=input.loop.wrap(input.position)-input.effectiveRate*repeatLength/query.outputRate;
                 repeatCursor=0;
@@ -64,7 +64,8 @@ public:
             left=value.left;right=value.right;arm|=value.discontinuity;
         }else if(input.bend){
             if(!bendLive){
-                if(!bendRenderer.reset(query,input.loop.wrap(input.beforeStep),correct?BendGrainRenderer::Correlation::stereo:BendGrainRenderer::Correlation::leftOnlyReference))return {};
+                const auto correlation=correct?BendGrainRenderer::Correlation::stereo:BendGrainRenderer::Correlation::leftOnlyReference;
+                if(!bendRenderer.reset(query,input.loop.wrap(input.beforeStep),bendWindow,correlation))return {};
                 bendLive=true;
             }
             const auto value=bendRenderer.processPrecise(input.loop.wrap(input.position),input.keyRatio);
@@ -85,6 +86,7 @@ public:
     }
 private:
     StereoGrainSearch::Query query;
+    std::span<const double> bendWindow;
     BendGrainRenderer bendRenderer;
     ScratchSampleRenderer directRenderer;
     // Preserve this read head while another path is active, just as the native
