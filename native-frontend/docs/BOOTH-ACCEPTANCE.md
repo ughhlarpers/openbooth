@@ -2,25 +2,34 @@
 
 Use the same candidate on every test PC. Keep an earlier working preview available. Test from a fresh profile with familiar tracks or copies of a prepared USB library. Start with playback and headphone levels down, then bring them up as needed. Use a quiet booth and record the exact package or app revision, OS, audio driver, and connected equipment.
 
-For an isolated Windows profile, open PowerShell in the extracted folder and launch the preview once this way. Reuse the same PowerShell session to test settings after relaunch.
+On Windows, open PowerShell in the extracted folder. Record the build and launch with a fresh profile. Reuse the same PowerShell window to test settings after relaunch.
 
 ```powershell
+$build = Get-Content -LiteralPath '.\build-evidence.json' -Raw | ConvertFrom-Json
+$os = Get-CimInstance Win32_OperatingSystem
+[pscustomobject]@{
+    SourceCommit = $build.sourceCommit
+    ExeSHA256 = (Get-FileHash -LiteralPath '.\Syzygy Native Preview.exe').Hash
+    WindowsVersion = $os.Version
+    WindowsBuild = $os.BuildNumber
+} | ConvertTo-Json
 $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path $env:TEMP ("SyzygyBooth-" + [guid]::NewGuid())
 & '.\Syzygy Native Preview.exe'
 ```
 
 ## Solo and controller pass
 
-1. In **AUDIO**, select the intended device. With **Stereo output**, load a track and press PLAY. Verify the correct output, pause and resume, then choose **Disable audio** and reopen it from PLAY. If the booth exposes at least four output channels, repeat with **Speakers 1-2 / headphones 3-4**.
-2. In **MIDI**, connect each player and mixer separately. Verify that each player's PLAY, held CUE, tempo, jog touch and direction affect the intended deck. Test **Pick on Screen** with a spare mapping, then reopen the app and verify the mapping still works. With the CDJ presets, try TRACK FILTER plus a hot-cue pad to swap two players. Confirm the new routing and match the physical pitch fader before moving the destination tempo.
-3. On a prepared track, verify the waveform, beatgrid and existing cues. Try a quantized hot cue, a fractional loop, a beat jump, and one temporary grid edit. Undo the edit or use a disposable profile.
-4. While a test track plays at a comfortable level, try trim, EQ, channel level, crossfader assignment and one Beat FX. Verify the intended channel changes and listen for discontinuities. Disconnect and reconnect one controller at a time. Confirm a held CUE or scratch releases on disconnect, and that automatic reconnect does not jump the channel or master to the physical position before pickup.
+1. In **AUDIO**, select the intended device and **Stereo output**. Load a track and press **PLAY**. Verify the correct output, pause and resume, then choose **Disable audio** and reopen from **PLAY**. Record the **Audio ready** device name, sample rate and output channel count. If the driver exposes four or more output channels, repeat with **Speakers 1-2 / headphones 3-4**.
+2. On Windows, check that each CDJ and the DJM-A9 appears in Device Manager. In **MIDI**, choose **REFRESH**, select an input, and choose **CONNECT**. Check each input separately. If a connected device sends no usable control, use **MIDI MONITOR → START CAPTURE**, move one control, then **STOP CAPTURE**. Record whether packets appeared for that input. **COPY CAPTURE** provides a short JSON report if needed.
+3. Choose a **CDJ-3000 / Deck A** through **CDJ-3000 / Deck D** preset on each player input. Set its MIDI channel and choose **ADD PRESET**. Add the **DJM-A9** preset on the mixer input. Verify PLAY, held CUE, tempo and jog direction on the intended decks. Test **PICK ON SCREEN** with a spare mapping and reopen Syzygy to verify it persists. On a mapped CDJ, hold **TRACK FILTER** and press **Hot Cue A–D** to assign the player. If the destination is occupied, the two players' assignments swap. Confirm the destination and move the physical tempo fader through the app value before testing its response.
+4. On a prepared track, verify the waveform, beatgrid and existing cues. Try a quantized hot cue, a fractional loop, a beat jump, and one temporary grid edit. Undo the edit or use a disposable profile.
+5. While a test track plays, try trim, EQ, channel level, crossfader assignment and one Beat FX. Check those software controls and any hardware mappings used to drive them. Disconnect and reconnect one controller at a time. Verify held CUE or scratch releases, then verify pickup before pitch or mixer values move.
 
 ## Private CUE and recording
 
 1. Start a take with deck A audible in programme. Load and play a distinct track on deck B with its channel level at zero.
-2. Turn on deck B's **mixer CUE** and set the headphone blend toward CUE. Confirm B is audible in headphones and absent from the speakers. Listen again with CUE off. In stereo-only mode, record this test as skipped.
-3. Stop the take. Open the saved WAV from **TAKE**. Check that deck A is audible throughout, the B track is absent, and the file opens through its end. Note the take status and any interruptions.
+2. Turn on deck B's **mixer CUE** and set **CUE / MIX** toward CUE. Confirm B is audible in headphones and absent from the speakers. Listen again with CUE off. In stereo-only mode, record private CUE as skipped and continue the programme recording check.
+3. Select **STOP REC** and check the take status in **TAKE**. Listen to the saved WAV through its end. Deck A should be audible throughout, with no B track in the recording. Record any interruption.
 
 ## Separate networks and platform coverage
 
@@ -28,5 +37,5 @@ Follow the [room-code rehearsal](MIXED-OS-ROOM-ACCEPTANCE.md) from two endpoints
 
 For macOS, record Apple Silicon or Intel, the exact app bundle used, and which hardware routes were exercised. Keep hosted software results and physical results separate. If a route or device is unavailable, record the reason.
 
-Report the package revision, endpoint setup, step that failed, and the visible message. Keep room codes, local profile files, and music out of public reports.
+Report the build fingerprint, controller models and firmware, the audio driver or endpoint, and a result for each check. Record an exact message or symptom for failures and a reason for skips. Separate device detection, captured MIDI input, deck assignment and pickup, audio routing, and recording in the report. Keep room codes, local profile files and music out of public reports.
 
