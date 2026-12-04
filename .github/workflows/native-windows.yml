@@ -185,7 +185,9 @@ jobs:
           $out = Join-Path $PWD 'ci-evidence/recording-opening/result.json'
           $proc = Start-Process -FilePath $exe -ArgumentList @('--recording-opening-failure-test', ('"' + $out + '"')) -WindowStyle Hidden -PassThru
           if (-not $proc.WaitForExit(20000)) { $proc.Kill(); throw 'Recording opening test timed out' }
-          exit $proc.ExitCode
+          if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
+          python native-frontend/tools/recording-lifecycle-acceptance.py --exe "$exe" --out ci-evidence/recording-lifecycle
+          exit $LASTEXITCODE
       - name: Recover WAV audio left after an interrupted process
         run: |
           $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
@@ -359,6 +361,8 @@ jobs:
             ci-evidence/recording-folder/*.json
             ci-evidence/recorder/result.json
             ci-evidence/recording-opening/result.json
+            ci-evidence/recording-lifecycle/result.json
+            ci-evidence/recording-lifecycle/*/result.json
             ci-evidence/usb/result.json
             ci-evidence/analysis-cache/result.json
             ci-evidence/fallback-variable-room/result.json
