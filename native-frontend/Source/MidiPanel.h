@@ -26,11 +26,13 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
             if(auto packet=MidiPacket::parse(raw,message.getRawDataSize()))enqueue(*packet,raw);
         }
         void enqueue(const MidiPacket& packet,const unsigned char* raw=nullptr){
+            const auto revision=panel.profileRevision.load(std::memory_order_relaxed);
             {
                 const auto write=fifo.write(1);
                 if(write.blockSize1){
                     auto& event=queue[static_cast<size_t>(write.startIndex1)];
                     event.packet=packet;
+                    event.profileRevision=revision;
                     event.capture=raw?panel.captureTicket.load(std::memory_order_relaxed):0;
                     if(event.capture!=0){
                         std::copy_n(raw,3,event.bytes.begin());
@@ -43,6 +45,7 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
         }
     };
     MidiInputTrace trace;
+    std::atomic<unsigned> profileRevision{0};
     std::atomic<unsigned> captureTicket{0};
     unsigned inputCapture=0;
     bool monitorVisible=false;
@@ -331,6 +334,8 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
         modifier.reset();
         modifierPort.clear();
         learnModifier.setButtonText("LEARN SHIFT");
+        // A queued message belongs to the profile under which it arrived.
+        profileRevision.fetch_add(1,std::memory_order_relaxed);
         layered.setToggleState(router.layered,juce::dontSendNotification);
         name.setText(router.name,false);
         refreshTable();
@@ -551,10 +556,11 @@ public:
         const auto dropped=port.lost.exchange(0);
         const auto read=port.fifo.read(2048);
         const auto ticket=captureTicket.load(std::memory_order_relaxed);
+        const auto revision=profileRevision.load(std::memory_order_relaxed);
         if(ticket!=0&&dropped)trace.queueLost(dropped);
         const auto consume=[&](const QueuedMidiPacket& event){
             if(ticket!=0&&event.capture==ticket)trace.append(port.id,port.label,event);
-            if(!dropped)consumePacket(event.packet,port.id,legacyInput);
+            if(!dropped&&event.profileRevision==revision)consumePacket(event.packet,port.id,legacyInput);
         };
         if(dropped){
             router.releaseInput(port.id,legacyInput);
