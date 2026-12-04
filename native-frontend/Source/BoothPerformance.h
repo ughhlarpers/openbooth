@@ -46,6 +46,8 @@ juce::var Booth::performanceReport(){
     for(const auto& field:timing.getDynamicObject()->getProperties())audio->setProperty(field.name,field.value);
    #if defined(SYZYGY_SOURCE_ONLY)
     audio->setProperty("sourcePcmResidentBytes",engine.sourcePcmResidentBytes());
+    audio->setProperty("sourcePcmBudgetBytes",static_cast<juce::int64>(engine.sourcePcmBudget()));
+    audio->setProperty("sourceDiskMissedBlocks",engine.sourceDiskMissedBlocks());
     const auto preparing=engine.sourcePcmPreparingDeck();
     audio->setProperty("sourcePcmPreparingDeck",preparing<0?var{}:var(preparing+1));
    #endif

@@ -14,22 +14,26 @@ Extract the whole ZIP and launch **Syzygy Native Preview.exe**. Keep the other f
 ## Library and beatgrids
 
 - **BROWSE** toggles the library for rekordbox USB exports and installed collections. If automatic discovery misses an installed collection, use **LOCATE** and select its `master.db`. Syzygy opens the database, playlists, audio and analysis files read-only. You can hide the library for more deck space.
+- The library **KEY** column names the reference deck. Filled badges are the same key and outlined badges show adjacent or relative Camelot keys. It follows the playing tempo master when it has a key, then another playing deck or the selected deck.
 - Drag a row onto a paused deck or choose a target deck and use **LOAD SELECTED**. From the search field, press Enter to focus the results, Up or Down to select, and Enter to load into the selected deck.
-- Scroll over the main waveform or use its **− / +** buttons to zoom. Click or drag the overview waveform to seek through the whole track.
+- Scroll over a waveform or use **ZOOM − / +** to change the detail view. Hide those buttons under **View > Waveforms > Show zoom buttons**. Click or drag the overview to seek through the whole track.
 - Syzygy reuses prepared grids, waveforms and cue metadata when available. A track without usable timing is analyzed locally. The analyzer can recognize a supported tempo change. For uncertain timing, keep the waveform and edit the grid manually.
 - **GRID** edits take effect as you make them, including during playback. Use **BEAT 1 HERE**, the grid offset buttons, and undo or reset. Convert a variable grid explicitly before scaling it as a constant tempo. Solo grid and cue changes persist in the local Syzygy profile without modifying the source library.
+
+Local tracks share a decoded audio budget sized to installed RAM. A single long track can use the space available in that budget. Very long files with no imported timing load with a peak waveform and can be beatgridded manually.
 
 Source-engine decks accept WAV, MP3, FLAC, AIFF and Ogg, with sample rates from 8 to 192 kHz. Windows also supports AAC in M4A through Media Foundation. For room transfer, the sending Windows booth converts supported M4A audio to a temporary lossless WAV within the room's 512 MiB transfer limit.
 
 ## Decks, mixer and FX
 
-Open **View** from the deck-count button. **Full**, **Compact**, and **Controller** choose which deck rows are visible. **Deck controls** lets you adjust individual rows and move the overview above the main waveform. **Accent color** changes the shared controls. Choices are saved locally, and hidden controls keep their MIDI assignments.
+Open **View** from the deck-count button. **Compact** is the default. **Full**, **Compact**, and **Controller** choose which deck rows are visible. **Deck controls** lets you adjust individual rows and move the overview above the main waveform. **Waveforms** switches between per-deck waveforms, horizontal lanes above the booth, and vertical lanes in the center. **Accent color** changes the shared controls. Choices are saved locally, and hidden controls keep their MIDI assignments.
 
 - The deck panel selector switches between **Hot cues**, **Loops**, **Beat jump** and **Options**. **Options** includes eject and quantization controls. **Q** enables timing quantization. **SYNC** follows the tempo master, and **MASTER** selects the tempo leader. A quantized start may show **QUEUED**. Press it again to cancel the pending start.
 - Use an empty hot cue slot to set a cue and an occupied slot to trigger it. Ctrl replaces it and Shift deletes it. Shift and the deck's **CUE** set its main cue.
-- In **Loops**, set the beat length and use **AUTO LOOP** to catch a fresh loop or exit it. Use **IN**, **OUT** and **RELOOP** for manual loops. **J-** and **J+** use the selected beat jump length. Jumping with a loop active moves the loop and playhead together.
+- **4 BEAT** catches a four-beat loop and becomes **1/2** while looping. Use **x2** to double the loop. **EXIT** leaves the loop. **RELOOP** becomes available after the first loop and recalls its boundaries. The **Loops** tab still has additional lengths and adjustments. **J-** and **J+** use the selected beat jump length. Jumping with a loop active moves the loop and playhead together.
+- BPM, the Camelot key, and time remaining / total duration sit beside **SYNC** and **MASTER**. Time is shown in minutes and seconds. Hold the nudge **− / +** buttons beside the tempo slider to bend playback temporarily. Hold Shift for a finer bend.
 - Click the range beside a deck's pitch fader to cycle 6%, 10%, 16% and Wide. **RESET** temporarily returns to the original tempo. Tap it again or move the fader to exit reset.
-- Mixer channels have **TRIM**, **HI/MID/LOW**, **COLOR** and **LEVEL** knobs. Double-click a knob for its normal setting. Assign decks **Left**, **Thru** or **Right** for crossfading. **Thru** bypasses the crossfader.
+- Mixer channels have **CUE** above the channel name, with **LOW / MID / HI** ordered from left to right. The inner ring on **LEVEL** shows the signal before the knob, so it stays active at zero when audio is coming in. The adjacent meter shows the level after the knob. Channel level and local master start at unity. Use trim to balance different track levels. Double-click a knob for its normal setting. Assign decks **Left**, **Thru** or **Right** for crossfading. **Thru** bypasses the crossfader.
 - Open **FX** to choose Sound Color or Beat FX, select a channel or master, and set the beat length, time and depth. **AUTO** follows a deck's tempo. Use **TAP** for manual tempo.
 
 ## MIDI and controllers

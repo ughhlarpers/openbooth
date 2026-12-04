@@ -146,6 +146,9 @@ try:
  strip_paths={f'ch{i}.{name}' for i in range(4) for name in ('trim','eqHi','eqMidHi','eqLo','color','fader')}
  assert all(strip_paths<=values(n).keys() for n in ('a','b'))
  if a.source_software:start_source_tracks()
+ restored={f'ch{i}.fader':.7 for i in range(4)}
+ for path,v in restored.items():ui('a',path,v)
+ wait(lambda:same(restored))
  base={n:frames(n) for n in ('a','b')}
  if a.source_software:
   # Compare whole repeats of the half-second fixture, regardless of its current phase.
@@ -161,14 +164,14 @@ try:
   command('b',{'t':'monitor','field':'master','value':.8})
   wait(lambda:abs(report('b')['master']-.8)<1e-9)
  command('a',{'t':'monitor','field':'master','value':0});command('a',{'t':'monitor','field':'phones','value':.2});command('a',{'t':'monitor','field':'mix','value':.8});command('a',{'t':'monitor','field':'cue','deck':0,'on':True})
- restored={f'ch{i}.fader':.7 for i in range(4)}
  for path,v in restored.items():ui('b',path,v)
  wait(lambda:same(restored));wait(lambda:report('a')['master']==0 and abs(report('a')['phonesLevel']-.2)<1e-9 and abs(report('a')['phonesMix']-.8)<1e-9)
  if a.source_software:programme_window('restored-master-local-zero',24000)
  else:
   start={n:frames(n) for n in base};time.sleep(.8)
   for n in base:window(n,'restored-master-local-zero',start[n]+9600,frames(n))
- assert abs(report('b')['master']-.8)<1e-9 and not any(report('b')['privateCue']) and abs(report('b')['phonesLevel']-.7)<1e-9 and report('b')['phonesMix']==0
+ expected_master=.8 if a.source_software else 1.
+ assert abs(report('b')['master']-expected_master)<1e-9 and not any(report('b')['privateCue']) and abs(report('b')['phonesLevel']-.7)<1e-9 and report('b')['phonesMix']==0
  if a.source_software:
   # Check fader repair before enabling Echo, whose tail continues after a channel mute.
   check_repaired_fader()

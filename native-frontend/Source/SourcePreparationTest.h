@@ -7,10 +7,22 @@ struct SourcePreparationTest {
     static juce::var run() {
         constexpr int smallFrames = 1 << 18;
         constexpr int largeFrames = 1 << 24;
-        constexpr auto stereoLimit=static_cast<juce::int64>(LiveEngine::sourcePcmBudget/(2*sizeof(float)));
-        const bool sourceDimensions=!LiveEngine::sourceFormatError(4,8000,1)
-            &&!LiveEngine::sourceFormatError(stereoLimit,192000,2)
-            &&LiveEngine::sourceFormatError(stereoLimit+1,192000,2)
+        constexpr std::size_t mib=1024*1024;
+        static_assert(LiveEngine::sourcePcmBudgetForMemory(0)==512*mib);
+        static_assert(LiveEngine::sourcePcmBudgetForMemory(4096)==512*mib);
+        static_assert(LiveEngine::sourcePcmBudgetForMemory(8192)==1024*mib);
+        static_assert(LiveEngine::sourcePcmBudgetForMemory(16384)==2048*mib);
+        static_assert(LiveEngine::sourcePcmBudgetForMemory(65536)==2048*mib);
+        const bool adaptiveTrackLimit=[]{
+            for(const auto ram:{4096,8192,16384}){
+                const auto budget=LiveEngine::sourcePcmBudgetForMemory(ram);
+                const auto stereoLimit=static_cast<juce::int64>(budget/(2*sizeof(float)));
+                if(LiveEngine::sourceFormatError(stereoLimit,192000,2,budget)
+                    ||!LiveEngine::sourceFormatError(stereoLimit+1,192000,2,budget))return false;
+            }
+            return true;
+        }();
+        const bool sourceDimensions=adaptiveTrackLimit&&!LiveEngine::sourceFormatError(4,8000,1)
             &&LiveEngine::sourceFormatError(3,48000,1)
             &&LiveEngine::sourceFormatError(4,7999,1)
             &&LiveEngine::sourceFormatError(4,192001,2)

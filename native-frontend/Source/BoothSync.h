@@ -159,4 +159,5 @@ void Booth::refreshSyncControls(){
         else if(soloTimeline.matches(static_cast<int>(i),d.generation)&&soloTimeline.hasPlacement(static_cast<int>(i)))nominal=soloTimeline.nominal(static_cast<int>(i),now);
         if(d.nominalRate!=nominal){d.nominalRate=nominal;d.refreshMetadata();}rate[i].displayNominal(nominal);
     }
+    refreshLibraryKey();
 }

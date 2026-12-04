@@ -129,9 +129,9 @@ public:
         g.fillAll(juce::Colour(0xff080a0c));
         const int width = getWidth();
         if ((bands.empty()&&rgb.empty()) || duration <= 0 || width <= 0) {
-            if (!overview && status.isNotEmpty()) {
+            if ((!overview && status.isNotEmpty()) || showOverviewHint) {
                 g.setColour(juce::Colour(0xff92989e));
-                g.drawFittedText(status, getLocalBounds().reduced(4, 0), juce::Justification::centred, 1);
+                g.drawFittedText(overview ? juce::String(dropHint) : status, getLocalBounds().reduced(4, 0), juce::Justification::centred, 1);
             }
             return;
         }
@@ -166,12 +166,16 @@ public:
     void mouseDown(const juce::MouseEvent& e) override {if(overview)seek(e);else beginAt(e.position.x,e.mods.isShiftDown());}
     void mouseDrag(const juce::MouseEvent& e) override {if(overview)seek(e);else dragTo(e.position.x);}
     void mouseUp(const juce::MouseEvent&)override{endGesture();}
+    std::function<void(int)> onOverviewZoom;
     void mouseWheelMove(const juce::MouseEvent&,const juce::MouseWheelDetails& details)override{
-        if(details.deltaY!=0&&!details.isInertial)zoomBy(details.deltaY>0?1:-1);
+        if(details.deltaY==0||details.isInertial)return;
+        const int step=details.deltaY>0?1:-1;
+        if(overview&&onOverviewZoom)onOverviewZoom(step);
+        else zoomBy(step);
     }
     void focusLost(FocusChangeType)override{endGesture();}
     bool keyPressed(const juce::KeyPress& key)override{if(key==juce::KeyPress::escapeKey&&gesturing){endGesture();return true;}return false;}
-    bool overview = false;
+    bool overview = false, showOverviewHint = false;
     std::function<void(double)> onSeek;
 private:
     bool reducedMotionDetail=false,moving=false;

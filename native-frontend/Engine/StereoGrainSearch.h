@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include "DeckSampleView.h"
 #if defined(_M_X64) || defined(__SSE2__)
 #include <immintrin.h>
 #endif
@@ -72,7 +73,7 @@ public:
 #endif
     };
     struct Query {
-        std::span<const float> left, right;
+        DeckSampleView left, right;
         double trackRate = 48000, outputRate = 48000;
         double previousStartSeconds = 0, desiredStartSeconds = 0;
         int overlapFrames = 360;
@@ -115,7 +116,7 @@ public:
             result.status = Status::boundaryFallback;
             return result;
         }
-        const std::array<std::span<const float>, 2> channels { q.left, q.right };
+        const std::array<DeckSampleView,2> channels { q.left, q.right };
         // Fixed stack scratch, filled only for active corrected searches. PCM is
         // immutable for this call; reference samples need not be indexed again
         // for every candidate. 15 ms at the numeric 192 kHz bound = 2880.

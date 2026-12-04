@@ -8,7 +8,7 @@ class ScratchSampleRenderer {
 public:
     struct Frame {float left=0,right=0;};
     struct PreciseFrame {double left=0,right=0;};
-    bool reset(std::span<const float> l,std::span<const float> r,double track,double output,
+    bool reset(DeckSampleView l,DeckSampleView r,double track,double output,
                bool correctStationary=true) noexcept {
         ready=false;
         if(l.size()<4||(!r.empty()&&r.size()!=l.size())||!std::isfinite(track)||!std::isfinite(output)
@@ -31,7 +31,7 @@ public:
                 cubicTrackSample(right,position*trackRate)*gain};
     }
 private:
-    std::span<const float> left,right;
+    DeckSampleView left,right;
     double trackRate=48000,step=0,gain=1;
     bool ready=false,correct=true;
 };

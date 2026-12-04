@@ -12,7 +12,12 @@ public:
     juce::Label title,paramLabel;
     std::function<void()> changed;
     SoundColorFx(){title.setText("COLOR FX",juce::dontSendNotification);paramLabel.setText("PARAM",juce::dontSendNotification);for(auto* l:{&title,&paramLabel}){l->setFont(juce::FontOptions(10));addAndMakeVisible(l);}rotary(parameter);parameter.setTooltip("Shared Sound Color FX parameter; double-click for neutral");addAndMakeVisible(parameter);parameter.onValueChange=[this]{if(changed)changed();};
-        const char* labels[]{"SPACE","DUB ECHO","CRUSH","SWEEP","NOISE","FILTER"};for(size_t i=0;i<select.size();++i){auto& b=select[i];addAndMakeVisible(b);b.setButtonText(labels[i]);b.getProperties().set(compactCaptionProperty,true);b.setColour(juce::TextButton::buttonOnColourId,juce::Colour(0xffe95049));b.setTooltip("Select "+juce::String(labels[i])+"; press again to turn Color FX off");b.onClick=[this,i]{choose(static_cast<int>(i));};}refresh();}
+        const char* labels[]{"SPACE","DUB ECHO","CRUSH","SWEEP","NOISE","FILTER"};for(size_t i=0;i<select.size();++i){auto& b=select[i];addAndMakeVisible(b);b.setButtonText(labels[i]);b.getProperties().set(compactCaptionProperty,true);b.setTooltip("Select "+juce::String(labels[i])+"; press again to turn Color FX off");b.onClick=[this,i]{choose(static_cast<int>(i));};}refresh();}
+    void setAccent(juce::Colour colour){
+        for(auto& button:select)button.setColour(juce::TextButton::buttonOnColourId,colour.darker(1.15f));
+        for(auto* label:{&title,&paramLabel})label->setColour(juce::Label::textColourId,colour);
+        parameter.setColour(juce::Slider::rotarySliderFillColourId,colour);
+    }
     void refresh(){for(size_t i=0;i<select.size();++i)select[i].setToggleState(static_cast<int>(i)==selectedType,juce::dontSendNotification);}
     void choose(int type){if(type<0||type>5)return;selectedType=selectedType==type?-1:type;refresh();if(changed)changed();}
     std::map<juce::String,double> controlValues()const{return {{"scfx.type",selectedType},{"scfx.param",parameter.getValue()}};}

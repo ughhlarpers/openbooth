@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "EngineFileHost.h"
+#include "HarmonicKey.h"
 #include <set>
 #include <map>
 #include <unordered_map>
@@ -16,6 +17,8 @@ class UsbBrowser final : public juce::Component, public juce::TableListBoxModel 
     juce::File catalogueSource;
     juce::String catalogueNotice;
     double encoderRemainder=0;
+    HarmonicKey referenceKey;
+    int referenceDeck=-1;
 public:
     juce::ComboBox drives,playlists,target;
     juce::TextEditor search;
@@ -157,9 +160,48 @@ public:
         table.repaint();
         if(catalogueNotice.isEmpty())status.setText(juce::String(static_cast<int>(visible.size()))+" tracks | read-only "+juce::String(catalog["sourceKind"].toString()=="collection"?"rekordbox collection":catalog["sourceKind"].toString()=="onelibrary"?"OneLibrary export":"rekordbox export"),juce::dontSendNotification);}
     int getNumRows()override{return static_cast<int>(visible.size());}
+    void setKeyReference(int deck,HarmonicKey key){
+        if(referenceDeck==deck&&referenceKey==key)return;
+        referenceDeck=deck;
+        referenceKey=key;
+        table.getHeader().setColumnName(4,deck<0?"KEY":"KEY / "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+deck)));
+        table.repaint();
+    }
+    HarmonicKey keyAt(int row) const {
+        auto* tracks=catalog["tracks"].getArray();
+        if(!tracks||row<0||static_cast<size_t>(row)>=visible.size())return {};
+        return HarmonicKey::parse((*tracks)[visible[static_cast<size_t>(row)]]["key"].toString());
+    }
+    KeyMatch keyMatchAt(int row) const{return matchHarmonicKey(referenceKey,keyAt(row));}
+    juce::String getCellTooltip(int row,int column)override{
+        if(column!=4||!referenceKey||!keyAt(row))return {};
+        const auto reference="Deck "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+referenceDeck))+" ("+referenceKey.label()+")";
+        const auto match=keyMatchAt(row);
+        if(match==KeyMatch::exact)return "Same key as "+reference;
+        if(match==KeyMatch::compatible)return "Compatible with "+reference;
+        return "No basic Camelot match with "+reference;
+    }
     void paintRowBackground(juce::Graphics& g,int row,int,int height,bool selected)override{g.fillAll(selected?juce::Colour(0xff334337):juce::Colour(row%2?0xff17191c:0xff111316));g.setColour(juce::Colour(0xff292b2e));g.drawHorizontalLine(height-1,0,2000);}
     void paintCell(juce::Graphics& g,int row,int column,int width,int height,bool)override{auto* tracks=catalog["tracks"].getArray();if(!tracks||row<0||row>=getNumRows())return;
         const auto& t=(*tracks)[visible[static_cast<size_t>(row)]];const char* key=column==1?"title":column==2?"artist":column==3?"bpm":"key";
+        if(column==4){
+            const auto harmonic=keyAt(row);
+            if(harmonic){
+                const auto colour=harmonic.colour();
+                const auto match=matchHarmonicKey(referenceKey,harmonic);
+                const auto chip=juce::Rectangle<int>{3,2,juce::jmax(0,juce::jmin(width-6,44)),juce::jmax(0,height-4)};
+                if(match==KeyMatch::exact){
+                    g.setColour(colour);
+                    g.fillRoundedRectangle(chip.toFloat(),3.f);
+                }else if(match==KeyMatch::compatible){
+                    g.setColour(colour.withAlpha(.85f));
+                    g.drawRoundedRectangle(chip.toFloat().reduced(.5f),3.f,1.f);
+                }
+                g.setColour(match==KeyMatch::exact?juce::Colour(0xff131518):colour);
+                g.drawText(harmonic.label(),chip,juce::Justification::centred,false);
+                return;
+            }
+        }
         const auto text=column==3?juce::String(static_cast<double>(t[key]),2):t[key].toString();
         g.setColour(juce::Colour(0xffdedfe2));g.drawText(text,5,0,width-10,height,juce::Justification::centredLeft);}
     void cellDoubleClicked(int row,int,const juce::MouseEvent&)override{loadRow(row);}

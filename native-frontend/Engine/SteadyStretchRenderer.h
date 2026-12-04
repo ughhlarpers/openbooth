@@ -43,7 +43,7 @@ public:
         const double position=read*query.trackRate;
         // Grain read heads can run ahead of transport. Preserve the final PCM
         // value inside the stretch path until the host stops the deck.
-        const auto readEndpoint=[](std::span<const float> samples,double location){
+        const auto readEndpoint=[](DeckSampleView samples,double location){
             return cubicTrackSample(samples,std::min(location,static_cast<double>(samples.size()-1)));
         };
         if(remaining>0){

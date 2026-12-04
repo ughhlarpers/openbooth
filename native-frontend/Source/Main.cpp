@@ -129,7 +129,7 @@ struct Track {
     int64 frames = 0;
     int channels = 0;
     bool analysisCacheHit = false;
-    bool analysisWorkerInvoked=false;
+    bool analysisWorkerInvoked=false,overviewOnly=false;
     bool prepared=false;
     String title,artist;
     syzygy::Grid grid;
@@ -200,8 +200,13 @@ std::shared_ptr<Track> decodeTrack(const File& source, const File& tempRoot, con
     }
 #if JUCE_WINDOWS
     if(syzygy::isM4aFile(source)){
+       #if defined(SYZYGY_SOURCE_ONLY)
+        constexpr auto pcmBudget=syzygy::LiveEngine::sourcePcmDecodeLimit;
+       #else
+        constexpr std::size_t pcmBudget=0;
+       #endif
         auto decoded=syzygy::decodeM4a(source,tempRoot,cancelled,
-            observation?&observation->reads:nullptr,observation?&observation->milliseconds:nullptr);
+            observation?&observation->reads:nullptr,observation?&observation->milliseconds:nullptr,pcmBudget);
         result->frames=decoded.frames;result->sampleRate=decoded.rate;result->channels=decoded.channels;
         result->duration=decoded.seconds;result->pcm=decoded.pcm;
        #if defined(SYZYGY_SOURCE_ONLY)
@@ -213,8 +218,11 @@ std::shared_ptr<Track> decodeTrack(const File& source, const File& tempRoot, con
 #endif
     AudioFormatManager formats; formats.registerBasicFormats();
     std::unique_ptr<AudioFormatReader> reader(formats.createReaderFor(source));
-    if (!reader || reader->sampleRate <= 0 || reader->lengthInSamples <= 0
-        || reader->lengthInSamples > 100000000) throw std::runtime_error("Unsupported or oversized audio file");
+    if (!reader || reader->sampleRate <= 0 || reader->lengthInSamples <= 0)
+        throw std::runtime_error("Unsupported audio file");
+   #if !defined(SYZYGY_SOURCE_ONLY)
+    if(reader->lengthInSamples>100000000)throw std::runtime_error("Oversized audio file");
+   #endif
     result->frames = reader->lengthInSamples; result->sampleRate = reader->sampleRate;
     result->channels = jlimit(1, 2, static_cast<int>(reader->numChannels));
    #if defined(SYZYGY_SOURCE_ONLY)
@@ -250,6 +258,31 @@ std::shared_ptr<Track> decodeTrack(const File& source, const File& tempRoot, con
     if(observation)observation->milliseconds=Time::getMillisecondCounterHiRes()-decodeStart;
     check();checkSource();return result;
 }
+void makeLongTrackWaveform(Track& track,const std::atomic_bool& cancelled){
+    constexpr double waveRate=150.;
+    const auto bins=static_cast<std::size_t>(std::ceil(track.duration*waveRate));
+    track.bands.assign(bins*3,0);
+    BufferedInputStream input(new FileInputStream(track.pcm),256*1024,true);
+    std::vector<float> samples(static_cast<std::size_t>(std::ceil(track.sampleRate/waveRate))+1);
+    for(int channel=0;channel<track.channels;++channel){
+        int64 offset=0;
+        if(!input.setPosition(channel*track.frames*static_cast<int64>(sizeof(float))))
+            throw std::runtime_error("Cannot read the long track waveform");
+        for(std::size_t bin=0;bin<bins&&offset<track.frames;++bin){
+            if(cancelled.load())throw std::runtime_error("Load cancelled");
+            const auto end=std::min(track.frames,static_cast<int64>((bin+1)*track.sampleRate/waveRate));
+            const auto count=static_cast<int>(end-offset);
+            const auto bytes=count*static_cast<int>(sizeof(float));
+            if(input.read(samples.data(),bytes)!=bytes)throw std::runtime_error("Cannot read the long track waveform");
+            float peak=0;
+            for(int i=0;i<count;++i)peak=std::max(peak,std::abs(samples[static_cast<std::size_t>(i)]));
+            const auto value=static_cast<unsigned char>(std::round(jlimit(0.f,1.f,peak)*255.f));
+            for(int band=0;band<3;++band)
+                track.bands[3*bin+band]=std::max(track.bands[3*bin+band],value);
+            offset=end;
+        }
+    }
+}
 bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,const std::shared_ptr<std::atomic_bool>& cancelled,var prepared={},std::optional<syzygy::SharedAnalysis> authoritative={},bool allowWorker=true){
     const auto check=[&]{if(cancelled->load())throw std::runtime_error("Load cancelled");};check();
     if(authoritative){
@@ -281,6 +314,15 @@ bool completeTrack(const std::shared_ptr<Track>& result,const File& tempRoot,con
     }catch(const std::exception&){}
     const bool cacheValid=analysis.has_value();
     if (!cacheValid) {
+        // The analysis worker retains whole channels. Long mixes with no
+        // imported analysis can still play and show real peaks without it.
+        const bool largeForAnalysis=result->frames>100000000
+            ||result->frames*result->channels*static_cast<int64>(sizeof(float))>512ll*1024*1024;
+        if(largeForAnalysis){
+            if(!hasWave)makeLongTrackWaveform(*result,*cancelled);
+            result->overviewOnly=!result->prepared;
+            return true;
+        }
         if(!allowWorker)return false;
         const TemporaryFile generatedFile(File{},tempRoot.getNonexistentChildFile("analysis", ".json"));
         const auto& temporary=generatedFile.getFile();
@@ -451,7 +493,14 @@ public:
             g.setColour(colour);g.strokePath(arc,PathStrokeType(weight,PathStrokeType::curved,PathStrokeType::rounded));
         };
         drawArc(end,Colour(0xff424953));
-        drawArc(angle,slider.findColour(Slider::rotarySliderFillColourId));
+        const auto tint=slider.findColour(Slider::rotarySliderFillColourId);
+        drawArc(angle,tint);
+        const float signal=static_cast<int>(slider.getProperties()["signalLevel"])*.01f;
+        if(signal>0){
+            Path meter;
+            meter.addCentredArc(centre.x,centre.y,radius*.60f,radius*.60f,0,start,start+signal*(end-start),true);
+            g.setColour(tint.withAlpha(.9f));g.strokePath(meter,PathStrokeType(weight*.75f));
+        }
         g.setColour(Colour(0xffe9edf2));
         g.drawLine(centre.x+std::sin(angle)*radius*.28f,centre.y-std::cos(angle)*radius*.28f,
                    centre.x+std::sin(angle)*radius*.55f,centre.y-std::cos(angle)*radius*.55f,weight);
@@ -461,6 +510,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     syzygy::Waveform wave, overview;
     syzygy::GridEditor grid;
     TextButton zoomOut{"-"},zoomIn{"+"};
+    TextButton loopA{"4 BEAT"},loopB{"x2"};
     TextButton unload{"UNLOAD"},play{"PLAY"},cueButton{"CUE"},loop{"LOOP 4"},loopHalf{"/2"},loopTwice{"x2"},edit{"GRID"};
     TextButton syncButton{"SYNC"},masterButton{"MASTER"};
     TextButton quantize{"Q"};
@@ -470,7 +520,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     std::function<void()> onQuantization;
     syzygy::QuantizationSetting quantization()const{return {jlimit(1,6,quantizeDivision.getSelectedId()),quantize.getToggleState()};}
     void applyQuantization(int value){const auto q=syzygy::QuantizationSetting::decode(value);quantize.setToggleState(q.enabled,dontSendNotification);quantizeDivision.setSelectedId(q.division,dontSendNotification);}
-    TextButton minus{"-"},plus{"+"},vinyl{"VINYL"},loopIn{"IN"},loopOut{"OUT"},jumpBack{"J-"},jumpForward{"J+"};
+    TextButton minus{"-"},plus{"+"},vinyl{"VINYL"},jumpBack{"J-"},jumpForward{"J+"};
     ComboBox jumpSize;
     TextButton autoLoop{"AUTO LOOP"},loopSize{"4 BEATS"};
     syzygy::JogController jog;
@@ -482,7 +532,10 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     std::array<std::optional<double>,8> hotLoopEnds;
     static std::array<Colour,8> defaultHotColors(){return {Colour(0xffe7463d),Colour(0xfff28c32),Colour(0xffffd85a),Colour(0xfff2e9c8),Colour(0xff5db1d1),Colour(0xff3567ad),Colour(0xff65528d),Colour(0xff4e8b78)};}
     std::array<Colour,8> hotColors=defaultHotColors();
-    Label title,metadata,badge;
+    Label title,metadata,badge,trackTempo,trackTime,trackKey,zoomLabel;
+    syzygy::HarmonicKey harmonicKey;
+    std::function<void()> onHarmonicKeyChange;
+    int64 displayedRemaining=-1,displayedDuration=-1;
     syzygy::BoothViewPreferences viewPreferences;
     String loadError;
     File loadSource;
@@ -524,14 +577,28 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         deckPanel.setTitle("Deck controls");
         deckPanel.setTooltip("Show hot cues, loop controls, beat jumps or deck options");
         unload.setButtonText("EJECT");
-        for(auto* c:std::initializer_list<Component*>{&minus,&plus,&vinyl,&loopIn,&loopOut,&jumpBack,&jumpForward,&jumpSize,&title,&badge,&metadata,&wave,&overview,&zoomOut,&zoomIn,&unload,&play,&cueButton,&loop,&loopHalf,&loopTwice,&edit,&quantize,&quantizeDivision})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&vinyl,&jumpBack,&jumpForward,&jumpSize,&title,&badge,&metadata,&trackTempo,&trackTime,&trackKey,&wave,&overview,&zoomLabel,&zoomOut,&zoomIn,&loopA,&loopB,&unload,&play,&cueButton,&loop,&loopHalf,&loopTwice,&edit,&quantize,&quantizeDivision})addAndMakeVisible(c);
         const char* divisions[]={"1/8","1/4","1/2","1 beat","1 bar","4 bars"};for(int i=0;i<6;++i)quantizeDivision.addItem(divisions[i],i+1);quantizeDivision.setSelectedId(4,dontSendNotification);
         quantize.setClickingTogglesState(true);quantize.setTooltip("Quantize musical actions to the selected division");quantizeDivision.setTooltip("Quantization division; beat jumps use at most one beat");
         quantize.onClick=[this]{if(onQuantization)onQuantization();};quantizeDivision.onChange=[this]{if(onQuantization)onQuantization();};
         addChildComponent(retryTransfer);retryTransfer.setTooltip("Try downloading this shared track again");retryTransfer.onClick=[this]{if(onRetryTransfer)onRetryTransfer();};
         addChildComponent(grid);
         overview.overview=true;
-        overview.setTooltip("Click or drag to seek through the track");
+        overview.setTooltip("Click or drag to seek through the track. Scroll to zoom the detail waveform.");
+        overview.onOverviewZoom=[this](int step){wave.zoomBy(step);};
+        zoomLabel.setText("ZOOM",dontSendNotification);
+        zoomLabel.setJustificationType(Justification::centred);
+        zoomLabel.setFont(FontOptions(9.f));
+        zoomLabel.setColour(Label::textColourId,Colour(0xffb8bec5));
+        for(auto* label:{&trackTempo,&trackTime,&trackKey}){
+            label->setJustificationType(Justification::centred);
+            label->setBorderSize({0,0,0,0});
+            label->setFont(FontOptions(11.f,Font::bold));
+        }
+        trackTempo.setTitle("Track BPM");
+        trackTime.setTitle("Track time remaining and duration");
+        trackTime.setTooltip("Track time remaining / total duration");
+        trackKey.setTitle("Track key");
         overview.onSeek=[this](double value){seek(value);};
         zoomOut.setTooltip("Zoom out on this waveform");zoomIn.setTooltip("Zoom in on this waveform");
         zoomOut.onClick=[this]{wave.zoomBy(-1);};zoomIn.onClick=[this]{wave.zoomBy(1);};
@@ -545,7 +612,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         jumpBack.setTooltip("Beat jump backward by selected length");jumpForward.setTooltip("Beat jump forward by selected length");jumpBack.onClick=[this]{beatJump(-1);};jumpForward.onClick=[this]{beatJump(1);};
         jog.command=[this](bool active,bool scratch,double hand,bool deadStop){jogDisplayUntil=Time::getMillisecondCounterHiRes()+250;if(onJog)onJog(active,scratch,hand,deadStop);unload.setEnabled(!playing&&!active);};
         minus.onStateChange=[this]{if(minusHeld==minus.isDown())return;minusHeld=minus.isDown();nudge(-1,minusHeld,ModifierKeys::getCurrentModifiersRealtime().isShiftDown());};plus.onStateChange=[this]{if(plusHeld==plus.isDown())return;plusHeld=plus.isDown();nudge(1,plusHeld,ModifierKeys::getCurrentModifiersRealtime().isShiftDown());};
-        loopIn.onClick=[this]{manualIn();};loopOut.onClick=[this]{manualOut();};
+
         wave.onGestureStart=[this]{if(!track)return false;if(loopAdjust){gestureKind=2;gestureBase=loopAdjust==1?wave.loopStart:wave.loopEnd;return true;}if(gridOpen){gestureKind=1;gestureGridDelta=0;grid.remember();return true;}if(!engineReady)return false;gestureKind=0;jog.beginScrub(Time::getMillisecondCounterHiRes());return true;};
         wave.onGestureChange=[this](double delta){
             if(gestureKind==1){
@@ -571,6 +638,8 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         };
         cueButton.setTooltip("Hold to audition the cue; Shift-click sets cue at the playhead");
         cueButton.onStateChange=[this]{cuePress(cueButton.isDown(),ModifierKeys::getCurrentModifiersRealtime().isShiftDown());};
+        loopA.onClick=[this]{dedicatedBeatLoop(false);};
+        loopB.onClick=[this]{if(wave.loopActive)dedicatedBeatLoop(true);};
         loop.onClick=[this]{reloop();};
         addAndMakeVisible(autoLoop);
         autoLoop.setTooltip("Catch a loop at the playhead using the current quantization, or exit the active loop");
@@ -588,17 +657,18 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             menu.showMenuAsync(PopupMenu::Options().withTargetComponent(&loopSize),loopSizeMenuCallback());
         };
         loopHalf.onClick=[this]{resizeLoop(.5);};loopTwice.onClick=[this]{resizeLoop(2);};
+        refreshLoopButtons();
         edit.onClick=[this]{wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);gridOpen=!gridOpen;grid.setVisible(gridOpen);resized();if(onGridView)onGridView();};
         grid.position=[this]{return currentPosition();};grid.changed=[this]{wave.bpm=overview.bpm=grid.value.bpm;wave.firstBeat=overview.firstBeat=grid.value.origin;
             wave.beatTimes=overview.beatTimes=grid.value.variable?grid.value.beats:std::vector<double>{};wave.repaint();overview.repaint();
-            quantize.setEnabled(grid.value.bpm>0);loop.setEnabled(grid.value.bpm>0);autoLoop.setEnabled(track&&grid.value.bpm>0);loopSize.setEnabled(track&&grid.value.bpm>0);loopHalf.setEnabled(grid.value.bpm>0);loopTwice.setEnabled(grid.value.bpm>0);refreshMetadata();if(!settingGrid&&onGridEdit)onGridEdit();};
+            quantize.setEnabled(grid.value.bpm>0);loopHalf.setEnabled(grid.value.bpm>0);loopTwice.setEnabled(grid.value.bpm>0);refreshLoopButtons();refreshMetadata();if(!settingGrid&&onGridEdit)onGridEdit();};
         for(size_t i=0;i<hot.size();++i){addAndMakeVisible(hot[i]);hot[i].setButtonText(String::charToString(static_cast<juce_wchar>('A'+i)));
             hot[i].setTooltip("Set or trigger cue; Ctrl replaces at playhead; Shift deletes");hot[i].onClick=[this,i]{
                 const auto modifiers=ModifierKeys::getCurrentModifiersRealtime();
                 activateHot(i,modifiers.isCtrlDown(),modifiers.isShiftDown());};}
         unload.onClick=[this]{if(jog.active())return;pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();loadSource=File{};metadata.setTooltip({});wave.endGesture();++generation;clearTrackLoop();if(onUnload)onUnload();track.reset();playing=false;cueHeld=cueWasPlaying=false;engineReady=false;wave.clearWaveData();overview.clearWaveData();
             wave.duration=overview.duration=0;wave.hotCues={};overview.hotCues={};hotLoopEnds={};hotLabels={};applyCuePoint(0);settingGrid=true;grid.setGrid({});settingGrid=false;grid.setEnabled(false);metadata.setText({},dontSendNotification);wave.status=syzygy::Waveform::dropHint;play.setButtonText("PLAY");title.setText("No track loaded",dontSendNotification);
-            refreshLoopButtons();repaint();};
+            refreshLoopButtons();refreshTrackDetails();repaint();};
     }
     void applyCuePoint(double value){cuePoint=jlimit(0.,track?track->duration:0.,value);cueButton.setTooltip("Cue at "+String(cuePoint,3)+" s; hold to audition, Shift-click sets at playhead");}
     bool editCuePoint(double value){if(!track||!std::isfinite(value))return false;value=jlimit(0.,track->duration,value);if(onCuePointEdit)return onCuePointEdit(value);applyCuePoint(value);return true;}
@@ -666,7 +736,14 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     void manualOut(){if(!track)return;if(wave.loopActive){toggleLoopAdjustment(2);return;}const auto pos=currentPosition();const auto start=wave.loopInMark.value_or(cuePoint<pos-.05?cuePoint:-1);if(start<0)return;auto end=quantize.getToggleState()?nearest(pos):pos;if(end<=start&&grid.value.bpm>0)end=grid.value.timeAt(grid.value.beatAt(start)+1);if(end<=start||end>wave.duration)return;
         wave.loopStart=start;wave.loopEnd=end;wave.loopActive=true;loopBeats=grid.value.bpm>0?grid.value.beatAt(end)-grid.value.beatAt(start):0;wave.loopInMark.reset();overview.loopInMark.reset();sendLoop("manual");}
     void adjustBoundary(double value){if(!wave.loopActive)return;const auto gap=std::min(.005,(wave.loopEnd-wave.loopStart)*.5);if(loopAdjust==1)wave.loopStart=jlimit(0.,wave.loopEnd-gap,value);else if(loopAdjust==2)wave.loopEnd=jlimit(wave.loopStart+gap,wave.duration,value);if(grid.value.bpm>0)loopBeats=grid.value.beatAt(wave.loopEnd)-grid.value.beatAt(wave.loopStart);sendLoop("adjust");}
-    void refreshLoopButtons(){loopIn.setButtonText(loopAdjust==1?"IN*":"IN");loopOut.setButtonText(loopAdjust==2?"OUT*":"OUT");loop.setButtonText(wave.loopActive?"EXIT":hasLoop?"RELOOP":"LOOP");
+    void refreshLoopButtons(){loop.setButtonText(wave.loopActive?"EXIT":"RELOOP");
+        loop.setEnabled(track&&(hasLoop||wave.loopActive));
+        loopA.setButtonText(wave.loopActive?"1/2":"4 BEAT");
+        loopA.setEnabled(track&&grid.value.bpm>0);
+        loopB.setEnabled(track&&grid.value.bpm>0&&wave.loopActive);
+        loopA.setTooltip("Start a four-beat loop, or halve the active loop");
+        loopB.setTooltip("Double the active loop");
+        loop.setTooltip("Exit the active loop or re-enter the last loop");
         autoLoop.setEnabled(track&&grid.value.bpm>0);
         autoLoop.setToggleState(wave.loopActive,dontSendNotification);
         const auto found=std::find_if(syzygy::beatLoopSizes.begin(),syzygy::beatLoopSizes.end(),
@@ -675,7 +752,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             ?(loopBeats>0?String(loopBeats,2):String{}) : String(found->label);
         loopSize.setButtonText(label.isEmpty()?"BEATS":label+(loopBeats==1?" BEAT":" BEATS"));
         loopSize.setEnabled(track&&grid.value.bpm>0);}
-    void reloop(){if(wave.loopActive){wave.loopActive=false;loopAdjust=0;sendLoop("exit");}else if(hasLoop&&wave.loopEnd>wave.loopStart){wave.loopActive=true;sendLoop("reloop");}else toggleLoop();}
+    void reloop(){if(wave.loopActive){wave.loopActive=false;loopAdjust=0;sendLoop("exit");}else if(hasLoop&&wave.loopEnd>wave.loopStart){wave.loopActive=true;sendLoop("reloop");}}
     void toggleLoop(){
         if(!track)return;
         if(wave.loopActive){wave.loopActive=false;loopAdjust=0;sendLoop("exit");}
@@ -731,7 +808,22 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         if(grid.value.variable&&grid.value.beats.size()>1)return grid.value.nearestMeasured(pos,unit,wave.duration).value_or(pos);
         return grid.value.timeAt(std::floor(grid.value.beatAt(pos)/unit+.5)*unit);
     }
-    void seek(double value,bool timed=true){value=jlimit(0.0,wave.duration,value);if(startupPending){transport(value,false,true);setPosition(value);return;}if(onTransport&&(playing||queuedStart||(sharedTransportActive&&sharedTransportActive()))){if(timed&&onSeek)onSeek(value);else transport(value,playing,true);}else setPosition(value);}
+    void seek(double value,bool timed=true){
+        value=jlimit(0.0,wave.duration,value);
+        if(startupPending){transport(value,false,true);setPosition(value);return;}
+        if(onTransport&&(playing||queuedStart||(sharedTransportActive&&sharedTransportActive()))){
+            if(timed&&onSeek)onSeek(value);
+            else transport(value,playing,true);
+            return;
+        }
+       #if defined(SYZYGY_SOURCE_ONLY)
+        // Tell the render graph where to prefetch before PLAY resumes.
+        if(engineReady&&onTransport&&track
+           &&syzygy::DeckPcmCache::streams(static_cast<size_t>(track->frames),track->channels)
+           &&transport(value,false,true))return;
+       #endif
+        setPosition(value);
+    }
     bool transport(double pos,bool run,bool jump){if(!track)return false;transportStateHandled=false;if(onTransport&&!onTransport(pos,run,jump))return false;if(!transportStateHandled&&!(sharedTransportActive&&sharedTransportActive()))applyTransportState(pos,run);return true;}
     void setQueuedStart(bool queued){queuedStart=queued;unload.setEnabled(!playing&&!queued);play.setButtonText(startupPending?"STARTING":queued?"QUEUED":playing?"PAUSE":"PLAY");}
     void applyTransportState(double pos,bool run){playing=run;setQueuedStart(false);setPosition(pos);}
@@ -740,9 +832,42 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         if(std::abs(wave.position-next)<.00001)return;
         wave.setPosition(next);
         overview.setPosition(next);
+        refreshTrackTime();
     }
-    void refreshMetadata(){if(!track)return;const auto bpm=grid.value.bpm;const bool edited=std::abs(bpm-track->grid.bpm)>1e-7||std::abs(grid.value.origin-track->grid.origin)>1e-7;
-        metadata.setText((loadError.isEmpty()?String{}:"Load failed | previous shared track restored | ")+String(track->fromSharedAnalysis?"SHARED ":String{})+(track->prepared?"REKORDBOX":"NATIVE")+String(edited?" + LOCAL GRID | ":" | ")+String(track->duration,1)+" s | "+
+    static String clockText(int64 seconds){
+        return String(seconds/60)+":"+String(seconds%60).paddedLeft('0',2);
+    }
+    static int64 clockSeconds(double seconds){
+        return std::isfinite(seconds)?static_cast<int64>(std::ceil(jlimit(0.,2147483647.,seconds))):0;
+    }
+    void refreshTrackTime(){
+        const auto duration=track?clockSeconds(track->duration):-1;
+        const auto remaining=track?clockSeconds(track->duration-wave.position):-1;
+        if(duration==displayedDuration&&remaining==displayedRemaining)return;
+        displayedDuration=duration;
+        displayedRemaining=remaining;
+        trackTime.setText(track?"-"+clockText(remaining)+" / "+clockText(duration):String{},dontSendNotification);
+    }
+    void refreshTrackDetails(){
+        const double bpm=track?grid.value.bpm*nominalRate:0.;
+        trackTempo.setText(track?(bpm>0?String(bpm,2)+" BPM":"-- BPM"):String{},dontSendNotification);
+        trackTempo.setTooltip(track&&track->overviewOnly&&bpm<=0?"Long track overview. Set a beatgrid to use 4 BEAT.":"Deck tempo");
+        const auto originalKey=track?track->key:String{};
+        const auto key=syzygy::HarmonicKey::parse(originalKey);
+        trackKey.setText(key?key.label():(track?"--":""),dontSendNotification);
+        trackKey.setTooltip(originalKey.isNotEmpty()?originalKey:"Track key unavailable");
+        const auto colour=key.colour();
+        trackKey.setColour(Label::textColourId,colour);
+        trackKey.setColour(Label::backgroundColourId,track?colour.withAlpha(.17f):Colours::transparentBlack);
+        trackKey.setColour(Label::outlineColourId,track?colour.withAlpha(.55f):Colours::transparentBlack);
+        refreshTrackTime();
+        if(harmonicKey!=key){
+            harmonicKey=key;
+            if(onHarmonicKeyChange)onHarmonicKeyChange();
+        }
+    }
+    void refreshMetadata(){refreshTrackDetails();if(!track)return;const auto bpm=grid.value.bpm;const bool edited=std::abs(bpm-track->grid.bpm)>1e-7||std::abs(grid.value.origin-track->grid.origin)>1e-7;
+        metadata.setText((loadError.isEmpty()?String{}:"Load failed | previous shared track restored | ")+String(track->fromSharedAnalysis?"SHARED ":String{})+(track->prepared?"REKORDBOX":"NATIVE")+String(edited?" + LOCAL GRID | ":" | ")+clockText(clockSeconds(track->duration))+" | "+
             (bpm>0?String(bpm,3)+" -> "+String(bpm*nominalRate,2)+" BPM":"Grid unavailable")+" | "+track->key,dontSendNotification);}
     void refreshHot(){for(size_t i=0;i<hot.size();++i){hot[i].setColour(TextButton::buttonColourId,wave.hotCues[i]?hotColors[i].darker(.35f):Colour(0xff25282b));wave.hotColors[i]=hotColors[i].getARGB();}overview.hotColors=wave.hotColors;wave.repaint();overview.repaint();}
     std::optional<double> loopEndAt(double start,double beats)const{
@@ -785,10 +910,10 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     void show(std::shared_ptr<Track> value){pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();loadSource=File{};wave.status.clear();wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);track=std::move(value);playing=false;cueHeld=cueWasPlaying=false;applyCuePoint(track->grid.origin>=0&&track->grid.origin<track->duration?track->grid.origin:0.);clearTrackLoop();refreshLoopButtons();unload.setEnabled(true);
         grid.setEnabled(true);
         title.setText(track->title.isEmpty()?track->source.getFileName():track->title+(track->artist.isEmpty()?"":"  |  "+track->artist),dontSendNotification);
-        metadata.setTooltip({});metadata.setText((track->prepared?"REKORDBOX | ":"NATIVE | ")+String(track->duration,1)+" s | "+(track->bpm>0?String(track->bpm,3)+" BPM":"Grid unavailable")+" | "+track->key,dontSendNotification);
+        metadata.setTooltip({});
         wave.setWaveData(track->bands,track->rgb,track->duration);overview.setWaveData(track->bands,track->rgb,track->duration);
         settingGrid=true;grid.setGrid(track->grid);settingGrid=false;applyHotBank(track->hotCues);
-        overview.hotCues=wave.hotCues;refreshHot();setPosition(0);repaint();
+        overview.hotCues=wave.hotCues;refreshHot();setPosition(0);refreshMetadata();repaint();
     }
     bool isInterestedInFileDrag(const StringArray&)override{return true;}
     void filesDropped(const StringArray& files,int,int)override{if(!files.isEmpty()&&onLoad)onLoad(File(files[0]));}
@@ -835,8 +960,12 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         auto r=getLocalBounds().reduced(8,tight?4:8);
         auto header=r.removeFromTop(tight?22:29);
         badge.setBounds(header.removeFromLeft(24));
-        masterButton.setBounds(header.removeFromRight(63).reduced(1));
-        syncButton.setBounds(header.removeFromRight(55).reduced(1));
+        const bool narrowHeader=header.getWidth()<460;
+        masterButton.setBounds(header.removeFromRight(narrowHeader?49:63).reduced(1));
+        syncButton.setBounds(header.removeFromRight(narrowHeader?42:55).reduced(1));
+        trackKey.setBounds(header.removeFromRight(37).reduced(2,2));
+        trackTempo.setBounds(header.removeFromRight(narrowHeader?56:66).reduced(1));
+        trackTime.setBounds(header.removeFromRight(narrowHeader?90:104).reduced(1));
         title.setBounds(header.reduced(3,0));
         using View=syzygy::BoothViewPreferences;
         const bool showMetadata=viewPreferences.shows(View::metadata);
@@ -844,7 +973,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         const bool showTransport=viewPreferences.shows(View::transport);
         metadata.setVisible(showMetadata);
         deckPanel.setVisible(showPads);
-        for(auto* button:{&play,&cueButton,&loop,&edit})button->setVisible(showTransport);
+        for(auto* button:{&play,&cueButton,&loopA,&loopB,&loop,&edit})button->setVisible(showTransport);
         auto statusRow=r.removeFromTop(showMetadata||retryTransfer.isVisible()?(compact?17:21):0);
         if (retryTransfer.isVisible()) {
             retryTransfer.setBounds(statusRow.removeFromRight(jmin(126,statusRow.getWidth())).reduced(0,1));
@@ -856,7 +985,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         panel.removeFromLeft(8);
         if(showPads)r.removeFromBottom(tight?2:4);
         auto transportRow=r.removeFromBottom(showTransport?(tight?32:38):0);
-        placeControls(transportRow,{{&play,7},{&cueButton,6},{&loop,6},{&edit,5}},5);
+        placeControls(transportRow,{{&play,6},{&cueButton,5},{&loopA,5},{&loopB,4},{&loop,6},{&edit,5}},3);
         if(showTransport)r.removeFromBottom(tight?1:3);
         const int view=showPads?deckPanel.getSelectedId():0;
         for(auto& pad:hot){pad.setVisible(view==1);if(view!=1)pad.setBounds({});}
@@ -867,18 +996,29 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             }
             if(view==id)placeControls(panel,group,4);
         };
-        placePanel(2,{{&autoLoop,7},{&loopSize,7},{&loopHalf,3},{&loopTwice,3},{&loopIn,3},{&loopOut,4}});
-        placePanel(3,{{&jumpBack,4},{&jumpSize,6},{&jumpForward,4},{&minus,4},{&plus,4}});
+        placePanel(2,{{&autoLoop,7},{&loopSize,7},{&loopHalf,3},{&loopTwice,3}});
+        placePanel(3,{{&jumpBack,4},{&jumpSize,6},{&jumpForward,4}});
         placePanel(4,{{&vinyl,5},{&quantize,3},{&quantizeDivision,7},{&unload,5}});
         if(view==1)placeControls(panel,{{&hot[0],1},{&hot[1],1},{&hot[2],1},{&hot[3],1},
                                        {&hot[4],1},{&hot[5],1},{&hot[6],1},{&hot[7],1}},4);
         if(gridOpen)grid.setBounds(r.removeFromBottom(53));
         const int overviewHeight=tight?20:24;
-        auto overviewRow=viewPreferences.shows(View::overviewOnTop)?r.removeFromTop(overviewHeight):r.removeFromBottom(overviewHeight);
-        zoomIn.setBounds(overviewRow.removeFromRight(26).reduced(1));
-        zoomOut.setBounds(overviewRow.removeFromRight(26).reduced(1));
+        const bool stacked=wave.getParentComponent()!=this;
+        overview.showOverviewHint=stacked;
+        auto overviewRow=stacked?r:viewPreferences.shows(View::overviewOnTop)?
+            r.removeFromTop(overviewHeight):r.removeFromBottom(overviewHeight);
+        for(auto* control:std::initializer_list<Component*>{&zoomLabel,&zoomIn,&zoomOut}){
+            control->setVisible(viewPreferences.zoomButtons);
+            if(!viewPreferences.zoomButtons)control->setBounds({});
+        }
+        if(viewPreferences.zoomButtons){
+            auto zoom=overviewRow.removeFromRight(82).removeFromTop(overviewHeight);
+            zoomLabel.setBounds(zoom.removeFromLeft(34));
+            zoomOut.setBounds(zoom.removeFromLeft(24).reduced(1));
+            zoomIn.setBounds(zoom.reduced(1));
+        }
         overview.setBounds(overviewRow.reduced(0,2));
-        wave.setBounds(r.reduced(0,tight?1:2));
+        if(!stacked)wave.setBounds(r.reduced(0,tight?1:2));
     }
 };
 struct Job : ThreadPoolJob {
@@ -979,6 +1119,7 @@ public:
     Slider master,phonesLevel,phonesMix;
     Label masterLabel,phonesLabel,mixLabel;
     syzygy::LevelMeter masterMeter;
+    syzygy::MeterEnvelope masterInputSignal;
     std::array<std::shared_ptr<std::atomic_bool>,4> cancelled;
     TextButton render{"Export 8s deck preview"},recordButton{"REC"},takeButton{"TAKE"};
     std::unique_ptr<syzygy::RecordingWindow> recordingWindow;
@@ -1017,7 +1158,7 @@ public:
     std::function<void(size_t,File&,std::shared_ptr<std::atomic_bool>&)> sharedPreparationForTest;
     std::shared_ptr<std::atomic_bool> heldSharedPreparationForTest;
     // Test-only lower budget for deterministic receiver admission without
-    // multi-hundred-MiB fixtures. Production uses LiveEngine::sourcePcmBudget.
+    // multi-hundred-MiB fixtures. Production uses the source engine's budget.
     juce::int64 decodedAudioBudgetForTest=0;
     int sharedPreparationCallbacksForTest=0;
     std::shared_ptr<std::atomic_bool> recordingGateEnteredForTest;
@@ -1115,7 +1256,10 @@ public:
     ThreadPool preparationJobs{1};
     ThreadPool analysisJobs{1};
     ThreadPool saves{1};
+    enum WaveformLayout {perDeck, stackedHorizontal, stackedVertical};
     syzygy::BoothViewPreferences viewPreferences;
+    Component waveformStack;
+    std::array<Label,4> waveformLabels;
     int automaticDeckCount=4;
     CallbackTimer gridSaveTimer,quantizationSaveTimer;
     struct GridSave {
@@ -1145,7 +1289,9 @@ public:
         const auto savedQuantization=syzygy::readQuantizationPreferences();
         tempRoot.createDirectory(); setLookAndFeel(&skin);gridSaveTimer.action=[this]{flushGridSaves();};
         for (size_t i=0;i<4;++i) {
-            addAndMakeVisible(decks[i]);addAndMakeVisible(channels[i]);addAndMakeVisible(rate[i]);addAndMakeVisible(tempoRange[i]);addAndMakeVisible(tempoReset[i]);addAndMakeVisible(mt[i]);channels[i].identify(static_cast<int>(i));decks[i].badge.setText(String::charToString(static_cast<juce_wchar>('A'+i)),dontSendNotification);decks[i].badge.setColour(Label::textColourId,channels[i].name.findColour(Label::textColourId));
+            addAndMakeVisible(decks[i]);addAndMakeVisible(decks[i].minus);addAndMakeVisible(decks[i].plus);
+            decks[i].onHarmonicKeyChange=[this]{refreshLibraryKey();};
+            addAndMakeVisible(channels[i]);addAndMakeVisible(rate[i]);addAndMakeVisible(tempoRange[i]);addAndMakeVisible(tempoReset[i]);addAndMakeVisible(mt[i]);channels[i].identify(static_cast<int>(i));decks[i].badge.setText(String::charToString(static_cast<juce_wchar>('A'+i)),dontSendNotification);decks[i].badge.setColour(Label::textColourId,channels[i].name.findColour(Label::textColourId));
             decks[i].applyQuantization(savedQuantization[i]);decks[i].onQuantization=[this,i]{
                 if(sharedTrackMode()&&!applyingShared)shared->control("deck"+String(static_cast<int>(i))+".quantize",decks[i].quantization().encode());
                 quantizationSaveTimer.startTimer(500);
@@ -1196,6 +1342,7 @@ public:
             decks[i].onUsb=[this,i]{
                 focusDeck(static_cast<int>(i));
                 library.target.setSelectedId(static_cast<int>(i+1),dontSendNotification);
+                refreshLibraryKey();
                 showLibrary();
             };
             decks[i].onTransport=[this,i](double pos,bool playing,bool jump){if(!audioReady||!decks[i].engineReady){
@@ -1259,6 +1406,14 @@ public:
             };
             mt[i].onClick=[this,i]{if(sharedTrackMode()){shared->control("deck"+String(static_cast<int>(i))+".masterTempo",mt[i].getToggleState()?1.:0.);return;}if(engine.running())engine.send(syzygy::object({{"t","mt"},{"deck",static_cast<int>(i)},{"on",mt[i].getToggleState()},{"studio",true}}));};
         }
+        addChildComponent(waveformStack);
+        for(auto& label:waveformLabels){
+            waveformStack.addChildComponent(label);
+            label.setInterceptsMouseClicks(false,false);
+            label.setJustificationType(Justification::centred);
+            label.setFont(FontOptions(12.f,Font::bold));
+            label.setColour(Label::backgroundColourId,Colour(0xff151719));
+        }
         addChildComponent(midiPicker);midiPicker.chosen=[this](String target){midiPicker.setVisible(false);showMidi();midiPanel->chooseTarget(target);};midiPicker.cancelled=[this]{midiPicker.setVisible(false);showMidi();midiPanel->cancel.onClick();};
         addAndMakeVisible(midiButton);midiButton.onClick=[this]{showMidi();};
         addAndMakeVisible(fxButton);addChildComponent(fx);fxButton.onClick=[this]{
@@ -1278,6 +1433,7 @@ public:
         addAndMakeVisible(libraryButton);addChildComponent(audioButton);addAndMakeVisible(audioSettingsButton);addAndMakeVisible(audioSummary);addAndMakeVisible(layoutButton);addAndMakeVisible(library);
         libraryButton.onClick=[this]{toggleLibrary();};
         libraryButton.setTooltip("Show or hide the track browser, including Open File");
+        library.target.onChange=[this]{refreshLibraryKey();};
         library.fileRequested=[this]{chooseTrackFile(static_cast<size_t>(jmax(0,library.target.getSelectedItemIndex())));};
         addChildComponent(ribbonTools);
         ribbonTools.onClick=[this]{
@@ -1343,7 +1499,7 @@ public:
             applyMonitoring();
             refreshAudioSummary();
         };
-        syzygy::rotary(master,.8);syzygy::rotary(phonesLevel,.7);syzygy::rotary(phonesMix,0);
+        syzygy::rotary(master,1);syzygy::rotary(phonesLevel,.7);syzygy::rotary(phonesMix,0);
         masterLabel.setText("MASTER",dontSendNotification);phonesLabel.setText("CUE LEVEL",dontSendNotification);mixLabel.setText("CUE / MIX",dontSendNotification);
         master.onValueChange=phonesLevel.onValueChange=phonesMix.onValueChange=[this]{applyMonitoring();};
         master.setTooltip("Local master output level");phonesLevel.setTooltip("Local headphone level on outputs 3-4");phonesMix.setTooltip("Headphones: selected CUE to shared master, equal-power blend");
@@ -1383,7 +1539,7 @@ public:
         const auto token=++d.generation;
         if(!sharedTrackMode()){soloImported[index]=false;soloLoopStages[index].clear();d.playbackRate=d.nominalRate=rate[index].getValue();soloTimeline.reset(static_cast<int>(index),token,0,d.playbackRate);soloProjectedAt[index]=0;}
         d.pendingAnalysis.reset();d.analysisInFlight=true;d.analysisError.clear();d.showTransferRetry(false);d.grid.setEnabled(false);d.autoLoop.setEnabled(false);
-        d.wave.status="Preparing track in background...";d.wave.clearWaveData();d.overview.clearWaveData();d.wave.hotCues={};d.overview.hotCues={};d.hotLoopEnds={};d.wave.duration=d.overview.duration=0;d.track.reset();d.refreshHot();d.setPosition(0);d.repaint();
+        d.wave.status="Preparing track in background...";d.wave.clearWaveData();d.overview.clearWaveData();d.wave.hotCues={};d.overview.hotCues={};d.hotLoopEnds={};d.wave.duration=d.overview.duration=0;d.track.reset();d.refreshTrackDetails();d.refreshHot();d.setPosition(0);d.repaint();
     }
     bool deckInUseForLoad(size_t index){
         const auto& d=decks[index];
@@ -1434,6 +1590,8 @@ public:
     bool admitDecodedTrack(size_t index,const Track& track,bool receiver=false){
        #if defined(SYZYGY_SOURCE_ONLY)
         const auto decodedBytes=[](const Track& source){
+            if(syzygy::DeckPcmCache::streams(static_cast<size_t>(source.frames),source.channels))
+                return static_cast<int64>(syzygy::DeckPcmCache::cacheBytes(source.channels));
             return source.frames*source.channels*static_cast<int64>(sizeof(float));
         };
         // Admission covers the intended deck set, including decoded tracks
@@ -1442,9 +1600,11 @@ public:
         for(size_t i=0;i<decks.size();++i)
             if(i!=index&&decks[i].track)total+=decodedBytes(*decks[i].track);
         const auto budget=decodedAudioBudgetForTest>0
-            ?decodedAudioBudgetForTest:static_cast<juce::int64>(syzygy::LiveEngine::sourcePcmBudget);
+            ?decodedAudioBudgetForTest:static_cast<juce::int64>(engine.sourcePcmBudget());
         if(total>budget){
-            const String error="Not enough deck audio memory. Eject another track and retry.";
+            constexpr auto bytesPerMiB=1024.*1024.;
+            const String error="Not enough deck audio memory ("+String(total/bytesPerMiB,1)+" MiB needed, "
+                +String(budget/bytesPerMiB,1)+" MiB limit). Eject another track and retry.";
             if(receiver){
                 auto& deck=decks[index];
                 deck.loadError=error;
@@ -2051,7 +2211,7 @@ public:
     void stopAudio(){
         startAudioAfterScan=false;
         if(cancelRoomEntry())refreshRoom();
-        for(size_t i=0;i<4;++i){cancelLoadPreflight(i);cancelAudioPlay(i);}for(size_t i=0;i<4;++i)flushSharedGrid(i);finishSharedJogForStop();ScopedValueSetter<bool> suppress(applyingShared,true);sharedJog={};localJog={};appliedTransport={};submittedTransports={};submittedLoops={};for(size_t i=0;i<4;++i)resetSharedServo(i);if(shared)shared->clock.audioLive=false;for(auto& d:decks){d.wave.endGesture();d.jog.end(Time::getMillisecondCounterHiRes(),true);}finishRecording();recordButton.setEnabled(false);stopTimer();++audioEpoch;engine.stop();audioReady=false;outputDevice.setEnabled(true);routing.setEnabled(true);refreshDevice.setEnabled(true);for(auto& c:channels)c.meter.update(0);masterMeter.update(0);for(auto& a:displayAnchors)a.valid=false;refreshAudioSummary();for(auto& d:decks){d.cueHeld=false;d.cueWasPlaying=false;d.playing=false;d.wave.setMoving(false);d.engineReady=false;d.play.setButtonText("PLAY");d.unload.setEnabled(true);}for(size_t i=0;i<4;++i){soloImported[i]=false;soloLoopStages[i].clear();decks[i].playbackRate=decks[i].nominalRate=rate[i].getValue();soloTimeline.reset(static_cast<int>(i),decks[i].generation,decks[i].wave.position,rate[i].getValue());soloProjectedAt[i]=0;}for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();status.setText("Native audio stopped",dontSendNotification);}
+        for(size_t i=0;i<4;++i){cancelLoadPreflight(i);cancelAudioPlay(i);}for(size_t i=0;i<4;++i)flushSharedGrid(i);finishSharedJogForStop();ScopedValueSetter<bool> suppress(applyingShared,true);sharedJog={};localJog={};appliedTransport={};submittedTransports={};submittedLoops={};for(size_t i=0;i<4;++i)resetSharedServo(i);if(shared)shared->clock.audioLive=false;for(auto& d:decks){d.wave.endGesture();d.jog.end(Time::getMillisecondCounterHiRes(),true);}finishRecording();recordButton.setEnabled(false);stopTimer();++audioEpoch;engine.stop();audioReady=false;outputDevice.setEnabled(true);routing.setEnabled(true);refreshDevice.setEnabled(true);for(auto& c:channels){c.meter.reset();c.inputSignal.reset();syzygy::applyKnobSignal(c.fader,c.inputSignal);}masterMeter.reset();masterInputSignal.reset();syzygy::applyKnobSignal(master,masterInputSignal);for(auto& a:displayAnchors)a.valid=false;refreshAudioSummary();for(auto& d:decks){d.cueHeld=false;d.cueWasPlaying=false;d.playing=false;d.wave.setMoving(false);d.engineReady=false;d.play.setButtonText("PLAY");d.unload.setEnabled(true);}for(size_t i=0;i<4;++i){soloImported[i]=false;soloLoopStages[i].clear();decks[i].playbackRate=decks[i].nominalRate=rate[i].getValue();soloTimeline.reset(static_cast<int>(i),decks[i].generation,decks[i].wave.position,rate[i].getValue());soloProjectedAt[i]=0;}for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();status.setText("Native audio stopped",dontSendNotification);}
     void applyChannel(size_t i){if(!engine.running())return;auto& c=channels[i];const auto node="strip"+String(static_cast<int>(i));
         for(const auto& value:std::initializer_list<std::pair<String,double>>{{"model",2},{"trim",c.trim.getValue()},{"eqHi",c.hi.getValue()},{"eqMidHi",c.mid.getValue()},{"eqLo",c.low.getValue()},{"colorType",fx.color.selectedType},{"colorOn",1},{"color",c.filter.getValue()},{"fader",c.fader.getValue()}})engine.send(syzygy::mixerParam(node,value.first,value.second));applySoundColorFx();}
     Slider* sharedSlider(const String& path){if(!syzygy::mixerControlPath(path))return nullptr;auto& c=channels[static_cast<size_t>(path[2]-'0')];const auto name=path.substring(4);return name=="trim"?&c.trim:name=="eqHi"?&c.hi:name=="eqMidHi"?&c.mid:name=="eqLo"?&c.low:name=="color"?&c.filter:&c.fader;}
@@ -2235,7 +2395,9 @@ public:
         midiPicker.entries.push_back({&c,target,mapping?mapping->label:String{}});
     };
         for(size_t i=0;i<4;++i){auto& d=decks[i];auto& c=channels[i];midiPicker.navigation.push_back(&d.deckPanel);const auto deck="d"+String(static_cast<int>(i))+"@cdj-3000x:";const auto strip="mx@djm-a9:ch"+String(static_cast<int>(i))+".";add(d.syncButton,deck+"sync");add(d.masterButton,deck+"master");
-            add(d.play,deck+"play");add(d.cueButton,deck+"cue");add(d.quantize,deck+"quantize");add(d.quantizeDivision,"midi:d"+String(static_cast<int>(i))+".quantize-division");add(mt[i],deck+"mastertempo");add(rate[i],deck+"tempo");add(tempoRange[i],deck+"temporange");add(tempoReset[i],deck+"temporeset");add(d.loop,deck+"reloop");add(d.loopHalf,"midi:d"+String(static_cast<int>(i))+".loop-half");add(d.loopTwice,"midi:d"+String(static_cast<int>(i))+".loop-double");add(d.minus,deck+"nudgeback");add(d.plus,deck+"nudgefwd");add(d.vinyl,deck+"jogmode/toggle");add(d.wave,deck+"jogtop");add(d.loopIn,deck+"loopin");add(d.loopOut,deck+"loopout");add(d.jumpBack,deck+"beatjumpl");add(d.jumpForward,deck+"beatjumpr");add(d.edit,deck+"screen/view=grid");add(d.grid.earlier,deck+"screen/grid=back");add(d.grid.later,deck+"screen/grid=forward");add(d.grid.reset,deck+"screen/grid=reset");
+            add(d.play,deck+"play");add(d.cueButton,deck+"cue");add(d.quantize,deck+"quantize");add(d.quantizeDivision,"midi:d"+String(static_cast<int>(i))+".quantize-division");add(mt[i],deck+"mastertempo");add(rate[i],deck+"tempo");add(tempoRange[i],deck+"temporange");add(tempoReset[i],deck+"temporeset");add(d.loop,deck+"reloop");add(d.loopHalf,"midi:d"+String(static_cast<int>(i))+".loop-half");add(d.loopTwice,"midi:d"+String(static_cast<int>(i))+".loop-double");add(d.minus,deck+"nudgeback");add(d.plus,deck+"nudgefwd");add(d.vinyl,deck+"jogmode/toggle");add(d.wave,deck+"jogtop");add(d.jumpBack,deck+"beatjumpl");add(d.jumpForward,deck+"beatjumpr");add(d.edit,deck+"screen/view=grid");add(d.grid.earlier,deck+"screen/grid=back");add(d.grid.later,deck+"screen/grid=forward");add(d.grid.reset,deck+"screen/grid=reset");
+            add(d.loopA,deck+"beatloop4");
+            add(d.loopB,deck+"beatloop8");
             const auto localTarget="midi:d"+String(static_cast<int>(i))+".";
 
             add(d.autoLoop,localTarget+"auto-loop");add(d.loopSize,localTarget+"loop-size");
@@ -2501,8 +2663,15 @@ public:
             // pre-output programme tap to prove the live graph carries audio.
             engine.send(syzygy::object({{"t","mute"},{"on",false}}));for(size_t i=0;i<4;++i)upload(i);}
         if(recording&&engine.recorder.failed())finishRecording();tickSoloSync();tickAudioPlays();for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();
-        for(size_t i=0;i<4;++i)channels[i].meter.update(s.channelPeaks[i]);
+        for(size_t i=0;i<4;++i){
+            channels[i].meter.update(s.channelPeaks[i]);
+            auto& input=channels[i].inputSignal;
+            input.update(syzygy::EngineFileHost::sourceOnly?s.channelInputs[i]:s.channelPeaks[i]);
+            syzygy::applyKnobSignal(channels[i].fader,input);
+        }
         masterMeter.update(syzygy::EngineFileHost::sourceOnly?s.mainsPeak:s.peak*master.getValue());
+        masterInputSignal.update(syzygy::EngineFileHost::sourceOnly?s.programmePeak:s.peak);
+        syzygy::applyKnobSignal(master,masterInputSignal);
         bool moving=false;const auto nowMs=Time::getMillisecondCounterHiRes();
         const auto deckMoving=[this,nowMs](size_t i){
             const auto& d=decks[i];
@@ -2772,18 +2941,37 @@ public:
             other.resized();
         }
     }
+    void refreshLibraryKey(){
+        const auto available=[](const Deck& deck){return deck.track&&static_cast<bool>(deck.harmonicKey);};
+        const auto find=[this,&available](bool playing,bool master){
+            for(size_t i=0;i<decks.size();++i){
+                const auto& deck=decks[i];
+                if(available(deck)&&(!playing||deck.playing)&&(!master||deck.masterButton.getToggleState()))
+                    return static_cast<int>(i);
+            }
+            return -1;
+        };
+        int reference=find(true,true);
+        if(reference<0)reference=find(true,false);
+        const int target=library.target.getSelectedItemIndex();
+        if(reference<0&&target>=0&&available(decks[static_cast<size_t>(target)]))reference=target;
+        if(reference<0)reference=find(false,false);
+        library.setKeyReference(reference,reference<0?syzygy::HarmonicKey{}:decks[static_cast<size_t>(reference)].harmonicKey);
+    }
     void focusDeck(int deck){
         focused=deck;
         if(singleDeck){
             closeGridEditorsExcept(focused);
             library.target.setSelectedId(focused+1,dontSendNotification);
         }
+        refreshLibraryKey();
     }
     void applyBoothView(bool updateDeckLayout=true){
         constexpr std::array<juce::uint32,4> accents{0xff7be0bd,0xff70bdff,0xffffbe75,0xffd8afff};
         skin.accent=Colour(accents[static_cast<size_t>(viewPreferences.accent)]);
         skin.setColour(Slider::thumbColourId,skin.accent);
         skin.setColour(Slider::rotarySliderFillColourId,skin.accent);
+        fx.setAccent(skin.accent);
         for(auto& deck:decks){deck.viewPreferences=viewPreferences;deck.resized();}
         if(updateDeckLayout)setDeckView(viewPreferences.deckCount==0?automaticDeckCount:viewPreferences.deckCount);
         else resized();
@@ -2800,6 +2988,8 @@ public:
             case 20: case 21: case 22: case 23: case 24: viewPreferences.sections^=1<<(command-20);break;
             case 30: case 31: case 32: case 33: viewPreferences.accent=command-30;break;
             case 40: viewPreferences={};break;
+            case 50: case 51: case 52: viewPreferences.waveform=command-50;break;
+            case 53: viewPreferences.zoomButtons=!viewPreferences.zoomButtons;break;
             default: return;
         }
         applyBoothView(command<=5||command==40);
@@ -2815,7 +3005,7 @@ public:
     }
     void showViewMenu(){
         using View=syzygy::BoothViewPreferences;
-        PopupMenu menu,sections,accent;
+        PopupMenu menu,sections,accent,waveforms;
         menu.setLookAndFeel(&skin);
         menu.addItem(5,"Automatic deck layout",true,viewPreferences.deckCount==0);
         menu.addItem(1,"One deck",true,viewPreferences.deckCount==1);
@@ -2825,7 +3015,7 @@ public:
         menu.addItem(10,"Full layout",true,viewPreferences.sections==View::full);
         menu.addItem(11,"Compact layout",true,viewPreferences.sections==View::compact);
         menu.addItem(12,"Controller layout",true,viewPreferences.sections==View::controller);
-        sections.addItem(20,"Track details",true,viewPreferences.shows(View::metadata));
+        sections.addItem(20,"Additional track information",true,viewPreferences.shows(View::metadata));
         sections.addItem(21,"Transport and Grid row",true,viewPreferences.shows(View::transport));
         sections.addItem(22,"Pads and deck tools",true,viewPreferences.shows(View::pads));
         sections.addItem(23,"Tempo controls",true,viewPreferences.shows(View::tempo));
@@ -2834,6 +3024,12 @@ public:
         const std::array<const char*,4> names{"Mint","Blue","Amber","Violet"};
         for(size_t i=0;i<names.size();++i)accent.addItem(30+static_cast<int>(i),names[i],true,viewPreferences.accent==static_cast<int>(i));
         menu.addSubMenu("Accent color",accent);
+        waveforms.addItem(50,"Per deck",true,viewPreferences.waveform==perDeck);
+        waveforms.addItem(51,"Stacked horizontal",true,viewPreferences.waveform==stackedHorizontal);
+        waveforms.addItem(52,"Stacked vertical",true,viewPreferences.waveform==stackedVertical);
+        waveforms.addSeparator();
+        waveforms.addItem(53,"Show zoom buttons",true,viewPreferences.zoomButtons);
+        menu.addSubMenu("Waveforms",waveforms);
         menu.addSeparator();
         menu.addItem(40,"Reset View settings");
         menu.showMenuAsync(PopupMenu::Options{}.withTargetComponent(layoutButton),[safe=SafePointer<Booth>(this)](int result){
@@ -2848,6 +3044,46 @@ public:
         resized();
     }
     void setSingleDeck(bool enabled){setDeckView(enabled?1:4);}
+    void placeWaveforms(juce::Rectangle<int> bounds){
+        const bool stacked=viewPreferences.waveform!=perDeck;
+        const bool vertical=viewPreferences.waveform==stackedVertical;
+        waveformStack.setBounds(bounds);
+        waveformStack.setVisible(stacked);
+        const int count=singleDeck?1:pairDecks?2:4;
+        const int first=singleDeck?focused:pairDecks?(focused/2)*2:0;
+        auto rows=waveformStack.getLocalBounds();
+        for(size_t i=0;i<decks.size();++i){
+            auto& deck=decks[i];
+            auto& wave=deck.wave;
+            const int lane=static_cast<int>(i)-first;
+            const bool shown=lane>=0&&lane<count;
+            Component& parent=stacked?waveformStack:static_cast<Component&>(deck);
+            if(wave.getParentComponent()!=&parent){
+                wave.endGesture();
+                wave.setTransform({});
+                parent.addChildComponent(wave);
+                deck.resized();
+            }
+            wave.setVisible(!stacked||shown);
+            wave.directWhileMoving=singleDeck;
+            auto& label=waveformLabels[i];
+            label.setVisible(stacked&&shown);
+            if(!stacked||!shown)continue;
+            auto strip=vertical?rows.removeFromLeft(rows.getWidth()/(count-lane)).reduced(1,0)
+                               :rows.removeFromTop(rows.getHeight()/(count-lane)).reduced(0,1);
+            label.setText(deck.badge.getText(),dontSendNotification);
+            label.setColour(Label::textColourId,deck.badge.findColour(Label::textColourId));
+            label.setBounds((vertical?strip.removeFromTop(18):strip.removeFromLeft(19)));
+            if(vertical){
+                wave.setBounds(0,0,strip.getHeight(),strip.getWidth());
+                wave.setTransform(AffineTransform::rotation(MathConstants<float>::halfPi)
+                    .translated(static_cast<float>(strip.getRight()),static_cast<float>(strip.getY())));
+            }else{
+                wave.setTransform({});
+                wave.setBounds(strip);
+            }
+        }
+    }
     void resized() override {
         if(midiPicker.isVisible()){midiPicker.hovered=-1;midiPicker.repaint();}
         midiPicker.setBounds(getLocalBounds());
@@ -2926,27 +3162,48 @@ public:
             const int heightLimit=area.getHeight()/(narrowFocus?2:3);
             library.setBounds(area.removeFromBottom(jmin(libraryHeight,heightLimit)));
         }
+        const bool verticalWaveforms=viewPreferences.waveform==stackedVertical;
+        const int stackWidth=verticalWaveforms?jlimit(72,224,area.getWidth()/7):0;
+        juce::Rectangle<int> waveBounds;
+        if(viewPreferences.waveform==stackedHorizontal){
+            waveBounds=area.removeFromTop(jlimit(52,210,area.getHeight()/4));
+            area.removeFromTop(4);
+        }else if(verticalWaveforms){
+            waveBounds={area.getCentreX()-stackWidth/2,area.getY(),stackWidth,area.getHeight()};
+            if(singleDeck)waveBounds.setX(area.getRight()-170-stackWidth);
+        }
+        placeWaveforms(waveBounds);
         const bool showTempo=viewPreferences.shows(syzygy::BoothViewPreferences::tempo);
         const auto place=[this,showTempo](size_t i,juce::Rectangle<int> bounds){
-            for(auto* control:std::initializer_list<Component*>{&mt[i],&tempoRange[i],&tempoReset[i],&rate[i]})control->setVisible(showTempo);
-            auto footer=bounds.removeFromBottom(showTempo?27:0);mt[i].setBounds(footer.removeFromLeft(juce::jlimit(120,135,bounds.getWidth()/4)).reduced(2));
-            tempoRange[i].setBounds(footer.removeFromRight(54).reduced(2));
-            tempoReset[i].setBounds(footer.removeFromRight(59).reduced(2));
-            rate[i].setBounds(footer.reduced(3));decks[i].setBounds(bounds);};
-        for(auto& d:decks)d.wave.directWhileMoving=singleDeck;
-        if(singleDeck){for(size_t i=0;i<4;++i){const bool visible=static_cast<int>(i)==focused;decks[i].setVisible(visible);channels[i].setVisible(visible);rate[i].setVisible(visible);tempoRange[i].setVisible(visible);tempoReset[i].setVisible(visible);mt[i].setVisible(visible);}
-            auto strip=area.removeFromRight(170);channels[static_cast<size_t>(focused)].setBounds(strip);place(static_cast<size_t>(focused),area);return;}
-        const int middle=jlimit(244,316,area.getWidth()/5),gap=8,w=(area.getWidth()-middle-gap*2)/2;
+            auto& deck=decks[i];
+            for(auto* control:std::initializer_list<Component*>{&mt[i],&tempoRange[i],&tempoReset[i],&rate[i],&deck.minus,&deck.plus})
+                control->setVisible(showTempo);
+            auto footer=bounds.removeFromBottom(showTempo?27:0);
+            const bool narrow=footer.getWidth()<360;
+            mt[i].setButtonText(narrow?"KEY LOCK":"MASTER TEMPO");
+            mt[i].setTooltip("Master Tempo (key lock)");
+            mt[i].setBounds(footer.removeFromLeft(narrow?76:120).reduced(2));
+            deck.minus.setBounds(footer.removeFromLeft(24).reduced(1,3));
+            deck.plus.setBounds(footer.removeFromLeft(24).reduced(1,3));
+            tempoRange[i].setBounds(footer.removeFromRight(narrow?45:54).reduced(2));
+            tempoReset[i].setBounds(footer.removeFromRight(narrow?49:59).reduced(2));
+            rate[i].setBounds(footer.reduced(3));
+            deck.setBounds(bounds);
+        };
+        if(singleDeck){for(size_t i=0;i<4;++i){const bool visible=static_cast<int>(i)==focused;decks[i].setVisible(visible);channels[i].setVisible(visible);rate[i].setVisible(visible);tempoRange[i].setVisible(visible);tempoReset[i].setVisible(visible);mt[i].setVisible(visible);decks[i].minus.setVisible(visible);decks[i].plus.setVisible(visible);}
+            auto strip=area.removeFromRight(170);area.removeFromRight(stackWidth);channels[static_cast<size_t>(focused)].setBounds(strip);place(static_cast<size_t>(focused),area);return;}
+        const int mixerWidth=jlimit(244,316,area.getWidth()/5);
+        const int middle=mixerWidth+stackWidth,gap=8,w=(area.getWidth()-middle-gap*2)/2;
         if(pairDecks){
             const auto first=static_cast<size_t>(focused/2*2);
             for(size_t i=0;i<4;++i){
                 const bool visible=i==first||i==first+1;
-                for(auto* c:std::initializer_list<Component*>{&decks[i],&channels[i],&rate[i],&tempoRange[i],&tempoReset[i],&mt[i]})
+                for(auto* c:std::initializer_list<Component*>{&decks[i],&channels[i],&rate[i],&tempoRange[i],&tempoReset[i],&mt[i],&decks[i].minus,&decks[i].plus})
                     c->setVisible(visible);
                 if(!visible)continue;
                 const auto col=static_cast<int>(i-first);
                 place(i,{area.getX()+col*(w+middle+gap*2),area.getY(),w,area.getHeight()});
-                channels[i].setBounds(area.getX()+w+gap+col*(middle/2),area.getY(),middle/2,area.getHeight());
+                channels[i].setBounds(area.getX()+w+gap+col*(mixerWidth/2+stackWidth),area.getY(),mixerWidth/2,area.getHeight());
             }
             return;
         }
@@ -2960,7 +3217,7 @@ public:
             const int height=row==0?topHeight:deckSpace-topHeight;
             decks[i].setVisible(true);channels[i].setVisible(true);rate[i].setVisible(true);tempoRange[i].setVisible(true);tempoReset[i].setVisible(true);mt[i].setVisible(true);
             place(i,{area.getX()+col*(w+middle+gap*2),y,w,height});
-            channels[i].setBounds(area.getX()+w+gap+col*(middle/2),y,middle/2,height);
+            channels[i].setBounds(area.getX()+w+gap+col*(mixerWidth/2+stackWidth),y,mixerWidth/2,height);
         }
     }
 };
@@ -2974,9 +3231,34 @@ public:
 #include "BoothServo.h"
 #include "Inpulse500Tests.h"
 class Window : public DocumentWindow {
+#if JUCE_WINDOWS
+    bool darkenCaption(){
+        // Windows 11 supports explicit caption colors independent of the
+        // user's system theme. Keep native window controls when available.
+        static const auto dwm=::LoadLibraryExW(L"dwmapi.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        using SetAttribute=HRESULT (WINAPI *)(HWND,DWORD,LPCVOID,DWORD);
+        static const auto setAttribute=dwm?reinterpret_cast<SetAttribute>(
+            ::GetProcAddress(dwm,"DwmSetWindowAttribute")):nullptr;
+        auto* peer=getPeer();
+        if(!setAttribute||!peer)return false;
+        const auto handle=static_cast<HWND>(peer->getNativeHandle());
+        constexpr DWORD immersiveDarkMode=20,captionColour=35,captionText=36;
+        const BOOL dark=TRUE;
+        const COLORREF background=RGB(21,23,25),foreground=RGB(231,233,235);
+        setAttribute(handle,immersiveDarkMode,&dark,sizeof(dark));
+        return SUCCEEDED(setAttribute(handle,captionColour,&background,sizeof(background)))
+            &&SUCCEEDED(setAttribute(handle,captionText,&foreground,sizeof(foreground)));
+    }
+#endif
 public:
     Window(bool visible=true,bool normalLaunch=false):DocumentWindow("Syzygy Development "+String(SYZYGY_VERSION),Colour(0xff151719),DocumentWindow::allButtons){
         setUsingNativeTitleBar(true);setContentOwned(new Booth(),true);setResizable(true,false);
+       #if JUCE_WINDOWS
+        if(!darkenCaption()){
+            setUsingNativeTitleBar(false);
+            setColour(DocumentWindow::textColourId,Colour(0xffe7e9eb));
+        }
+       #endif
         const auto& desktop=Desktop::getInstance();
         const auto* display=desktop.getDisplays().getDisplayForPoint(desktop.getMainMouseSource().getScreenPosition().roundToInt());
         if(visible&&display){
@@ -3682,8 +3964,18 @@ public:
                 }else if(checks->step==1&&state.decks[0].pos>=.5&&state.decks[1].playing
                          &&std::abs(state.programmePeak-.125)<1e-6&&state.mainsPeak==0&&std::abs(phones-.375)<1e-6){
                     checks->channelMeters=std::abs(state.channelPeaks[0]-.125)<1e-6
-                        &&state.channelPeaks[1]==0&&state.channelPeaks[2]==0&&state.channelPeaks[3]==0;
-                    if(!checks->channelMeters){finish(false,"Channel meters did not follow each deck level");return;}
+                        &&state.channelPeaks[1]==0&&state.channelPeaks[2]==0&&state.channelPeaks[3]==0
+                        &&std::abs(state.channelInputs[0]-.125)<1e-6&&std::abs(state.channelInputs[1]-.375)<1e-6
+                        &&state.channelInputs[2]==0&&state.channelInputs[3]==0;
+                    if(!checks->channelMeters){
+                        finish(false,"Pre-Level inputs "+String(state.channelInputs[0],4)+"/"+String(state.channelInputs[1],4)
+                            +" and post-Level outputs "+String(state.channelPeaks[0],4)+"/"+String(state.channelPeaks[1],4)
+                            +" did not match the fixture");
+                        return;
+                    }
+                    // The UI update and its probe timer may run in either order.
+                    if(static_cast<int>(booth->channels[1].fader.getProperties()["signalLevel"])<=0
+                        ||static_cast<int>(booth->master.getProperties()["signalLevel"])<=0)return;
                     checks->privateCue=checks->seek=true;
                     booth->startRecording(wav);
                     checks->step=2;
@@ -4208,18 +4500,19 @@ public:
                 };
                 const bool replacementCleared=originalLoopVisible&&loopCleared()&&sameOverview;
                 deck.setPosition(3.);
-                deck.reloop();
-                const bool newLoop=deck.wave.loopActive&&deck.overview.loopActive&&deck.overview.loopStart==3.
-                    &&deck.overview.loopEnd==4.&&deck.loopBeats==2.;
+                const bool reloopDisabled=!deck.loop.isEnabled();
+                if(deck.loopA.isEnabled())deck.loopA.onClick();
+                const bool newLoop=reloopDisabled&&deck.wave.loopActive&&deck.overview.loopActive&&deck.overview.loopStart==3.
+                    &&deck.overview.loopEnd==5.&&deck.loopBeats==4.;
                 const auto ejectedMenu=deck.loopSizeMenuCallback();
                 deck.unload.onClick();
                 const bool ejectCleared=newLoop&&loopCleared()&&deck.track==nullptr;
                 deck.show(next);
                 ejectedMenu(1);
-                const bool reopenedMenuIgnored=loopCleared()&&deck.loopBeats==2.;
+                const bool reopenedMenuIgnored=loopCleared()&&deck.loopBeats==4.;
                 const auto currentMenu=deck.loopSizeMenuCallback();
                 currentMenu(0);
-                const bool cancelPreservesState=loopCleared()&&deck.loopBeats==2.;
+                const bool cancelPreservesState=loopCleared()&&deck.loopBeats==4.;
                 currentMenu(1);
                 const bool currentMenuWorks=deck.wave.loopActive&&deck.overview.loopActive
                     &&deck.loopBeats==syzygy::beatLoopSizes.front().beats;
@@ -4657,6 +4950,7 @@ public:
         }
         if(args.size()==2&&args[0]=="--midi-picker-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();booth->showMidi();booth->midiPanel->router.bindings.clear();
+            booth->applyViewCommand(10);
             const auto midiImage=out.getSiblingFile(out.getFileNameWithoutExtension()+"-panel.png");
             {FileOutputStream png(midiImage);auto& panel=*booth->midiPanel;PNGImageFormat().writeImageToStream(panel.createComponentSnapshot(panel.getLocalBounds()),png);}
             const auto before=booth->channels[0].hi.getValue();const auto commands=booth->transportCommands;booth->midiPanel->pick.onClick();const auto point=booth->getLocalArea(&booth->channels[0].hi,booth->channels[0].hi.getLocalBounds()).getCentre();booth->midiPicker.hoverAt(point);const bool highlighted=booth->midiPicker.hovered>=0;
@@ -5351,7 +5645,7 @@ public:
                 else if(checks->phase==3&&now-checks->at>400){sample("seek 2");checks->seek=state.decks[0].pos>2.1&&state.decks[0].pos<2.8;d.wave.hotCues[0]=1;d.refreshHot();d.hot[0].onClick();next();}
                 else if(checks->phase==4&&now-checks->at>400){sample("hot cue 1");checks->hot=state.decks[0].pos>=1&&state.decks[0].pos<1.8;
                     const auto count=booth->transportCommands;d.grid.bpm.setText("125",false);d.grid.bpm.onTextChange();checks->grid=d.playing&&d.wave.bpm==125&&booth->transportCommands==count;d.grid.reset.onClick();
-                    d.seek(1);d.quantize.setToggleState(false,dontSendNotification);d.loop.onClick();d.loopHalf.onClick();next();}
+                    d.seek(1);d.quantize.setToggleState(false,dontSendNotification);d.loopA.onClick();d.loopHalf.onClick();next();}
                 else if(checks->phase==5&&now-checks->at>1350){sample("loop 1 to 2");checks->loop=state.decks[0].pos>=1&&state.decks[0].pos<2.01;d.play.onClick();next();}
                 else if(checks->phase==6&&now-checks->at>450){sample("pause");checks->pause=!state.decks[0].playing;checks->phase=7;}
                 if(checks->phase==7||now-started>15000||!state.error.isEmpty()){
@@ -5376,7 +5670,7 @@ public:
                 d.grid.bpm.setText("125",false);d.grid.bpm.onTextChange();const bool gridLive=d.wave.bpm==125&&d.playing&&booth->transportCommands==count;
                 d.grid.earlier.onClick();d.grid.undo.onClick();d.grid.reset.onClick();const bool reset=d.wave.bpm==120&&d.wave.firstBeat==0;
                 d.hot[0].onClick();const bool cueSet=d.wave.hotCues[0].has_value();d.hot[0].onClick();
-                d.quantize.setToggleState(true,dontSendNotification);d.loop.onClick();d.loopHalf.onClick();d.loopTwice.onClick();d.loop.onClick();
+                d.quantize.setToggleState(true,dontSendNotification);d.loopA.onClick();d.loopHalf.onClick();d.loopTwice.onClick();d.loop.onClick();
                 booth->rate[0].setValue(1.01,sendNotificationSync);booth->channels[0].fader.setValue(.4,sendNotificationSync);
                 booth->mt[0].setToggleState(false,dontSendNotification);booth->mt[0].onClick();d.play.onClick();
                 booth->stopAudio();const bool pass=gridLive&&reset&&cueSet;
@@ -5386,6 +5680,9 @@ public:
         }
         if(args.size()==2&&args[0]=="--mixer-layout-test"){
             auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);Array<var> rows;bool pass=true;
+            const bool defaultCompact=booth->viewPreferences.sections==syzygy::BoothViewPreferences::compact
+                &&!booth->decks[0].deckPanel.isVisible();
+            booth->applyViewCommand(10);
             const auto uiFont=booth->skin.getTextButtonFont(booth->midiButton,30).getTypefacePtr()->getName();
             const auto titleFace=Font(FontOptions(20.f,Font::bold)).getTypefacePtr();
             const auto titleFont=titleFace->getName();
@@ -5421,18 +5718,18 @@ public:
                         rotaryChannelLevels&=knob->getSliderStyle()==Slider::RotaryVerticalDrag
                             &&c.getLocalBounds().contains(knob->getBounds())&&!knob->getBounds().intersects(c.cue.getBounds());
                     if(d.gridOpen)valid&=d.grid.constant.getWidth()>=40&&d.grid.getLocalBounds().contains(d.grid.constant.getBounds());
-                    const std::array<Component*,4> footer{&booth->mt[i],&booth->rate[i],&booth->tempoReset[i],&booth->tempoRange[i]};
+                    const std::array<Component*,6> footer{&booth->mt[i],&d.minus,&d.plus,&booth->rate[i],&booth->tempoReset[i],&booth->tempoRange[i]};
                     for(size_t x=0;x<footer.size();++x){
                         valid&=footer[x]->isVisible()&&booth->getLocalBounds().contains(footer[x]->getBounds())&&!footer[x]->getBounds().isEmpty();
                         for(size_t y=x+1;y<footer.size();++y)valid&=!footer[x]->getBounds().intersects(footer[y]->getBounds());
                     }
-                    const std::array<Component*,4> primary{&d.play,&d.cueButton,&d.loop,&d.edit};
+                    const std::array<Component*,6> primary{&d.play,&d.cueButton,&d.loopA,&d.loopB,&d.loop,&d.edit};
                     const auto playBounds=d.play.getBounds();
                     const auto waveBounds=d.wave.getBounds();
                     const std::array<std::vector<Component*>,4> panels{{
                         {&d.hot[0],&d.hot[1],&d.hot[2],&d.hot[3],&d.hot[4],&d.hot[5],&d.hot[6],&d.hot[7]},
-                        {&d.autoLoop,&d.loopIn,&d.loopOut,&d.loopSize,&d.loopHalf,&d.loopTwice},
-                        {&d.jumpBack,&d.jumpSize,&d.jumpForward,&d.minus,&d.plus},
+                        {&d.autoLoop,&d.loopSize,&d.loopHalf,&d.loopTwice},
+                        {&d.jumpBack,&d.jumpSize,&d.jumpForward},
                         {&d.vinyl,&d.quantize,&d.quantizeDivision,&d.unload}
                     }};
                     for(size_t panel=0;panel<panels.size();++panel){
@@ -5467,7 +5764,7 @@ public:
                     d.showTransferRetry(false);
                     retryPlacement&=d.metadata.getBounds()==fullStatus;
                 }
-                valid&=retryPlacement&&deckPanels&&rotaryChannelLevels&&primaryWidth>=42&&primaryHeight>=32;
+                valid&=retryPlacement&&deckPanels&&rotaryChannelLevels&&primaryWidth>=32&&primaryHeight>=32;
                 valid&=booth->getLocalBounds().contains(booth->library.getBounds())&&booth->getLocalBounds().contains(booth->outputDevice.getBounds());
                 if(booth->library.isVisible()){
                     const auto& table=booth->library.table;
@@ -5688,9 +5985,19 @@ public:
             for(int i=0;i<20;++i)deck.zoomIn.onClick();
             const auto minimum=deck.wave.visibleSeconds();
             for(int i=0;i<20;++i)deck.zoomOut.onClick();
-            const bool waveformZoom=defaultSpan==8.&&zoomed<defaultSpan&&minimum==2.
+            const bool visibleZoom=defaultSpan==8.&&zoomed<defaultSpan&&minimum==2.
                 &&deck.wave.visibleSeconds()==32.&&deck.overview.visibleSeconds()==deck.overview.duration
                 &&!deck.overview.getBounds().intersects(deck.zoomIn.getBounds());
+            booth->applyViewCommand(53);
+            const bool zoomHidden=!deck.zoomIn.isVisible()&&!deck.zoomOut.isVisible()&&!deck.zoomLabel.isVisible();
+            const auto wheelTime=Time::getCurrentTime();
+            const MouseEvent wheelEvent(Desktop::getInstance().getMainMouseSource(),{},ModifierKeys{},
+                0,0,0,0,0,&deck.overview,&deck.overview,wheelTime,{},wheelTime,0,false);
+            MouseWheelDetails wheel{};
+            wheel.deltaY=1.f;
+            deck.overview.mouseWheelMove(wheelEvent,wheel);
+            const bool waveformZoom=visibleZoom&&zoomHidden&&deck.wave.visibleSeconds()<32.;
+            deck.zoomOut.onClick();
             const auto fullWaveHeight=deck.wave.getHeight();
             booth->applyViewCommand(12);
             const bool controllerLayout=deck.metadata.isVisible()&&!deck.play.isVisible()&&!deck.deckPanel.isVisible()
@@ -5711,14 +6018,135 @@ public:
             const auto saveDeadline=Time::getMillisecondCounterHiRes()+2000;
             while(syzygy::readBoothView(preferenceFile)!=saved&&Time::getMillisecondCounterHiRes()<saveDeadline)
                 Thread::sleep(10);
-            const bool viewSaved=syzygy::readBoothView(preferenceFile)==saved;
+            const bool viewSaved=!saved.zoomButtons&&syzygy::readBoothView(preferenceFile)==saved;
             booth->applyViewCommand(40);
             const bool viewReset=booth->viewPreferences==syzygy::BoothViewPreferences{}
-                &&deck.metadata.isVisible()&&deck.play.isVisible()&&deck.deckPanel.isVisible()
+                &&!deck.metadata.isVisible()&&deck.play.isVisible()&&!deck.deckPanel.isVisible()
                 &&booth->rate[0].isVisible()&&deck.overview.getY()>=deck.wave.getBottom();
-            const bool viewOptions=controllerLayout&&compactLayout&&customLayout&&viewSaved&&viewReset;
-            pass&=pairLayout&&waveformZoom&&viewOptions;
-            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"pairLayout",pairLayout},{"viewOptions",viewOptions},{"viewSaved",viewSaved},{"controllerLayout",controllerLayout},{"compactLayout",compactLayout},{"customLayout",customLayout},{"viewReset",viewReset},{"waveformZoom",waveformZoom},{"pairAB",pairAB},{"pairCD",pairCD},{"pairToSingle",pairToSingle},{"pairToFour",pairToFour},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
+            const bool viewOptions=defaultCompact&&controllerLayout&&compactLayout&&customLayout&&viewSaved&&viewReset;
+            booth->applyViewCommand(4);
+            const auto accent=booth->skin.accent;
+            const bool globalFxColour=booth->fx.time.findColour(Slider::rotarySliderFillColourId)==accent
+                &&booth->fx.color.parameter.findColour(Slider::rotarySliderFillColourId)==accent;
+            booth->fx.applyControl("fx.assign",8);
+            const bool deckFxColour=booth->fx.depth.findColour(Slider::rotarySliderFillColourId)==syzygy::mixerChannelColour(3);
+            booth->fx.applyControl("fx.assign",16);
+            const bool fxColours=globalFxColour&&deckFxColour;
+            Deck freshLoopDeck;
+            prepareMidiLoopDeck(freshLoopDeck);
+            const bool fourBeatReady=freshLoopDeck.loopA.isEnabled()&&!freshLoopDeck.loop.isEnabled();
+            freshLoopDeck.loop.onClick();
+            const bool emptyReloop=!freshLoopDeck.wave.loopActive;
+            freshLoopDeck.quantize.setToggleState(false,dontSendNotification);
+            freshLoopDeck.setPosition(4.);
+            if(freshLoopDeck.loopA.isEnabled())freshLoopDeck.loopA.onClick();
+            const bool firstLoop=emptyReloop&&freshLoopDeck.wave.loopActive&&freshLoopDeck.wave.loopEnd==6.;
+            freshLoopDeck.loop.onClick();
+            freshLoopDeck.loop.onClick();
+            const bool freshLoopControls=fourBeatReady&&firstLoop&&freshLoopDeck.wave.loopActive
+                &&freshLoopDeck.wave.loopStart==4.&&freshLoopDeck.wave.loopEnd==6.;
+            prepareMidiLoopDeck(deck);
+            deck.quantize.setToggleState(false,dontSendNotification);
+            deck.setPosition(4.);
+            deck.loopA.onClick();
+            const bool fourBeat=deck.wave.loopActive&&deck.wave.loopStart==4.&&deck.wave.loopEnd==6.
+                &&deck.loopA.getButtonText()=="1/2"&&deck.loopB.isEnabled();
+            deck.loopA.onClick();
+            const bool halved=deck.wave.loopEnd==5.;
+            deck.loopB.onClick();
+            const bool doubled=deck.wave.loopEnd==6.;
+            deck.loop.onClick();
+            const bool exited=!deck.wave.loopActive&&deck.loop.getButtonText()=="RELOOP";
+            deck.loop.onClick();
+            const bool recalled=deck.wave.loopActive&&deck.wave.loopEnd==6.;
+            deck.loop.onClick();
+            const bool loopControls=fourBeat&&halved&&doubled&&exited&&recalled
+                &&deck.loopA.getButtonText()=="4 BEAT"&&!deck.loopB.isEnabled();
+            std::vector<unsigned char> signal(27000);
+            for(size_t i=0;i<booth->decks.size();++i){
+                auto& d=booth->decks[i];
+                if(i>0)prepareMidiLoopDeck(d);
+                const std::array<const char*,4> keys{"C# minor","1A","7B","F#m"};
+                d.track->key=keys[i];
+                d.refreshMetadata();
+                d.setPosition(10.+.125*static_cast<double>(i));
+                for(size_t bin=0;bin<signal.size()/3;++bin){
+                    const size_t phase=(bin+i*9)%75;
+                    signal[3*bin]=static_cast<unsigned char>(phase<26?135-4*phase:15+bin%11);
+                    signal[3*bin+1]=static_cast<unsigned char>(20+(bin*7+i*13)%40);
+                    signal[3*bin+2]=static_cast<unsigned char>(phase%19<3?93:13+bin%23);
+                }
+                d.wave.setWaveData(signal,{},60.);
+                d.overview.setWaveData(signal,{},60.);
+            }
+            deck.setPosition(17.2);
+            const bool deckCountdown=deck.trackTime.getText()=="-0:43 / 1:00";
+            deck.setPosition(60.);
+            const bool trackDetails=deckCountdown&&deck.trackTime.getText()=="-0:00 / 1:00"
+                &&deck.trackKey.getText()=="12A"&&deck.trackTempo.getText()=="120.00 BPM"
+                &&deck.trackKey.getRight()<=deck.syncButton.getX();
+            deck.setPosition(10.);
+            const auto originalZoom=deck.wave.visibleSeconds();
+            booth->applyViewCommand(51);
+            const bool horizontalStack=booth->waveformStack.isVisible()
+                &&std::all_of(booth->decks.begin(),booth->decks.end(),[booth](const Deck& d){
+                    return d.wave.getParentComponent()==&booth->waveformStack&&d.wave.isVisible()&&!d.wave.isTransformed();
+                });
+            {
+                FileOutputStream png(out.getSiblingFile("stacked-horizontal.png"));
+                PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
+            }
+            Array<var> keyTracks{
+                syzygy::object({{"id",1},{"title","Same key"},{"key","Dbm"},{"bpm",120}}),
+                syzygy::object({{"id",2},{"title","Adjacent key across 12 and 1"},{"key","1A"},{"bpm",121}}),
+                syzygy::object({{"id",3},{"title","Relative major"},{"key","E Major"},{"bpm",122}}),
+                syzygy::object({{"id",4},{"title","Different key"},{"key","2B"},{"bpm",123}}),
+                syzygy::object({{"id",5},{"title","Unknown key"},{"key","13A"},{"bpm",124}})
+            };
+            booth->library.setCatalog(syzygy::object({{"tracks",keyTracks}}));
+            booth->library.target.setSelectedId(2,dontSendNotification);
+            deck.playing=true;
+            booth->refreshLibraryKey();
+            using KeyMatch=syzygy::KeyMatch;
+            const bool libraryKeys=booth->library.table.getHeader().getColumnName(4)=="KEY / A"
+                &&booth->library.keyMatchAt(0)==KeyMatch::exact&&booth->library.keyMatchAt(1)==KeyMatch::compatible
+                &&booth->library.keyMatchAt(2)==KeyMatch::compatible&&booth->library.keyMatchAt(3)==KeyMatch::none
+                &&!booth->library.keyAt(4)&&booth->library.getCellTooltip(2,4).contains("Deck A (12A)");
+            booth->libraryOpen=true;
+            booth->resized();
+            {
+                FileOutputStream png(out.getSiblingFile("deck-details-and-keys.png"));
+                PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
+            }
+            deck.playing=false;
+            booth->libraryOpen=false;
+            booth->refreshLibraryKey();
+            booth->applyViewCommand(52);
+            bool verticalStack=true;
+            for(size_t i=0;i<booth->decks.size();++i){
+                auto& d=booth->decks[i];
+                const auto actual=booth->getLocalArea(&d.wave,d.wave.getLocalBounds());
+                verticalStack&=d.wave.isTransformed()&&actual.getWidth()<actual.getHeight()
+                    &&booth->waveformStack.getBounds().contains(actual)
+                    &&!actual.intersects(booth->channels[i].getBounds());
+            }
+            {
+                FileOutputStream png(out.getSiblingFile("stacked-vertical.png"));
+                PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
+            }
+            booth->applyViewCommand(2);
+            booth->focusDeck(2);
+            booth->resized();
+            const bool pairStack=!booth->decks[0].wave.isVisible()&&booth->decks[2].wave.isVisible();
+            booth->applyViewCommand(50);
+            const bool returned=!booth->waveformStack.isVisible()&&deck.wave.getParentComponent()==&deck
+                &&!deck.wave.isTransformed()&&deck.wave.visibleSeconds()==originalZoom&&deck.wave.bandBytes()==signal.size();
+            const bool waveformLayouts=horizontalStack&&verticalStack&&pairStack&&returned;
+            const bool mixerUnity=booth->master.getValue()==1.&&std::all_of(booth->channels.begin(),booth->channels.end(),
+                [](const auto& channel){return channel.fader.getValue()==1.&&channel.cue.getBottom()<=channel.name.getY()
+                    &&channel.low.getX()<channel.mid.getX()&&channel.mid.getX()<channel.hi.getX();});
+            pass&=pairLayout&&waveformZoom&&viewOptions&&waveformLayouts&&loopControls&&freshLoopControls&&mixerUnity&&fxColours&&trackDetails&&libraryKeys;
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"pairLayout",pairLayout},{"defaultCompact",defaultCompact},{"fxColours",fxColours},{"waveformLayouts",waveformLayouts},{"horizontalStack",horizontalStack},{"verticalStack",verticalStack},{"pairStack",pairStack},{"stackReturned",returned},{"loopControls",loopControls},{"freshLoopControls",freshLoopControls},{"fourBeatReady",fourBeatReady},{"emptyReloop",emptyReloop},{"fourBeat",fourBeat},{"halved",halved},{"doubled",doubled},{"exited",exited},{"recalled",recalled},{"mixerUnity",mixerUnity},{"viewOptions",viewOptions},{"viewSaved",viewSaved},{"trackDetails",trackDetails},{"libraryKeys",libraryKeys},{"controllerLayout",controllerLayout},{"compactLayout",compactLayout},{"customLayout",customLayout},{"viewReset",viewReset},{"waveformZoom",waveformZoom},{"pairAB",pairAB},{"pairCD",pairCD},{"pairToSingle",pairToSingle},{"pairToFour",pairToFour},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
                 {"performanceReadings",syzygy::object({{"offline",offlineReadings},{"measured",numericReadings},{"reconnecting",recoveringReadings}})}}));
             if(!pass)setApplicationReturnValue(1);quit();return;
         }
