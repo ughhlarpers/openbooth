@@ -402,18 +402,18 @@ public:
     }
     void drawButtonBackground(Graphics& g, Button& button, const Colour& base, bool hover, bool down) override {
         const auto bounds=button.getLocalBounds().toFloat().reduced(.5f);
-        const auto face=base.interpolatedWith(Colour(0xff182b37),.18f);
+        const auto face=base.interpolatedWith(Colour(0xff171819),.18f);
         const auto top=down?face.darker(.18f):hover?face.brighter(.22f):face.brighter(.07f);
         g.setGradientFill(ColourGradient(top,bounds.getTopLeft(),face.darker(.14f),bounds.getBottomLeft(),false));
         g.fillRoundedRectangle(bounds,6);
-        g.setColour(button.hasKeyboardFocus(false)?Colour(0xff71ddcd):face.brighter(.40f));
+        g.setColour(button.hasKeyboardFocus(false)?Colour(0xff71ddcd):face.brighter(.27f));
         g.drawRoundedRectangle(bounds,6,1);
     }
-    Skin() { setColour(TextButton::buttonColourId, Colour(0xff273b49));
-        setColour(TextButton::textColourOffId, Colour(0xffe3edf5));
-        setColour(ComboBox::backgroundColourId,Colour(0xff172832));
-        setColour(ComboBox::outlineColourId,Colour(0xff4a6372));
-        setColour(PopupMenu::backgroundColourId,Colour(0xff182732));
+    Skin() { setColour(TextButton::buttonColourId, Colour(0xff262728));
+        setColour(TextButton::textColourOffId, Colour(0xffe7e7e7));
+        setColour(ComboBox::backgroundColourId,Colour(0xff171819));
+        setColour(ComboBox::outlineColourId,Colour(0xff3d3f40));
+        setColour(PopupMenu::backgroundColourId,Colour(0xff202122));
         setColour(Slider::thumbColourId, Colour(0xffe7463d));
         setColour(Slider::rotarySliderFillColourId, Colour(0xffe7463d)); }
     void drawLinearSlider(Graphics& g,int x,int y,int width,int height,float position,float,float,Slider::SliderStyle style,Slider& slider)override {
@@ -438,8 +438,8 @@ public:
         };
         g.setColour(Colour(0xff0c0e10));g.fillEllipse(circle(1.f));
         const auto cap=circle(.69f);
-        g.setGradientFill(ColourGradient(Colour(0xff435b68),cap.getTopLeft(),
-                                        Colour(0xff142431),cap.getBottomRight(),false));
+        g.setGradientFill(ColourGradient(Colour(0xff424344),cap.getTopLeft(),
+                                        Colour(0xff1b1c1d),cap.getBottomRight(),false));
         g.fillEllipse(cap);
         g.setColour(Colour(0xff535860));g.drawEllipse(cap,1.f);
         const auto angle=start+position*(end-start),ring=radius*.86f;
@@ -459,7 +459,8 @@ public:
 struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     syzygy::Waveform wave, overview;
     syzygy::GridEditor grid;
-    TextButton load{"LOAD FILE"},usb{"USB"},unload{"UNLOAD"},play{"PLAY"},cueButton{"CUE"},loop{"LOOP 4"},loopHalf{"/2"},loopTwice{"x2"},edit{"GRID"};
+    TextButton zoomOut{"-"},zoomIn{"+"};
+    TextButton unload{"UNLOAD"},play{"PLAY"},cueButton{"CUE"},loop{"LOOP 4"},loopHalf{"/2"},loopTwice{"x2"},edit{"GRID"};
     TextButton syncButton{"SYNC"},masterButton{"MASTER"};
     TextButton quantize{"Q"};
     ComboBox quantizeDivision;
@@ -480,10 +481,9 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     std::array<std::optional<double>,8> hotLoopEnds;
     static std::array<Colour,8> defaultHotColors(){return {Colour(0xffe7463d),Colour(0xfff28c32),Colour(0xffffd85a),Colour(0xfff2e9c8),Colour(0xff5db1d1),Colour(0xff3567ad),Colour(0xff65528d),Colour(0xff4e8b78)};}
     std::array<Colour,8> hotColors=defaultHotColors();
-    Label title,metadata,cueLabel,badge;
+    Label title,metadata,badge;
     String loadError;
     File loadSource;
-    Slider cue;
     std::shared_ptr<Track> track,pendingAnalysis;
     bool analysisInFlight=false;
     String analysisError;
@@ -523,24 +523,27 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         deckPanel.setTooltip("Show hot cues, loop controls, beat jumps or deck options");
         play.setColour(TextButton::buttonColourId,Colour(0xff24534f));
         cueButton.setColour(TextButton::buttonColourId,Colour(0xff493a24));
-        load.setButtonText("FILE");
-        usb.setButtonText("BROWSE");
         unload.setButtonText("EJECT");
-        for(auto* c:std::initializer_list<Component*>{&minus,&plus,&vinyl,&loopIn,&loopOut,&jumpBack,&jumpForward,&jumpSize,&title,&badge,&metadata,&wave,&overview,&load,&usb,&unload,&play,&cueButton,&loop,&loopHalf,&loopTwice,&edit,&quantize,&quantizeDivision,&cue,&cueLabel})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&minus,&plus,&vinyl,&loopIn,&loopOut,&jumpBack,&jumpForward,&jumpSize,&title,&badge,&metadata,&wave,&overview,&zoomOut,&zoomIn,&unload,&play,&cueButton,&loop,&loopHalf,&loopTwice,&edit,&quantize,&quantizeDivision})addAndMakeVisible(c);
         const char* divisions[]={"1/8","1/4","1/2","1 beat","1 bar","4 bars"};for(int i=0;i<6;++i)quantizeDivision.addItem(divisions[i],i+1);quantizeDivision.setSelectedId(4,dontSendNotification);
         quantize.setClickingTogglesState(true);quantize.setTooltip("Quantize musical actions to the selected division");quantizeDivision.setTooltip("Quantization division; beat jumps use at most one beat");
         quantize.onClick=[this]{if(onQuantization)onQuantization();};quantizeDivision.onChange=[this]{if(onQuantization)onQuantization();};
         addChildComponent(retryTransfer);retryTransfer.setTooltip("Try downloading this shared track again");retryTransfer.onClick=[this]{if(onRetryTransfer)onRetryTransfer();};
-        addChildComponent(grid);overview.overview=true;cue.setRange(0,1,.001);cue.setTextBoxStyle(Slider::TextBoxRight,false,65,20);cue.setNumDecimalPlacesToDisplay(3);
-        cue.onValueChange=[this]{seek(cue.getValue());};overview.onSeek=[this](double value){seek(value);};
-        title.setText("No track loaded",dontSendNotification);cueLabel.setText("POSITION",dontSendNotification);
-        usb.onClick=[this]{if(onUsb)onUsb();};
+        addChildComponent(grid);
+        overview.overview=true;
+        overview.setTooltip("Click or drag to seek through the track");
+        overview.onSeek=[this](double value){seek(value);};
+        zoomOut.setTooltip("Zoom out on this waveform");zoomIn.setTooltip("Zoom in on this waveform");
+        zoomOut.onClick=[this]{wave.zoomBy(-1);};zoomIn.onClick=[this]{wave.zoomBy(1);};
+        title.setText("No track loaded",dontSendNotification);
+        title.setFont(FontOptions(16.f,Font::bold));
+        metadata.setColour(Label::textColourId,Colour(0xffa4a5a6));
         vinyl.setClickingTogglesState(true);vinyl.setToggleState(true,dontSendNotification);vinyl.setTooltip("VINYL on: top touch scratches; off: platter bends pitch");
         minus.setTooltip("Smooth nudge slower; Shift for fine bend");plus.setTooltip("Smooth nudge faster; Shift for fine bend");
         for(size_t i=0;i<syzygy::beatJumpSizes.size();++i)jumpSize.addItem(syzygy::beatJumpSizes[i].label,static_cast<int>(i+1));
         jumpSize.setSelectedId(7,dontSendNotification);
         jumpBack.setTooltip("Beat jump backward by selected length");jumpForward.setTooltip("Beat jump forward by selected length");jumpBack.onClick=[this]{beatJump(-1);};jumpForward.onClick=[this]{beatJump(1);};
-        jog.command=[this](bool active,bool scratch,double hand,bool deadStop){jogDisplayUntil=Time::getMillisecondCounterHiRes()+250;if(onJog)onJog(active,scratch,hand,deadStop);load.setEnabled(!playing&&!active);unload.setEnabled(!playing&&!active);usb.setEnabled(!playing&&!active);};
+        jog.command=[this](bool active,bool scratch,double hand,bool deadStop){jogDisplayUntil=Time::getMillisecondCounterHiRes()+250;if(onJog)onJog(active,scratch,hand,deadStop);unload.setEnabled(!playing&&!active);};
         minus.onStateChange=[this]{if(minusHeld==minus.isDown())return;minusHeld=minus.isDown();nudge(-1,minusHeld,ModifierKeys::getCurrentModifiersRealtime().isShiftDown());};plus.onStateChange=[this]{if(plusHeld==plus.isDown())return;plusHeld=plus.isDown();nudge(1,plusHeld,ModifierKeys::getCurrentModifiersRealtime().isShiftDown());};
         loopIn.onClick=[this]{manualIn();};loopOut.onClick=[this]{manualOut();};
         wave.onGestureStart=[this]{if(!track)return false;if(loopAdjust){gestureKind=2;gestureBase=loopAdjust==1?wave.loopStart:wave.loopEnd;return true;}if(gridOpen){gestureKind=1;gestureGridDelta=0;grid.remember();return true;}if(!engineReady)return false;gestureKind=0;jog.beginScrub(Time::getMillisecondCounterHiRes());return true;};
@@ -595,7 +598,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
                 activateHot(i,modifiers.isCtrlDown(),modifiers.isShiftDown());};}
         unload.onClick=[this]{if(jog.active())return;pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();loadSource=File{};metadata.setTooltip({});wave.endGesture();++generation;clearTrackLoop();if(onUnload)onUnload();track.reset();playing=false;cueHeld=cueWasPlaying=false;engineReady=false;wave.clearWaveData();overview.clearWaveData();
             wave.duration=overview.duration=0;wave.hotCues={};overview.hotCues={};hotLoopEnds={};hotLabels={};applyCuePoint(0);settingGrid=true;grid.setGrid({});settingGrid=false;grid.setEnabled(false);metadata.setText({},dontSendNotification);wave.status=syzygy::Waveform::dropHint;play.setButtonText("PLAY");title.setText("No track loaded",dontSendNotification);
-            refreshLoopButtons();cue.setRange(0,1);cue.setValue(0,dontSendNotification);repaint();};
+            refreshLoopButtons();repaint();};
     }
     void applyCuePoint(double value){cuePoint=jlimit(0.,track?track->duration:0.,value);cueButton.setTooltip("Cue at "+String(cuePoint,3)+" s; hold to audition, Shift-click sets at playhead");}
     bool editCuePoint(double value){if(!track||!std::isfinite(value))return false;value=jlimit(0.,track->duration,value);if(onCuePointEdit)return onCuePointEdit(value);applyCuePoint(value);return true;}
@@ -730,14 +733,13 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     }
     void seek(double value,bool timed=true){value=jlimit(0.0,wave.duration,value);if(startupPending){transport(value,false,true);setPosition(value);return;}if(onTransport&&(playing||queuedStart||(sharedTransportActive&&sharedTransportActive()))){if(timed&&onSeek)onSeek(value);else transport(value,playing,true);}else setPosition(value);}
     bool transport(double pos,bool run,bool jump){if(!track)return false;transportStateHandled=false;if(onTransport&&!onTransport(pos,run,jump))return false;if(!transportStateHandled&&!(sharedTransportActive&&sharedTransportActive()))applyTransportState(pos,run);return true;}
-    void setQueuedStart(bool queued){queuedStart=queued;unload.setEnabled(!playing&&!queued);load.setEnabled(!playing&&!queued);usb.setEnabled(!playing&&!queued);play.setButtonText(startupPending?"STARTING":queued?"QUEUED":playing?"PAUSE":"PLAY");}
+    void setQueuedStart(bool queued){queuedStart=queued;unload.setEnabled(!playing&&!queued);play.setButtonText(startupPending?"STARTING":queued?"QUEUED":playing?"PAUSE":"PLAY");}
     void applyTransportState(double pos,bool run){playing=run;setQueuedStart(false);setPosition(pos);}
     void setPosition(double pos){
         const auto next=jlimit(0.,wave.duration,pos);
         if(std::abs(wave.position-next)<.00001)return;
         wave.setPosition(next);
         overview.setPosition(next);
-        cue.setValue(next,dontSendNotification);
     }
     void refreshMetadata(){if(!track)return;const auto bpm=grid.value.bpm;const bool edited=std::abs(bpm-track->grid.bpm)>1e-7||std::abs(grid.value.origin-track->grid.origin)>1e-7;
         metadata.setText((loadError.isEmpty()?String{}:"Load failed | previous shared track restored | ")+String(track->fromSharedAnalysis?"SHARED ":String{})+(track->prepared?"REKORDBOX":"NATIVE")+String(edited?" + LOCAL GRID | ":" | ")+String(track->duration,1)+" s | "+
@@ -780,13 +782,13 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             display->loopInMark.reset();
         }
     }
-    void show(std::shared_ptr<Track> value){pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();loadSource=File{};wave.status.clear();wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);track=std::move(value);playing=false;cueHeld=cueWasPlaying=false;applyCuePoint(track->grid.origin>=0&&track->grid.origin<track->duration?track->grid.origin:0.);clearTrackLoop();refreshLoopButtons();unload.setEnabled(true);load.setEnabled(true);usb.setEnabled(true);
+    void show(std::shared_ptr<Track> value){pendingAnalysis.reset();analysisInFlight=false;analysisError.clear();showTransferRetry(false);loadError.clear();loadSource=File{};wave.status.clear();wave.endGesture();jog.end(Time::getMillisecondCounterHiRes(),true);track=std::move(value);playing=false;cueHeld=cueWasPlaying=false;applyCuePoint(track->grid.origin>=0&&track->grid.origin<track->duration?track->grid.origin:0.);clearTrackLoop();refreshLoopButtons();unload.setEnabled(true);
         grid.setEnabled(true);
         title.setText(track->title.isEmpty()?track->source.getFileName():track->title+(track->artist.isEmpty()?"":"  |  "+track->artist),dontSendNotification);
         metadata.setTooltip({});metadata.setText((track->prepared?"REKORDBOX | ":"NATIVE | ")+String(track->duration,1)+" s | "+(track->bpm>0?String(track->bpm,3)+" BPM":"Grid unavailable")+" | "+track->key,dontSendNotification);
         wave.setWaveData(track->bands,track->rgb,track->duration);overview.setWaveData(track->bands,track->rgb,track->duration);
         settingGrid=true;grid.setGrid(track->grid);settingGrid=false;applyHotBank(track->hotCues);
-        overview.hotCues=wave.hotCues;refreshHot();cue.setRange(0,track->duration,.001);setPosition(0);repaint();
+        overview.hotCues=wave.hotCues;refreshHot();setPosition(0);repaint();
     }
     bool isInterestedInFileDrag(const StringArray&)override{return true;}
     void filesDropped(const StringArray& files,int,int)override{if(!files.isEmpty()&&onLoad)onLoad(File(files[0]));}
@@ -808,9 +810,8 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     }
     void paint(Graphics& g)override{
         const auto bounds=getLocalBounds().toFloat();
-        g.setGradientFill(ColourGradient(Colour(0xff20303c),bounds.getTopLeft(),Colour(0xff121d27),bounds.getBottomLeft(),false));
-        g.fillRoundedRectangle(bounds,9);
-        g.setColour(Colour(0xff354a58));g.drawRoundedRectangle(bounds.reduced(.5f),9,1);
+        g.setColour(Colour(0xff151617));g.fillRoundedRectangle(bounds,5);
+        g.setColour(Colour(0xff2b2c2d));g.drawRoundedRectangle(bounds.reduced(.5f),5,1);
     }
     void showTransferRetry(bool visible) {
         if (retryTransfer.isVisible()==visible) return;
@@ -844,13 +845,12 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             statusRow.removeFromRight(4);
         }
         metadata.setBounds(statusRow);
-        cue.setVisible(!compact);cueLabel.setVisible(!compact);if(!compact){auto position=r.removeFromBottom(25);cueLabel.setBounds(position.removeFromLeft(65));cue.setBounds(position);}
         auto panel=r.removeFromBottom(tight?28:33);
         deckPanel.setBounds(panel.removeFromLeft(panel.getWidth()>400?105:91));
         panel.removeFromLeft(8);
         r.removeFromBottom(tight?2:4);
         auto transportRow=r.removeFromBottom(tight?32:38);
-        placeControls(transportRow,{{&play,6},{&cueButton,5},{&loop,5},{&load,4},{&usb,6},{&edit,4}},5);
+        placeControls(transportRow,{{&play,7},{&cueButton,6},{&loop,6},{&edit,5}},5);
         r.removeFromBottom(tight?1:3);
         const int view=deckPanel.getSelectedId();
         for(auto& pad:hot){pad.setVisible(view==1);if(view!=1)pad.setBounds({});}
@@ -867,8 +867,11 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         if(view==1)placeControls(panel,{{&hot[0],1},{&hot[1],1},{&hot[2],1},{&hot[3],1},
                                        {&hot[4],1},{&hot[5],1},{&hot[6],1},{&hot[7],1}},4);
         if(gridOpen)grid.setBounds(r.removeFromBottom(53));
-        const int overviewHeight=tight?12:compact?22:30;
-        overview.setBounds(r.removeFromBottom(overviewHeight).reduced(0,2));wave.setBounds(r.reduced(0,tight?1:3));
+        auto overviewRow=r.removeFromBottom(tight?20:24);
+        zoomIn.setBounds(overviewRow.removeFromRight(26).reduced(1));
+        zoomOut.setBounds(overviewRow.removeFromRight(26).reduced(1));
+        overview.setBounds(overviewRow.reduced(0,2));
+        wave.setBounds(r.reduced(0,tight?1:2));
     }
 };
 struct Job : ThreadPoolJob {
@@ -982,7 +985,7 @@ public:
     bool recordingResultFileAvailable=false;
     double recordingRate=0;
     var lastRecordingReport;
-    TextButton libraryButton{"LIBRARY"},audioButton{"Enable audio"},audioSettingsButton{"AUDIO"},layoutButton{"4 DECKS"};
+    TextButton libraryButton{"BROWSE"},ribbonTools{"MORE"},audioButton{"Enable audio"},audioSettingsButton{"AUDIO"},layoutButton{"4 DECKS"};
     ComboBox deckPair;
     Label audioSummary;
     ComboBox deckFocus;
@@ -1181,7 +1184,11 @@ public:
                     if(shared->hasLegacyJogPeer())status.setText("Match VINYL manually on the older DJ build",dontSendNotification);
                 }else if(engine.running())engine.send(syzygy::object({{"t","jogmode"},{"deck",static_cast<int>(i)},{"cdj",!vinyl}}));
             };
-            decks[i].onUsb=[this,i]{focusDeck(static_cast<int>(i));library.target.setSelectedId(static_cast<int>(i+1));showLibrary();};
+            decks[i].onUsb=[this,i]{
+                focusDeck(static_cast<int>(i));
+                library.target.setSelectedId(static_cast<int>(i+1),dontSendNotification);
+                showLibrary();
+            };
             decks[i].onTransport=[this,i](double pos,bool playing,bool jump){if(!audioReady||!decks[i].engineReady){
                     if(!playing||jump||decks[i].cueHeld){cancelAudioPlay(i);if(playing)status.setText("Wait for audio buffering, or press PLAY to open audio",dontSendNotification);return false;}
                     const bool followRoom=sharedTrackMode()&&(decks[i].queuedStart||
@@ -1242,11 +1249,6 @@ public:
                 if(decks[i].playing||(decks[i].engineReady)){const bool applied=decks[i].transport(pos,decks[i].playing,false);if(applied&&before!=value){if(sharedTrackMode())shared->followTempo(static_cast<int>(i),{shared->now(),before,value});else followSoloTempo(i,{engine.nowNs()*1e-6,before,value});}}refreshSyncControls();
             };
             mt[i].onClick=[this,i]{if(sharedTrackMode()){shared->control("deck"+String(static_cast<int>(i))+".masterTempo",mt[i].getToggleState()?1.:0.);return;}if(engine.running())engine.send(syzygy::object({{"t","mt"},{"deck",static_cast<int>(i)},{"on",mt[i].getToggleState()},{"studio",true}}));};
-            decks[i].load.onClick=[this,i] {
-                chooser=std::make_unique<FileChooser>("Load audio into native preview",File{},"*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg;*.m4a");
-                chooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles,
-                    [safe=Component::SafePointer<Booth>(this),i](const FileChooser& c){if(safe && c.getResult().existsAsFile())safe->load(i,c.getResult());});
-            };
         }
         addChildComponent(midiPicker);midiPicker.chosen=[this](String target){midiPicker.setVisible(false);showMidi();midiPanel->chooseTarget(target);};midiPicker.cancelled=[this]{midiPicker.setVisible(false);showMidi();midiPanel->cancel.onClick();};
         addAndMakeVisible(midiButton);midiButton.onClick=[this]{showMidi();};
@@ -1261,26 +1263,29 @@ public:
         fx.changed=[this]{if(sharedTrackMode())publishSharedFx();else applyFx();};
         fx.color.changed=[this]{if(sharedTrackMode())publishSoundColorFx();else applySoundColorFx();};
         addAndMakeVisible(heading);heading.setText("SYZYGY",dontSendNotification);
-        heading.setFont(FontOptions(21.f,Font::bold));heading.setColour(Label::textColourId,Colour(0xffb9fff2));
+        heading.setFont(FontOptions(21.f,Font::bold));heading.setColour(Label::textColourId,Colour(0xffeeeeee));
         heading.setBorderSize({0,9,0,0});
         addAndMakeVisible(status);status.setText("Offline Solo | Load a track and press PLAY | ROOM opens the shared booth",dontSendNotification);
         addAndMakeVisible(libraryButton);addChildComponent(audioButton);addAndMakeVisible(audioSettingsButton);addAndMakeVisible(audioSummary);addAndMakeVisible(layoutButton);addAndMakeVisible(library);
-        libraryButton.onClick=[this]{
-            if(library.isVisible()){
-                libraryOpen=false;
-                resized();
-            }else{
-                if(libraryNeedsDeckFocus()){
-                    const auto editing=std::find_if(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
-                    if(editing!=decks.end())focusDeck(static_cast<int>(editing-decks.begin()));
-                }
-                showLibrary();
-            }
-            if(midiPicker.isVisible()){
-                midiPicker.hovered=-1;
-                midiPicker.repaint();
-                midiPicker.grabKeyboardFocus();
-            }
+        libraryButton.onClick=[this]{toggleLibrary();};
+        libraryButton.setTooltip("Show or hide the track browser, including Open File");
+        library.fileRequested=[this]{chooseTrackFile(static_cast<size_t>(jmax(0,library.target.getSelectedItemIndex())));};
+        addChildComponent(ribbonTools);
+        ribbonTools.onClick=[this]{
+            PopupMenu menu;
+            menu.addItem(1,programmeButton.getButtonText());
+            menu.addItem(2,takeButton.getButtonText());
+            menu.addItem(3,performanceButton.getButtonText());
+            if(!midiButton.isVisible())menu.addItem(4,midiButton.getButtonText());
+            if(!fxButton.isVisible())menu.addItem(5,fxButton.getButtonText());
+            menu.showMenuAsync(PopupMenu::Options{}.withTargetComponent(ribbonTools),[safe=SafePointer<Booth>(this)](int result){
+                if(!safe)return;
+                if(result==1)safe->programmeButton.onClick();
+                if(result==2)safe->takeButton.onClick();
+                if(result==3)safe->performanceButton.onClick();
+                if(result==4)safe->midiButton.onClick();
+                if(result==5)safe->fxButton.onClick();
+            });
         };
         layoutButton.setTooltip("Switch between four, two and one visible decks");
         layoutButton.onClick=[this]{
@@ -1310,7 +1315,8 @@ public:
         addChildComponent(outputDevice);addChildComponent(routing);addChildComponent(refreshDevice);
         audioPreferences=syzygy::readAudioPreferences();
         routing.addItem("Stereo output",1);routing.addItem("Speakers 1-2 / headphones 3-4",2);
-        routing.setSelectedId(audioPreferences.privateCue?2:1,dontSendNotification);
+        routing.addItem("Auto: speakers + headphones when available",3);
+        routing.setSelectedId(audioPreferences.automatic?3:audioPreferences.privateCue?2:1,dontSendNotification);
         updateOutputChoices();
         outputDevice.onChange=[this]{
             const int id=outputDevice.getSelectedId();
@@ -1325,7 +1331,8 @@ public:
         routing.setTooltip("Private headphone CUE needs an output exposing at least four channels");
         refreshDevice.onClick=[this]{scanOutputs();};
         routing.onChange=[this]{
-            audioPreferences.privateCue=routing.getSelectedId()==2;
+            audioPreferences.automatic=routing.getSelectedId()==3;
+            audioPreferences.privateCue=routing.getSelectedId()!=1;
             audioOutputFailure.clear();
             queueAudioPreferences();
             applyMonitoring();
@@ -1819,6 +1826,36 @@ public:
         return !singleDeck&&!pairDecks&&(getHeight()<740||(fxOpen&&getHeight()<850))
             &&std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
     }
+    void chooseTrackFile(size_t deck){
+        if(decks[deck].playing||decks[deck].queuedStart||decks[deck].jog.active()){
+            status.setText("Pause this deck before loading another track",dontSendNotification);
+            return;
+        }
+        chooser=std::make_unique<FileChooser>("Open audio",File{},"*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg;*.m4a");
+        chooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles,
+            [safe=SafePointer<Booth>(this),deck](const FileChooser& c){
+                if(!safe||!c.getResult().existsAsFile())return;
+                safe->focusDeck(static_cast<int>(deck));
+                safe->load(deck,c.getResult());
+                safe->resized();
+            });
+    }
+    void toggleLibrary(){
+        if(library.isVisible()){
+            libraryOpen=false;
+            resized();
+        }else{
+            if(libraryNeedsDeckFocus()){
+                const auto editing=std::find_if(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
+                if(editing!=decks.end())focusDeck(static_cast<int>(editing-decks.begin()));
+            }
+            showLibrary();
+        }
+        if(midiPicker.isVisible()){
+            midiPicker.repaint();
+            midiPicker.grabKeyboardFocus();
+        }
+    }
     void showLibrary(){
         libraryOpen=true;
         if(libraryNeedsDeckFocus())setSingleDeck(true);
@@ -1952,7 +1989,7 @@ public:
         const bool running=engine.running();const auto state=engine.snapshot();audioButton.setButtonText(audioReady?"Disable audio":running||startAudioAfterScan?"Cancel opening":"Enable audio");
         outputDevice.setEnabled(!running);routing.setEnabled(!running);refreshDevice.setEnabled(!running&&!scanningOutputs);
         const auto problem=outputChoiceProblem();
-        const String text=audioReady?"Output: "+state.device:running?"Opening output...":startAudioAfterScan?"Checking audio output...":problem.isNotEmpty()?problem:"Audio off / PLAY to start";
+        const String text=audioReady?(state.channels>=4?"Main + CUE: ":"Stereo: ")+state.device:running?"Opening output...":startAudioAfterScan?"Checking audio output...":problem.isNotEmpty()?problem:"Audio off / PLAY to start";
         audioSummary.setText(text,dontSendNotification);audioSummary.setTooltip(text);
         if(audioWindow)audioWindow->panel->refresh();
     }
@@ -1988,7 +2025,7 @@ public:
             ++audioEpoch;
             const auto selected=audioPreferences.device;
            #if defined(SYZYGY_SOURCE_ONLY)
-            engine.startSourceDevice(selected,routing.getSelectedId()==2?4:2);
+            engine.startSourceDevice(selected,routing.getSelectedId()==1?2:4,routing.getSelectedId()==3);
            #else
             engine.start(engineFile(),false,{},selected);
            #endif
@@ -2009,7 +2046,7 @@ public:
     void stopAudio(){
         startAudioAfterScan=false;
         if(cancelRoomEntry())refreshRoom();
-        for(size_t i=0;i<4;++i){cancelLoadPreflight(i);cancelAudioPlay(i);}for(size_t i=0;i<4;++i)flushSharedGrid(i);finishSharedJogForStop();ScopedValueSetter<bool> suppress(applyingShared,true);sharedJog={};localJog={};appliedTransport={};submittedTransports={};submittedLoops={};for(size_t i=0;i<4;++i)resetSharedServo(i);if(shared)shared->clock.audioLive=false;for(auto& d:decks){d.wave.endGesture();d.jog.end(Time::getMillisecondCounterHiRes(),true);}finishRecording();recordButton.setEnabled(false);stopTimer();++audioEpoch;engine.stop();audioReady=false;outputDevice.setEnabled(true);routing.setEnabled(true);refreshDevice.setEnabled(true);for(auto& c:channels)c.meter.update(0);masterMeter.update(0);for(auto& a:displayAnchors)a.valid=false;refreshAudioSummary();for(auto& d:decks){d.cueHeld=false;d.cueWasPlaying=false;d.playing=false;d.wave.setMoving(false);d.engineReady=false;d.play.setButtonText("PLAY");d.load.setEnabled(true);d.usb.setEnabled(true);d.unload.setEnabled(true);}for(size_t i=0;i<4;++i){soloImported[i]=false;soloLoopStages[i].clear();decks[i].playbackRate=decks[i].nominalRate=rate[i].getValue();soloTimeline.reset(static_cast<int>(i),decks[i].generation,decks[i].wave.position,rate[i].getValue());soloProjectedAt[i]=0;}for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();status.setText("Native audio stopped",dontSendNotification);}
+        for(size_t i=0;i<4;++i){cancelLoadPreflight(i);cancelAudioPlay(i);}for(size_t i=0;i<4;++i)flushSharedGrid(i);finishSharedJogForStop();ScopedValueSetter<bool> suppress(applyingShared,true);sharedJog={};localJog={};appliedTransport={};submittedTransports={};submittedLoops={};for(size_t i=0;i<4;++i)resetSharedServo(i);if(shared)shared->clock.audioLive=false;for(auto& d:decks){d.wave.endGesture();d.jog.end(Time::getMillisecondCounterHiRes(),true);}finishRecording();recordButton.setEnabled(false);stopTimer();++audioEpoch;engine.stop();audioReady=false;outputDevice.setEnabled(true);routing.setEnabled(true);refreshDevice.setEnabled(true);for(auto& c:channels)c.meter.update(0);masterMeter.update(0);for(auto& a:displayAnchors)a.valid=false;refreshAudioSummary();for(auto& d:decks){d.cueHeld=false;d.cueWasPlaying=false;d.playing=false;d.wave.setMoving(false);d.engineReady=false;d.play.setButtonText("PLAY");d.unload.setEnabled(true);}for(size_t i=0;i<4;++i){soloImported[i]=false;soloLoopStages[i].clear();decks[i].playbackRate=decks[i].nominalRate=rate[i].getValue();soloTimeline.reset(static_cast<int>(i),decks[i].generation,decks[i].wave.position,rate[i].getValue());soloProjectedAt[i]=0;}for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();status.setText("Native audio stopped",dontSendNotification);}
     void applyChannel(size_t i){if(!engine.running())return;auto& c=channels[i];const auto node="strip"+String(static_cast<int>(i));
         for(const auto& value:std::initializer_list<std::pair<String,double>>{{"model",2},{"trim",c.trim.getValue()},{"eqHi",c.hi.getValue()},{"eqMidHi",c.mid.getValue()},{"eqLo",c.low.getValue()},{"colorType",fx.color.selectedType},{"colorOn",1},{"color",c.filter.getValue()},{"fader",c.fader.getValue()}})engine.send(syzygy::mixerParam(node,value.first,value.second));applySoundColorFx();}
     Slider* sharedSlider(const String& path){if(!syzygy::mixerControlPath(path))return nullptr;auto& c=channels[static_cast<size_t>(path[2]-'0')];const auto name=path.substring(4);return name=="trim"?&c.trim:name=="eqHi"?&c.hi:name=="eqMidHi"?&c.mid:name=="eqLo"?&c.low:name=="color"?&c.filter:&c.fader;}
@@ -2135,7 +2172,8 @@ public:
         for(size_t k=0;k<4;++k){const bool selected=fx.assign[k].getToggleState();smooth("dry"+String(static_cast<int>(k)),selected?0:1);smooth("fxSend"+String(static_cast<int>(k)),selected?1:0);}
         smooth("masterDry",fx.assign[4].getToggleState()?0:1);smooth("masterFxSend",fx.assign[4].getToggleState()?1:0);if(!fxGridSent||lastFxSource!=fx.source.getSelectedId()||lastFxAutomatic!=fx.automatic.getToggleState()||std::abs(lastFxBpm-fx.effectiveBpm())>.0001)sendFxGrid();
     }
-    void applyMonitoring(){const bool privateCue=routing.getSelectedId()==2;
+    void applyMonitoring(){const bool privateCue=routing.getSelectedId()==2
+        ||(routing.getSelectedId()==3&&audioReady&&engine.snapshot().channels>=4);
         for(auto& c:channels){c.cue.setEnabled(privateCue);c.cue.setTooltip(privateCue?"Private pre-fader headphones on outputs 3-4":"Choose a four-channel output for private CUE");}
         phonesLevel.setEnabled(privateCue);phonesMix.setEnabled(privateCue);if(!engine.running()||!audioReady)return;
         const auto send=[this](String node,double value){engine.send(syzygy::mixerParam(node,"gain",value));};
@@ -2194,7 +2232,7 @@ public:
         for(size_t i=0;i<4;++i){auto& d=decks[i];auto& c=channels[i];midiPicker.navigation.push_back(&d.deckPanel);const auto deck="d"+String(static_cast<int>(i))+"@cdj-3000x:";const auto strip="mx@djm-a9:ch"+String(static_cast<int>(i))+".";add(d.syncButton,deck+"sync");add(d.masterButton,deck+"master");
             add(d.play,deck+"play");add(d.cueButton,deck+"cue");add(d.quantize,deck+"quantize");add(d.quantizeDivision,"midi:d"+String(static_cast<int>(i))+".quantize-division");add(mt[i],deck+"mastertempo");add(rate[i],deck+"tempo");add(tempoRange[i],deck+"temporange");add(tempoReset[i],deck+"temporeset");add(d.loop,deck+"reloop");add(d.loopHalf,"midi:d"+String(static_cast<int>(i))+".loop-half");add(d.loopTwice,"midi:d"+String(static_cast<int>(i))+".loop-double");add(d.minus,deck+"nudgeback");add(d.plus,deck+"nudgefwd");add(d.vinyl,deck+"jogmode/toggle");add(d.wave,deck+"jogtop");add(d.loopIn,deck+"loopin");add(d.loopOut,deck+"loopout");add(d.jumpBack,deck+"beatjumpl");add(d.jumpForward,deck+"beatjumpr");add(d.edit,deck+"screen/view=grid");add(d.grid.earlier,deck+"screen/grid=back");add(d.grid.later,deck+"screen/grid=forward");add(d.grid.reset,deck+"screen/grid=reset");
             const auto localTarget="midi:d"+String(static_cast<int>(i))+".";
-            add(d.usb,localTarget+"browse");
+
             add(d.autoLoop,localTarget+"auto-loop");add(d.loopSize,localTarget+"loop-size");
             add(d.jumpSize,localTarget+"jump-size");
             for(size_t h=0;h<8;++h)add(d.hot[h],deck+"hotcue"+String(static_cast<int>(h)));
@@ -2458,7 +2496,8 @@ public:
             // pre-output programme tap to prove the live graph carries audio.
             engine.send(syzygy::object({{"t","mute"},{"on",false}}));for(size_t i=0;i<4;++i)upload(i);}
         if(recording&&engine.recorder.failed())finishRecording();tickSoloSync();tickAudioPlays();for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();
-        for(size_t i=0;i<4;++i)channels[i].meter.update(s.channelPeaks[i]);masterMeter.update(s.peak*master.getValue());
+        for(size_t i=0;i<4;++i)channels[i].meter.update(s.channelPeaks[i]);
+        masterMeter.update(syzygy::EngineFileHost::sourceOnly?s.mainsPeak:s.peak*master.getValue());
         bool moving=false;const auto nowMs=Time::getMillisecondCounterHiRes();
         const auto deckMoving=[this,nowMs](size_t i){
             const auto& d=decks[i];
@@ -2690,7 +2729,7 @@ public:
             else
                 add(syzygy::object({{"t","gain"},{"deck",deck},{"value",c.fader.getValue()}}));
             add(syzygy::object({{"t","mt"},{"deck",deck},{"on",mt[i].getToggleState()},{"studio",!syzygy::EngineFileHost::sourceOnly}}));
-            add(syzygy::object({{"t","transport"},{"deck",deck},{"pos",decks[i].cue.getValue()},
+            add(syzygy::object({{"t","transport"},{"deck",deck},{"pos",decks[i].wave.position},
                 {"rate",rate[i].getValue()},{"playing",true},{"at_ns",0}}));
         }
         if(records.isEmpty()){status.setText("Load a track first",dontSendNotification);return;}
@@ -2711,13 +2750,12 @@ public:
         }),true);
     }
     void paint(Graphics& g) override {
-        g.fillAll(Colour(0xff0c131a));
-        auto panel=getLocalBounds().reduced(8).removeFromTop(76).toFloat();
-        g.setGradientFill(ColourGradient(Colour(0xff253641),panel.getTopLeft(),Colour(0xff14222c),panel.getBottomLeft(),false));
-        g.fillRoundedRectangle(panel,9);
-        g.setColour(Colour(0xff344856));
-        g.drawRoundedRectangle(panel.reduced(.5f),9,1);
-        g.drawHorizontalLine(static_cast<int>(panel.getY())+34,panel.getX()+10,panel.getRight()-10);
+        g.fillAll(Colour(0xff0e0f10));
+        auto ribbon=getLocalBounds().reduced(6,4).removeFromTop(38).toFloat();
+        g.setGradientFill(ColourGradient(Colour(0xff28292a),ribbon.getTopLeft(),Colour(0xff18191a),ribbon.getBottomLeft(),false));
+        g.fillRoundedRectangle(ribbon,5);
+        g.setColour(Colour(0xff3c3d3e));
+        g.drawRoundedRectangle(ribbon.reduced(.5f),5,1);
     }
     void paintOverChildren(Graphics& g)override{remoteCursors.paint(g);}
     bool keyPressed(const KeyPress& key)override{return midiPicker.isVisible()&&midiPicker.keyPressed(key);}
@@ -2749,21 +2787,59 @@ public:
     void setSingleDeck(bool enabled){setDeckView(enabled?1:4);}
     void resized() override {
         if(midiPicker.isVisible()){midiPicker.hovered=-1;midiPicker.repaint();}
-        midiPicker.setBounds(getLocalBounds());auto area=getLocalBounds().reduced(8);auto top=area.removeFromTop(34);heading.setBounds(top.removeFromLeft(110));programmeButton.setBounds(top.removeFromRight(80).reduced(2));recordButton.setBounds(top.removeFromRight(95).reduced(2));
-        takeButton.setBounds(top.removeFromRight(54).reduced(2));
-        midiButton.setBounds(top.removeFromRight(55).reduced(2));fxButton.setBounds(top.removeFromRight(45).reduced(2));layoutButton.setBounds(top.removeFromRight(80).reduced(2));audioSettingsButton.setBounds(top.removeFromRight(76).reduced(2));libraryButton.setBounds(top.removeFromRight(110).reduced(2));
+        midiPicker.setBounds(getLocalBounds());
+        auto area=getLocalBounds().reduced(6,4);
+        auto ribbon=area.removeFromTop(38).reduced(5,4);
+        area.removeFromTop(4);
+        const bool narrow=getWidth()<1000;
+        const bool tiny=getWidth()<890;
+        heading.setBounds(ribbon.removeFromLeft(tiny?0:76));
+        const auto action=[&ribbon](Component& control,int width){control.setBounds(ribbon.removeFromRight(width).reduced(2,1));};
+        for(auto* control:{&programmeButton,&takeButton,&performanceButton})control->setVisible(!narrow);
+        ribbonTools.setVisible(narrow);
+        if(narrow)action(ribbonTools,49);
+        else{
+            action(programmeButton,58);
+            action(takeButton,43);
+            action(performanceButton,43);
+        }
+        action(recordButton,tiny?67:70);
+        action(roomButton,tiny?45:47);
+        midiButton.setVisible(!tiny);
+        fxButton.setVisible(!tiny);
+        if(!tiny){action(midiButton,42);action(fxButton,34);}
+        action(audioSettingsButton,tiny?47:49);
+        action(layoutButton,tiny?59:66);
         deckFocus.setVisible(singleDeck);
+        deckPair.setVisible(pairDecks);
         if(singleDeck){
-            deckFocus.setBounds(top.removeFromRight(92).reduced(2));
+            action(deckFocus,86);
             deckFocus.setSelectedId(focused+1,dontSendNotification);
         }else deckFocus.setBounds({});
-        deckPair.setVisible(pairDecks);
         if(pairDecks){
-            deckPair.setBounds(top.removeFromRight(104).reduced(2));
+            action(deckPair,98);
             deckPair.setSelectedId(focused/2+1,dontSendNotification);
         }else deckPair.setBounds({});
-        audioSummary.setBounds(top.reduced(8,2));
-        auto monitor=area.removeFromTop(42);performanceButton.setBounds(monitor.removeFromRight(66).reduced(2,7));roomButton.setBounds(monitor.removeFromRight(75).reduced(2,7));roomState.setBounds(monitor.removeFromRight(190).reduced(3,8));masterLabel.setBounds(monitor.removeFromLeft(60));master.setBounds(monitor.removeFromLeft(42));phonesLabel.setBounds(monitor.removeFromLeft(78));phonesLevel.setBounds(monitor.removeFromLeft(42));mixLabel.setBounds(monitor.removeFromLeft(78));phonesMix.setBounds(monitor.removeFromLeft(42));masterMeter.setBounds(monitor.reduced(10,13));
+        libraryButton.setBounds(ribbon.removeFromLeft(68).reduced(2,1));
+        ribbon.removeFromLeft(4);
+        const auto rotaryCell=[&ribbon,tiny](Label& label,Slider& knob,int width){
+            auto cell=ribbon.removeFromLeft(tiny?39:28+width);
+            if(tiny){
+                label.setBounds(cell.removeFromTop(10));
+                knob.setBounds(cell.withSizeKeepingCentre(22,22));
+            }else{
+                knob.setBounds(cell.removeFromRight(28));
+                label.setBounds(cell);
+            }
+            label.setFont(FontOptions(tiny?8.5f:11.f));
+            label.setJustificationType(tiny?Justification::centred:Justification::centredRight);
+            label.setBorderSize({0,0,0,tiny?0:3});
+        };
+        rotaryCell(masterLabel,master,43);
+        masterMeter.setBounds(ribbon.removeFromLeft(tiny?38:65).reduced(4,9));
+        ribbon.removeFromLeft(4);
+        rotaryCell(phonesLabel,phonesLevel,56);
+        rotaryCell(mixLabel,phonesMix,51);
         const bool collapseLibrary=libraryNeedsDeckFocus();
         if(fxOpen){
             fx.setBounds(area.removeFromTop(syzygy::BeatFx::preferredHeight(area.getWidth(),libraryOpen&&!collapseLibrary)));
@@ -2772,8 +2848,11 @@ public:
         auto footer=area.removeFromBottom(26);
         if constexpr(syzygy::EngineFileHost::sourceOnly)
             crossfader.setBounds(footer.removeFromRight(480));
-        status.setBounds(footer);
         midiPicker.instructionBounds=footer;
+        audioSummary.setBounds(footer.removeFromLeft(jmin(148,footer.getWidth()/3)).reduced(3,0));
+        roomState.setBounds(footer.removeFromRight(jmin(115,footer.getWidth()/3)).reduced(3,0));
+        status.setBounds(footer.reduced(4,0));
+        libraryButton.setToggleState(libraryOpen&&!libraryNeedsDeckFocus(),dontSendNotification);
         const bool gridEditing=std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
         const bool compactBooth=!singleDeck&&!pairDecks&&getHeight()<740;
         library.setVisible(libraryOpen&&!collapseLibrary);updateLibraryWatch();
@@ -2791,7 +2870,7 @@ public:
         for(auto& d:decks)d.wave.directWhileMoving=singleDeck;
         if(singleDeck){for(size_t i=0;i<4;++i){const bool visible=static_cast<int>(i)==focused;decks[i].setVisible(visible);channels[i].setVisible(visible);rate[i].setVisible(visible);tempoRange[i].setVisible(visible);tempoReset[i].setVisible(visible);mt[i].setVisible(visible);}
             auto strip=area.removeFromRight(170);channels[static_cast<size_t>(focused)].setBounds(strip);place(static_cast<size_t>(focused),area);return;}
-        const int middle=jlimit(252,370,area.getWidth()/4),gap=8,w=(area.getWidth()-middle-gap*2)/2;
+        const int middle=jlimit(244,316,area.getWidth()/5),gap=8,w=(area.getWidth()-middle-gap*2)/2;
         if(pairDecks){
             const auto first=static_cast<size_t>(focused/2*2);
             for(size_t i=0;i<4;++i){
@@ -3103,17 +3182,20 @@ public:
                 const auto checks=std::make_shared<StartupChecks>();
                 booth->audioPreferences.device=wanted;
                 booth->outputScannerForTest=[wanted]{return StringArray{wanted};};
+                const bool autoRoute=booth->routing.getSelectedId()==3;
                 booth->audioStarter=[booth,out,checks]{
                     ++checks->attempts;
-                    booth->startSimulation(out.withFileExtension("ipc.json"),2);
+                    booth->startSimulation(out.withFileExtension("ipc.json"),
+                        syzygy::LiveEngine::preferredSourceChannels(4,4,booth->routing.getSelectedId()==3));
                     return true;
                 };
                 const auto deadline=Time::getMillisecondCounterHiRes()+10000;
                 booth->scanOutputs(true);
                 testTimer=std::make_unique<CallbackTimer>();
-                testTimer->action=[this,booth,out,wanted,other,checks,deadline]{
+                testTimer->action=[this,booth,out,wanted,other,checks,deadline,autoRoute]{
                     if(checks->step==0&&booth->audioReady){
-                        checks->opened=checks->attempts==1&&booth->outputDevice.getText()==wanted
+                        checks->opened=autoRoute&&checks->attempts==1&&booth->outputDevice.getText()==wanted
+                            &&booth->engine.snapshot().channels==4&&booth->channels[0].cue.isEnabled()
                             &&std::none_of(booth->decks.begin(),booth->decks.end(),[](const Deck& deck){return deck.track||deck.playing;});
                         booth->stopAudio();
                         booth->outputScannerForTest=[other]{return StringArray{other};};
@@ -3131,10 +3213,12 @@ public:
                         checks->step=3;
                     }
                     if(checks->step!=3&&Time::getMillisecondCounterHiRes()<deadline)return;
-                    const bool ok=checks->opened&&checks->retained&&checks->cancelled;
+                    const bool stereoFallback=syzygy::LiveEngine::preferredSourceChannels(2,4,true)==2
+                        &&syzygy::LiveEngine::preferredSourceChannels(8,2,false)==2;
+                    const bool ok=checks->opened&&checks->retained&&checks->cancelled&&stereoFallback;
                     syzygy::writeJson(out,syzygy::object({{"status",ok?"PASS":"FAIL"},{"audioDeviceOpened",false},
                         {"openedWithoutTrackOrPlay",checks->opened},{"missingSavedDeviceRetained",checks->retained},
-                        {"cancelledBeforeOpen",checks->cancelled},{"openAttempts",checks->attempts}}));
+                        {"cancelledBeforeOpen",checks->cancelled},{"autoFourChannel",checks->opened},{"stereoFallback",stereoFallback},{"openAttempts",checks->attempts}}));
                     testTimer->stopTimer();
                     if(!ok)setApplicationReturnValue(1);
                     quit();
@@ -3246,7 +3330,7 @@ public:
                     &&booth->audioPreferences.device.isEmpty()&&booth->routing.getSelectedId()==2;
             }else if(action=="invalid"){
                 pass=booth->outputChoiceAvailable&&booth->outputDevice.getSelectedId()==1
-                    &&booth->audioPreferences.device.isEmpty()&&booth->routing.getSelectedId()==1;
+                    &&booth->audioPreferences.device.isEmpty()&&booth->routing.getSelectedId()==3;
             }
             syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"missingBlocked",missingBlocked},
                 {"reconnected",reconnected},{"defaultAllowed",defaultAllowed},{"audioDeviceOpened",false}}));
@@ -3464,7 +3548,7 @@ public:
             booth->decks[0].play.onClick();
             struct Checks {
                 int step=0;
-                bool recorded=false,privateCue=false,seek=false,loop=false,tempo=false,nudge=false,scratch=false,echo=false,pingPong=false,spiral=false,waited=false,timed=false;
+                bool recorded=false,privateCue=false,channelMeters=false,seek=false,loop=false,tempo=false,nudge=false,scratch=false,echo=false,pingPong=false,spiral=false,waited=false,timed=false;
                 int64 frames=0;
                 double pausedPosition=0;
                 int64 pauseIssued=0,pauseDeadline=0;
@@ -3489,7 +3573,7 @@ public:
                     {"programmeFrames",finalState.programmeFrames},{"checkStartFrame",checks->repeatStart},
                     {"deckPlaying",finalState.decks[0].playing},{"deckPosition",finalState.decks[0].pos},
                     {"effect",booth->fx.effect.getSelectedId()},{"effectOn",booth->fx.on.getToggleState()},
-                    {"privateCueSeparated",checks->privateCue},{"seekApplied",checks->seek},
+                    {"privateCueSeparated",checks->privateCue},{"channelMeters",checks->channelMeters},{"seekApplied",checks->seek},
                     {"recordedProgrammeOnly",checks->recorded},{"liveLoopEdit",checks->loop},{"liveMasterTempo",checks->tempo},{"liveNudge",checks->nudge},
                     {"pausedReverseScratch",checks->scratch},{"sourceEcho",checks->echo},{"sourcePingPong",checks->pingPong},{"sourceSpiral",checks->spiral},{"timedWait",checks->waited},{"timedPause",checks->timed},{"wavFrames",checks->frames},{"recording",checks->recoveredReport},
                     {"interruptedRecording",checks->interruptedRecording},{"recoveredRecording",checks->recoveredRecording},
@@ -3526,6 +3610,9 @@ public:
                     checks->step=1;
                 }else if(checks->step==1&&state.decks[0].pos>=.5&&state.decks[1].playing
                          &&std::abs(state.programmePeak-.125)<1e-6&&state.mainsPeak==0&&std::abs(phones-.375)<1e-6){
+                    checks->channelMeters=std::abs(state.channelPeaks[0]-.125)<1e-6
+                        &&state.channelPeaks[1]==0&&state.channelPeaks[2]==0&&state.channelPeaks[3]==0;
+                    if(!checks->channelMeters){finish(false,"Channel meters did not follow each deck level");return;}
                     checks->privateCue=checks->seek=true;
                     booth->startRecording(wav);
                     checks->step=2;
@@ -4592,7 +4679,7 @@ public:
             const bool fxNavigation=fxTarget==&booth->fxButton&&booth->midiPicker.isVisible()&&booth->fx.isShowing()
                 &&depthEntry>=0&&booth->midiPicker.entries[static_cast<size_t>(depthEntry)].target=="mx@djm-a9:fx.depth";
             const auto instructions=booth->midiPicker.instructionBounds;
-            const bool clearFooter=!instructions.isEmpty()&&booth->status.getBounds().contains(instructions)&&
+            const bool clearFooter=!instructions.isEmpty()&&booth->getLocalBounds().contains(instructions)&&instructions.getY()==booth->status.getY()&&
                 !instructions.intersects(booth->crossfader.getBounds());
             if(fxNavigation){
                 FileOutputStream png(out.getSiblingFile(out.getFileNameWithoutExtension()+"-fx-picker.png"));
@@ -5268,7 +5355,7 @@ public:
                         valid&=footer[x]->isVisible()&&booth->getLocalBounds().contains(footer[x]->getBounds())&&!footer[x]->getBounds().isEmpty();
                         for(size_t y=x+1;y<footer.size();++y)valid&=!footer[x]->getBounds().intersects(footer[y]->getBounds());
                     }
-                    const std::array<Component*,6> primary{&d.play,&d.cueButton,&d.loop,&d.load,&d.usb,&d.edit};
+                    const std::array<Component*,4> primary{&d.play,&d.cueButton,&d.loop,&d.edit};
                     const auto playBounds=d.play.getBounds();
                     const auto waveBounds=d.wave.getBounds();
                     const std::array<std::vector<Component*>,4> panels{{
@@ -5338,7 +5425,7 @@ public:
             booth->resized();
             auto& editingDeck=booth->decks[2];
             const auto beforeBrowse=booth->transportCommands;
-            editingDeck.usb.onClick();
+            editingDeck.onUsb();
             const auto usableLibrary=[booth]{
                 const auto& table=booth->library.table;
                 return booth->library.isVisible()&&table.getHeight()-table.getHeaderHeight()>=table.getRowHeight();
@@ -5474,8 +5561,8 @@ public:
             for(const int width:{800,900,1024})for(const bool single:{true,false}){
                 booth->setSize(width,650);
                 booth->setSingleDeck(single);
-                const std::array<Component*,7> controls{&browser.drives,&browser.playlists,&browser.refresh,
-                    &browser.choose,&browser.search,&browser.target,&browser.load};
+                const std::array<Component*,8> controls{&browser.drives,&browser.playlists,&browser.refresh,
+                    &browser.choose,&browser.file,&browser.search,&browser.target,&browser.load};
                 const int resultHeight=browser.table.getHeight()-browser.table.getHeaderHeight();
                 const int resultRows=single&&syzygy::UsbBrowser::narrowToolbar(browser.getWidth())?3:1;
                 const int waveformHeight=booth->decks[static_cast<size_t>(booth->focused)].wave.getHeight();
@@ -5524,8 +5611,17 @@ public:
             booth->layoutButton.onClick();
             const bool pairToFour=!booth->singleDeck&&!booth->pairDecks&&std::all_of(booth->decks.begin(),booth->decks.end(),[](const Deck& d){return d.isVisible();});
             const bool pairLayout=pairAB&&pairCD&&pairToSingle&&pairToFour&&pairImage.getSize()>0;
-            pass&=pairLayout;
-            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"pairLayout",pairLayout},{"pairAB",pairAB},{"pairCD",pairCD},{"pairToSingle",pairToSingle},{"pairToFour",pairToFour},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
+            const auto defaultSpan=deck.wave.visibleSeconds();
+            deck.zoomIn.onClick();
+            const auto zoomed=deck.wave.visibleSeconds();
+            for(int i=0;i<20;++i)deck.zoomIn.onClick();
+            const auto minimum=deck.wave.visibleSeconds();
+            for(int i=0;i<20;++i)deck.zoomOut.onClick();
+            const bool waveformZoom=defaultSpan==8.&&zoomed<defaultSpan&&minimum==2.
+                &&deck.wave.visibleSeconds()==32.&&deck.overview.visibleSeconds()==deck.overview.duration
+                &&!deck.overview.getBounds().intersects(deck.zoomIn.getBounds());
+            pass&=pairLayout&&waveformZoom;
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"pairLayout",pairLayout},{"waveformZoom",waveformZoom},{"pairAB",pairAB},{"pairCD",pairCD},{"pairToSingle",pairToSingle},{"pairToFour",pairToFour},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
                 {"performanceReadings",syzygy::object({{"offline",offlineReadings},{"measured",numericReadings},{"reconnecting",recoveringReadings}})}}));
             if(!pass)setApplicationReturnValue(1);quit();return;
         }
@@ -5730,7 +5826,7 @@ public:
             if(status!="PASS")setApplicationReturnValue(1);quit();};
         booth->afterLoad=[booth,finish]{finish(booth->decks[0].track?"PASS":"FAIL");};
         Timer::callAfterDelay(20000,[finish]{finish("FAIL");});
-        Timer::callAfterDelay(1000,[booth]{booth->decks[0].load.onClick();});return;
+        Timer::callAfterDelay(1000,[booth]{booth->library.target.setSelectedId(1,dontSendNotification);booth->library.file.onClick();});return;
     }
     if(args.size()==6 && args[0]=="--m4a-reject-retry-test"){
         auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);

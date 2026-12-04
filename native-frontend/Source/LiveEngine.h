@@ -116,7 +116,10 @@ public:
         return sourcePreparingDeck.load(std::memory_order_relaxed);
     }
 
-    void startSourceDevice(juce::String name,int channels) {
+    static int preferredSourceChannels(int available,int requested,bool automatic) noexcept {
+        return automatic?(available>=4?4:2):requested;
+    }
+    void startSourceDevice(juce::String name,int channels,bool automatic=false) {
         stop();
         try {
             sourceType=sourceAudioDeviceType();
@@ -127,11 +130,22 @@ public:
             if(name.isEmpty()||!names.contains(name))throw std::runtime_error("Selected audio output is unavailable");
             sourceDevice.reset(sourceType->createDevice(name,{}));
             if(!sourceDevice)throw std::runtime_error("Cannot create selected JUCE audio output");
-            if(sourceDevice->getOutputChannelNames().size()<channels)
+            const auto available=sourceDevice->getOutputChannelNames().size();
+            channels=preferredSourceChannels(available,channels,automatic);
+            if(available<channels)
                 throw std::runtime_error(channels==4?"Private CUE needs a four-channel output":"Stereo output needs two channels");
             juce::BigInteger mask;
-            mask.setRange(0,channels,true);
-            const auto error=sourceDevice->open({},mask,0,0);
+            const auto openChannels=[&]{
+                mask.clear();
+                mask.setRange(0,channels,true);
+                return sourceDevice->open({},mask,0,0);
+            };
+            auto error=openChannels();
+            if(automatic&&channels==4&&(error.isNotEmpty()||sourceDevice->getActiveOutputChannels()!=mask)){
+                sourceDevice->close();
+                channels=2;
+                error=openChannels();
+            }
             if(error.isNotEmpty())throw std::runtime_error(error.toStdString());
             const auto rate=sourceDevice->getCurrentSampleRate();
             if(sourceDevice->getActiveOutputChannels()!=mask || !std::isfinite(rate) || rate<8000 || rate>192000)
@@ -645,6 +659,7 @@ private:
                 state.ready = true;
                 state.peak = state.programmePeak = report.programme;
                 state.mainsPeak = report.mains;
+                std::copy(report.channelPeaks.begin(),report.channelPeaks.end(),state.channelPeaks.begin());
                 phonesPeak = report.phones;
                 state.programmeFrames = static_cast<juce::int64>(report.frames);
                 sourceClock=report.clock;

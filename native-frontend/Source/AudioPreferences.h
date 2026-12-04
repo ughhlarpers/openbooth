@@ -4,7 +4,8 @@
 namespace syzygy {
 struct AudioPreferences {
     juce::String device;
-    bool privateCue = false;
+    bool privateCue = true;
+    bool automatic = true;
 };
 
 inline juce::File audioPreferencesFile() {
@@ -22,7 +23,7 @@ inline AudioPreferences readAudioPreferences() {
            ||!value["device"].isString()||!value["privateCue"].isBool())return {};
         const auto name=value["device"].toString();
         if(name.length()>512||name.containsAnyOf("\r\n"))return {};
-        return {name,static_cast<bool>(value["privateCue"])};
+        return {name,static_cast<bool>(value["privateCue"]),value["automatic"]==juce::var(true)};
     }catch(const std::exception&){return {};}
 }
 
@@ -30,7 +31,7 @@ inline void saveAudioPreferences(const AudioPreferences& preferences) {
     const auto file=audioPreferencesFile();
     if(file.getParentDirectory().createDirectory().failed())throw std::runtime_error("Cannot create the audio preferences folder");
     juce::TemporaryFile staged(file);
-    writeJson(staged.getFile(),object({{"version",1},{"device",preferences.device},{"privateCue",preferences.privateCue}}));
+    writeJson(staged.getFile(),object({{"version",1},{"device",preferences.device},{"privateCue",preferences.privateCue},{"automatic",preferences.automatic}}));
     if(!staged.overwriteTargetFileWithTemporary())throw std::runtime_error("Cannot save the audio setup");
 }
 }
