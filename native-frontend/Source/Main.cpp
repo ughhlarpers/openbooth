@@ -1100,7 +1100,7 @@ public:
     std::function<void(size_t,File&,std::shared_ptr<std::atomic_bool>&)> sharedPreparationForTest;
     std::shared_ptr<std::atomic_bool> heldSharedPreparationForTest;
     // Test-only lower budget for deterministic receiver admission without
-    // multi-hundred-MiB fixtures. Production uses LiveEngine::sourcePcmBudget.
+    // multi-hundred-MiB fixtures. Production uses the source engine's budget.
     juce::int64 decodedAudioBudgetForTest=0;
     int sharedPreparationCallbacksForTest=0;
     std::shared_ptr<std::atomic_bool> recordingGateEnteredForTest;
@@ -1540,9 +1540,11 @@ public:
         for(size_t i=0;i<decks.size();++i)
             if(i!=index&&decks[i].track)total+=decodedBytes(*decks[i].track);
         const auto budget=decodedAudioBudgetForTest>0
-            ?decodedAudioBudgetForTest:static_cast<juce::int64>(syzygy::LiveEngine::sourcePcmBudget);
+            ?decodedAudioBudgetForTest:static_cast<juce::int64>(engine.sourcePcmBudget());
         if(total>budget){
-            const String error="Not enough deck audio memory. Eject another track and retry.";
+            constexpr auto bytesPerMiB=1024.*1024.;
+            const String error="Not enough deck audio memory ("+String(total/bytesPerMiB,1)+" MiB needed, "
+                +String(budget/bytesPerMiB,1)+" MiB limit). Eject another track and retry.";
             if(receiver){
                 auto& deck=decks[index];
                 deck.loadError=error;

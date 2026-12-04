@@ -95,7 +95,13 @@ public:
         startSourceGraph("Source engine / software output",4,48000,driver);
     }
 
-    static constexpr std::size_t sourcePcmBudget = 512ull * 1024 * 1024;
+    static constexpr std::size_t sourcePcmTrackLimit = 512ull * 1024 * 1024;
+    static constexpr std::size_t sourcePcmBudgetForMemory(int memoryMiB) noexcept {
+        return static_cast<std::size_t>(std::clamp(memoryMiB/8,512,2048))*1024*1024;
+    }
+    std::size_t sourcePcmBudget() const noexcept {
+        return sourcePcmBudgetForTest?sourcePcmBudgetForTest:detectedSourcePcmBudget;
+    }
     // Probe-only lower cap; it feeds the same SourcePlayback budget as
     // production so Booth admission and the native engine see one limit.
     void setSourcePcmBudgetForTest(std::size_t bytes){sourcePcmBudgetForTest=bytes;}
@@ -104,8 +110,8 @@ public:
         if(frames<4)return "Track needs at least four audio frames";
         if(channels<1||channels>2)return "Native decks require mono or stereo audio";
         if(!std::isfinite(rate)||rate<8000||rate>192000)return "Native deck sample rate must be 8–192 kHz";
-        if(frames>static_cast<juce::int64>(sourcePcmBudget/(sizeof(float)*channels)))
-            return "Decoded track exceeds the 512 MiB native audio limit";
+        if(frames>static_cast<juce::int64>(sourcePcmTrackLimit/(sizeof(float)*channels)))
+            return "Decoded track exceeds the 512 MiB per-track audio limit";
         return nullptr;
     }
 
@@ -203,8 +209,8 @@ private:
     enum class SourceDriver { software, scheduledTest, measuredTest, device, manualTest };
 
     void startSourceGraph(const juce::String& name,int channels,double rate,SourceDriver driver,
-                          std::size_t pcmBudget=sourcePcmBudget) {
-        if(sourcePcmBudgetForTest)pcmBudget=sourcePcmBudgetForTest;
+                          std::size_t pcmBudget=0) {
+        if(pcmBudget==0)pcmBudget=sourcePcmBudget();
         {
             std::scoped_lock lock(stateMutex);
             state = {};
@@ -349,7 +355,8 @@ private:
     std::unique_ptr<experimental::SourcePlayback> source;
     std::array<std::uint64_t,4> sourceTracks;
     std::array<std::size_t,4> sourceTrackBytes{}; // source writer only
-    std::size_t sourcePcmLimit=sourcePcmBudget;
+    const std::size_t detectedSourcePcmBudget=sourcePcmBudgetForMemory(juce::SystemStats::getMemorySizeInMegabytes());
+    std::size_t sourcePcmLimit=detectedSourcePcmBudget;
     std::optional<std::chrono::steady_clock::time_point> sourceInstallDeadline; // source writer only
     std::array<experimental::SourcePlayback::Strip,4> sourceStrips;
     experimental::SourcePlayback::Monitor sourceMonitor;

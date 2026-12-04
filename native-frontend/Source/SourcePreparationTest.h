@@ -7,7 +7,13 @@ struct SourcePreparationTest {
     static juce::var run() {
         constexpr int smallFrames = 1 << 18;
         constexpr int largeFrames = 1 << 24;
-        constexpr auto stereoLimit=static_cast<juce::int64>(LiveEngine::sourcePcmBudget/(2*sizeof(float)));
+        constexpr auto stereoLimit=static_cast<juce::int64>(LiveEngine::sourcePcmTrackLimit/(2*sizeof(float)));
+        constexpr std::size_t mib=1024*1024;
+        static_assert(LiveEngine::sourcePcmBudgetForMemory(0)==512*mib);
+        static_assert(LiveEngine::sourcePcmBudgetForMemory(4096)==512*mib);
+        static_assert(LiveEngine::sourcePcmBudgetForMemory(8192)==1024*mib);
+        static_assert(LiveEngine::sourcePcmBudgetForMemory(16384)==2048*mib);
+        static_assert(LiveEngine::sourcePcmBudgetForMemory(65536)==2048*mib);
         const bool sourceDimensions=!LiveEngine::sourceFormatError(4,8000,1)
             &&!LiveEngine::sourceFormatError(stereoLimit,192000,2)
             &&LiveEngine::sourceFormatError(stereoLimit+1,192000,2)
