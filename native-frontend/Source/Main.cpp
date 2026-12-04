@@ -993,7 +993,19 @@ public:
     void publishSharedGrid(size_t,bool);void flushSharedGrid(size_t);void tickSharedGrid();void applySharedGrid(size_t,bool force=false);
 
     struct LocalJog {int64 token=0;double began=0,lastSent=0,hand=0;bool active=false,scratch=false,pendingRelease=false;};
-    struct SharedJog {String load,token,stamp,owner;int track=0;bool active=false,settling=false,expired=false,scratch=false;double hand=0,lastPacket=0,minContext=0;uint64_t minAnchor=0;int64 releasedMono=0;std::optional<syzygy::NativeAnchorSample> anchor;};
+    struct PausedJogPlayhead {
+        double position;
+        int track;
+        uint64_t previousReport;
+        int64 submittedNs;
+        bool awaiting(const syzygy::LiveEngine::State& state,size_t deck,int expectedTrack,int64 now)const{
+            if(track!=expectedTrack||now-submittedNs>=700000000)return false;
+            const auto& sample=state.servoLatest[deck];
+            return !(state.positionReports>previousReport&&sample.correlated&&sample.jogging&&sample.trackId==track
+                     &&std::abs(sample.position-position)<.01);
+        }
+    };
+    struct SharedJog {String load,token,stamp,owner;int track=0;bool active=false,settling=false,expired=false,scratch=false;double hand=0,lastPacket=0,minContext=0;uint64_t minAnchor=0;int64 releasedMono=0;std::optional<syzygy::NativeAnchorSample> anchor;std::optional<PausedJogPlayhead> pausedPlayhead;};
     struct JogStats {uint64_t packets=0,applied=0,landings=0,expired=0,recovered=0,checkpoints=0,ignoredAnchors=0;};
     std::array<LocalJog,4> localJog;
     std::array<SharedJog,4> sharedJog;
@@ -1837,6 +1849,18 @@ public:
             :deck.wave.loopActive;
         if(!looping)deck.transport(deck.wave.duration,false,false);
     }
+    void updateDeckPlayhead(size_t index){
+        auto& deck=decks[index];
+        auto& checkpoint=sharedJog[index].pausedPlayhead;
+        if(checkpoint){
+            if(sharedJogBusy(index)&&!deck.playing&&checkpoint->awaiting(engine.snapshot(),index,engine.expectedTrackId(index),engine.nowNs())){
+                deck.setPosition(checkpoint->position);
+                return;
+            }
+            checkpoint.reset();
+        }
+        deck.setPosition(position(index));
+    }
     String outputChoiceProblem()const{
         if(outputChoiceAvailable)return audioOutputFailure;
         if(scanningOutputs)return "Checking saved output...";
@@ -2320,7 +2344,7 @@ public:
             d.jog.tick(nowMs);
             if(!deckMoving(i))continue;
             moving=true;
-            d.setPosition(position(i));
+            updateDeckPlayhead(i);
             stopDeckAtTrackEnd(i);
         }
         if(sharedTrackMode()&&!shared->clock.synced())fxGridSent=false;
@@ -3704,9 +3728,32 @@ public:
                     {"reopenedMenuIgnored",reopenedMenuIgnored},{"menuCancelPreservesState",cancelPreservesState},
                     {"currentMenuWorks",currentMenuWorks}});
             }();
+            const bool pausedJogPlayhead=[] {
+                constexpr int64 submission=1000000000;
+                const Booth::PausedJogPlayhead checkpoint{5.487,9,30,submission};
+                syzygy::LiveEngine::State telemetry;
+                telemetry.positionReports=30;
+                auto& sample=telemetry.servoLatest[0];
+                sample.trackId=9;sample.correlated=true;sample.jogging=true;sample.position=5.487;
+                const bool ignoresOlderMatchingReport=checkpoint.awaiting(telemetry,0,9,submission+1000);
+                ++telemetry.positionReports;
+                sample.position=5.084;
+                const bool ignoresOldPosition=checkpoint.awaiting(telemetry,0,9,submission+2000);
+                sample.position=5.487;
+                sample.jogging=false;
+                const bool ignoresNonJogReport=checkpoint.awaiting(telemetry,0,9,submission+3000);
+                sample.jogging=true;
+                const bool confirmsNewPosition=!checkpoint.awaiting(telemetry,0,9,submission+3000);
+                sample.trackId=8;
+                const bool ignoresWrongTrack=checkpoint.awaiting(telemetry,0,9,submission+4000);
+                const bool retiresOnReplacement=!checkpoint.awaiting(telemetry,0,10,submission+5000);
+                const bool retiresOnTimeout=!checkpoint.awaiting(telemetry,0,9,submission+700000000);
+                return ignoresOlderMatchingReport&&ignoresOldPosition&&ignoresNonJogReport&&confirmsNewPosition
+                    &&ignoresWrongTrack&&retiresOnReplacement&&retiresOnTimeout;
+            }();
             {FileOutputStream pcm(t->pcm);for(int c=0;c<2;++c)for(int i=0;i<t->frames;++i)pcm.writeFloat(static_cast<float>(.04*std::sin(i*2*MathConstants<double>::pi*440/24000)));}booth->decks[0].show(t);booth->startSimulation(out.withFileExtension("ipc.json"));const auto started=Time::getMillisecondCounterHiRes();
             struct Checks{int stage=0;double at=0;uint64_t commands=0;};auto checks=std::make_shared<Checks>();testTimer=std::make_unique<CallbackTimer>();
-            testTimer->action=[this,booth,out,started,checks,loopReplacement]{const auto now=Time::getMillisecondCounterHiRes();auto& d=booth->decks[0];if(checks->stage==0&&booth->audioReady&&d.engineReady){d.play.onClick();checks->commands=booth->transportCommands;d.wave.beginAt(100);checks->at=now;checks->stage=1;}
+            testTimer->action=[this,booth,out,started,checks,loopReplacement,pausedJogPlayhead]{const auto now=Time::getMillisecondCounterHiRes();auto& d=booth->decks[0];if(checks->stage==0&&booth->audioReady&&d.engineReady){d.play.onClick();checks->commands=booth->transportCommands;d.wave.beginAt(100);checks->at=now;checks->stage=1;}
                 else if(checks->stage==1&&now-checks->at>35){d.wave.dragTo(120);const bool scrub=d.jog.active()&&d.jog.scratch()&&d.jog.hand<0&&booth->transportCommands==checks->commands;d.wave.endGesture();const bool release=!d.jog.active();
                     d.edit.onClick();const auto origin=d.grid.value.origin;const auto history=d.grid.history.size();d.wave.beginAt(100);d.wave.dragTo(110);d.wave.dragTo(120);const auto expected=origin+20.*8/d.wave.getWidth();const bool grid=d.grid.value.origin==expected&&d.grid.history.size()==history+1&&booth->transportCommands==checks->commands&&!d.jog.active();d.wave.endGesture();d.grid.undo.onClick();const bool undo=d.grid.value.origin==origin;d.edit.onClick();
                     d.transport(1.25,false,true);d.positionNow=[&d]{return d.wave.position;};d.quantize.setToggleState(false,dontSendNotification);d.manualIn();d.setPosition(3.5);d.manualOut();const bool loop=d.wave.loopActive&&d.wave.loopStart==1.25&&d.wave.loopEnd==3.5;
@@ -3735,7 +3782,7 @@ public:
                     writerGate->signal();
                     const bool gesturesPass=scrub&&release&&grid&&undo&&loop&&reloop&&boundary&&variable&&roundTrip;
                     testTimer->stopTimer();
-                    auto finish=[this,booth,out,gesturesPass,scrub,release,grid,undo,loop,reloop,boundary,variable,roundTrip,coalesced,beforeFlush,whileWriting,diskStillOld,newerWins,latestGrid,loopReplacement]{
+                    auto finish=[this,booth,out,gesturesPass,scrub,release,grid,undo,loop,reloop,boundary,variable,roundTrip,coalesced,beforeFlush,whileWriting,diskStillOld,newerWins,latestGrid,loopReplacement,pausedJogPlayhead]{
                         const bool writesRetired=booth->pendingGridSaves.empty();
                         auto& deck=booth->decks[1];
                         deck.settingGrid=true;
@@ -3784,10 +3831,11 @@ public:
                             &&restoredConstant&&savedGridRestored&&static_cast<bool>(loopReplacement["replacementCleared"])
                             &&static_cast<bool>(loopReplacement["ejectCleared"])&&static_cast<bool>(loopReplacement["oldMenuIgnored"])
                             &&static_cast<bool>(loopReplacement["reopenedMenuIgnored"])&&static_cast<bool>(loopReplacement["menuCancelPreservesState"])
-                            &&static_cast<bool>(loopReplacement["currentMenuWorks"]);
+                            &&static_cast<bool>(loopReplacement["currentMenuWorks"])
+                            &&pausedJogPlayhead;
                         {FileOutputStream image(out.withFileExtension("png"));PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),image);}
                         booth->stopAudio();
-                        syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"scrubWithoutSeeks",scrub},{"scrubRelease",release},{"gridDragLiveWithoutTransport",grid},{"gridGestureUndo",undo},{"manualLoop",loop},{"reloopRetainsBounds",reloop},{"loopBoundaryDragWithoutSeeks",boundary},{"variableGridJump",variable&&roundTrip},{"gridSavesCoalesced",coalesced},{"recentGridBeforeFlush",beforeFlush},{"recentGridDuringWrite",whileWriting},{"olderGridStillOnDisk",diskStillOld},{"newerGridWins",newerWins},{"restoredLatestGridFromDisk",restoredFromDisk},{"malformedGridFilesRejected",rejectedGrids},{"legacyConstantGridRestored",restoredConstant},{"loopReplacement",loopReplacement}}));
+                        syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"scrubWithoutSeeks",scrub},{"scrubRelease",release},{"gridDragLiveWithoutTransport",grid},{"gridGestureUndo",undo},{"manualLoop",loop},{"reloopRetainsBounds",reloop},{"loopBoundaryDragWithoutSeeks",boundary},{"variableGridJump",variable&&roundTrip},{"gridSavesCoalesced",coalesced},{"recentGridBeforeFlush",beforeFlush},{"recentGridDuringWrite",whileWriting},{"olderGridStillOnDisk",diskStillOld},{"newerGridWins",newerWins},{"restoredLatestGridFromDisk",restoredFromDisk},{"malformedGridFilesRejected",rejectedGrids},{"legacyConstantGridRestored",restoredConstant},{"loopReplacement",loopReplacement},{"pausedJogPlayheadConfirmsCurrentTelemetry",pausedJogPlayhead}}));
                         if(!pass)setApplicationReturnValue(1);
                         quit();
                     };

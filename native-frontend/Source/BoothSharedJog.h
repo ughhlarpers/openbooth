@@ -30,16 +30,18 @@ void Booth::applySharedJog(size_t i){
     const auto fact=shared->jogs.winner(load,shared->timelines.transportAt(static_cast<int>(i),shared->now()));
     if(!fact.isObject()){
         if(r.active||r.settling){engine.send(syzygy::object({{"t","jog"},{"deck",static_cast<int>(i)},{"active",false},{"scratch",r.scratch},{"hand",0.},{"deadStop",true}}));ScopedValueSetter<bool> suppress(applyingShared,true);decks[i].jog.end(now,true);localJog[i].active=false;}
-        r.active=r.settling=false;r.anchor.reset();r.token.clear();r.stamp.clear();localJog[i].pendingRelease=false;return;
+        r.active=r.settling=false;r.anchor.reset();r.pausedPlayhead.reset();r.token.clear();r.stamp.clear();localJog[i].pendingRelease=false;return;
     }
     const auto token=fact["peer"].toString()+":"+String(static_cast<int64>(fact["gesture"])),stamp=loadStamp(fact);
     if(!cold&&r.stamp==stamp)return;
     if(static_cast<bool>(fact["active"])&&!shared->clock.synced())return;
     const bool active=fact["active"],wasBusy=r.active||r.settling,wasActive=r.active;const bool changed=r.token!=token;const bool recovering=r.expired;
     r.token=token;r.stamp=stamp;r.owner=fact["peer"].toString();r.scratch=fact["scratch"];r.hand=fact["hand"];
+    const bool holdingPausedPlatter=active&&r.scratch&&r.hand==0.&&!static_cast<bool>(fact["playing"]);
+    if(changed||cold||!holdingPausedPlatter)r.pausedPlayhead.reset();
     if(changed||cold)r.anchor.reset();
     if(active&&shared->now()-static_cast<double>(fact["at"])>1000){
-        if(wasBusy)engine.send(syzygy::object({{"t","jog"},{"deck",static_cast<int>(i)},{"active",false},{"scratch",r.scratch},{"hand",0.},{"deadStop",true}}));r.active=r.settling=false;r.expired=true;return;
+        if(wasBusy)engine.send(syzygy::object({{"t","jog"},{"deck",static_cast<int>(i)},{"active",false},{"scratch",r.scratch},{"hand",0.},{"deadStop",true}}));r.active=r.settling=false;r.expired=true;r.pausedPlayhead.reset();return;
     }
     r.lastPacket=now-std::max(0.,shared->now()-static_cast<double>(fact["at"]));r.expired=false;
     if(active){
@@ -52,6 +54,11 @@ void Booth::applySharedJog(size_t i){
             // launch timestamp. Wall-time launch compensation shifts a held
             // checkpoint by the queued render lead. The ordered hand command
             // follows this restoration; shared transport timing is unchanged.
+            if(holdingPausedPlatter){
+                // Show the stationary checkpoint now and ignore the last pre-restore report.
+                r.pausedPlayhead=PausedJogPlayhead{pos,track,state.positionReports,engine.nowNs()};
+                decks[i].setPosition(pos);
+            }
             engine.send(syzygy::object({{"t","transport"},{"deck",static_cast<int>(i)},{"pos",pos},{"rate",fact["rate"]},{"playing",fact["playing"]},{"immediate",true},{"seamless",false},{"ramp",false},{"releaseJog",true}}));++jogStats[i].checkpoints;
         }
         engine.send(syzygy::object({{"t","jog"},{"deck",static_cast<int>(i)},{"active",true},{"scratch",r.scratch},{"hand",r.hand},{"deadStop",false}}));
@@ -73,7 +80,7 @@ void Booth::tickSharedJog(){
         if(local.pendingRelease&&!local.active&&shared->clock.synced())publishSharedJog(i,false,local.scratch,0.,local.scratch);
         if(local.active&&now-local.lastSent>=100)publishSharedJog(i,true,local.scratch,local.hand,false);
         if(r.active&&r.owner!=shared->peerId()&&now-r.lastPacket>1000){
-            const auto state=engine.snapshot();r.active=false;r.settling=true;r.expired=true;r.minAnchor=state.anchorSamples;r.minContext=state.servoLatest[i].contextSeconds;r.releasedMono=syzygy::LiveEngine::monoNs();r.anchor.reset();++jogStats[i].expired;
+            const auto state=engine.snapshot();r.active=false;r.settling=true;r.expired=true;r.minAnchor=state.anchorSamples;r.minContext=state.servoLatest[i].contextSeconds;r.releasedMono=syzygy::LiveEngine::monoNs();r.anchor.reset();r.pausedPlayhead.reset();++jogStats[i].expired;
             engine.send(syzygy::object({{"t","jog"},{"deck",static_cast<int>(i)},{"active",false},{"scratch",r.scratch},{"hand",0.},{"deadStop",true}}));
         }
     }
