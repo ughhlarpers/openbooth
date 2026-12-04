@@ -56,7 +56,8 @@ def main():
     environment = dict(os.environ, SYZYGY_NATIVE_PREVIEW_HOME=str(out / "profile"))
     exercise = run(executable, out / "exercise.json", "exercise", environment)
     for key in ("openingErrorPreservesPlayback", "folderChangeLockedDuringTake", "defaultResetKeepsLastTake",
-                "priorTakeVisibleAfterFailure", "priorTakeBytesUnchanged", "newOpeningErrorVisible"):
+                "priorTakeVisibleAfterFailure", "priorTakeBytesUnchanged", "newOpeningErrorVisible",
+                "missingFinalFileReported", "shortFinalFileReported", "retryAfterFinalizationFailure"):
         assert exercise[key] is True, exercise
     restored = run(executable, out / "reload.json", "reload", environment)
     folder = out / "chosen-takes"
@@ -72,9 +73,21 @@ def main():
     rms = [math.sqrt(math.fsum(value * value for value in samples[channel::2]) / frames)
            for channel in range(2)]
     assert min(rms) > .02, rms
+    missing, truncated, retry = (exercise[key] for key in ("missingReport", "truncatedReport", "retryReport"))
+    assert not (folder / "unavailable-after-stop.wav").exists()
+    assert len(stereo_data(folder / "detached-copy.wav")) // 2 == missing["writtenFrames"]
+    truncated_file = folder / "truncated-after-stop.wav"
+    with truncated_file.open("rb") as source:
+        assert source.read(4) == b"RIFF"
+        riff_bytes, = struct.unpack("<I", source.read(4))
+        frame_bytes = 8
+        assert riff_bytes + 8 - truncated_file.stat().st_size == frame_bytes
+        assert riff_bytes + 8 == 104 + truncated["writtenFrames"] * frame_bytes
+    assert len(stereo_data(folder / "retry-after-finalization.wav")) // 2 == retry["writtenFrames"]
     result = dict(status="PASS", restored=True, recordedFrames=frames, stereoRms=rms,
                   droppedFrames=recorder["droppedFrames"], audioDeviceOpened=False,
-                  priorTakeVisibleAfterFailure=True, priorTakeBytesUnchanged=True, newOpeningErrorVisible=True)
+                  priorTakeVisibleAfterFailure=True, priorTakeBytesUnchanged=True, newOpeningErrorVisible=True,
+                  missingFinalFile=missing, shortFinalFile=truncated, retryAfterFinalizationFailure=retry)
     (out / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(json.dumps(result, indent=2))
 

@@ -53,6 +53,7 @@ A self-hosted room endpoint can be set under **Self-hosted service**. Use the [s
 - **REC** records the stereo programme to WAV, including mixer and FX. Private headphone CUE and local master output level stay out of the take. **STOP REC**, disabling audio or closing Syzygy normally finalizes the file.
 - While the file is opening, **CANCEL REC** stops the take before it captures audio. An empty WAV may remain if the file was already opened.
 - Open **TAKE** to see recording status, show the saved file, or choose the folder for future takes. The default is **Documents/Syzygy Recordings**.
+- **Take saved** confirms Syzygy could read the finalized WAV header and verify its file length. A missing or damaged file appears as **Incomplete take** with the intended path.
 - After an interruption, use **TAKE → Recover WAV** and select the stopped recording. Syzygy saves a separate copy when the header and available audio disagree. It preserves the original. **Recovered partial WAV** means a consistent header declared frames that were missing from disk.
 
 ## Performance and preview status
