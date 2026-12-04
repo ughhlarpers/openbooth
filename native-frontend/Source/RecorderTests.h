@@ -252,6 +252,34 @@ inline juce::var recorderTests(const juce::File& root){root.createDirectory();ju
         recorder.startWriter(std::make_unique<MemoryWriter>(stats));recorder.push(data.data(),data.data(),64);recorder.endInput();recorder.endInput();recorder.push(data.data(),data.data(),64);recorder.sourceFailed();recorder.stop();
         const auto report=recorder.report();require(stats->frames==64&&static_cast<juce::int64>(report["acceptedFrames"])==64&&report["status"].toString()=="PASS"&&report["sourceInterrupted"]==juce::var(false),"Late input/source fault crossed requested stop boundary");
         auto next=std::make_shared<Stats>();recorder.startWriter(std::make_unique<MemoryWriter>(next));recorder.push(data.data(),data.data(),64);recorder.stop();require(next->frames==64&&recorder.report()["status"].toString()=="PASS","Next writer stayed closed");});
+    check("A delayed source fault cannot mark a manually stopped take incomplete",[&]{
+        ProgrammeRecorder recorder;
+        auto stats=std::make_shared<Stats>();
+        std::array<float,64> data{};
+        recorder.startWriter(std::make_unique<MemoryWriter>(stats));
+        recorder.push(data.data(),data.data(),64);
+        const auto interruptedGeneration=recorder.epoch.load();
+        recorder.endInput();
+        recorder.failSourceIfCurrent(ProgrammeRecorder::Input::accepting,interruptedGeneration);
+        recorder.stop();
+        require(stats->frames==64&&recorder.report()["status"].toString()=="PASS"
+                &&recorder.report()["sourceInterrupted"]==juce::var(false),
+                "A stale interruption changed the result after manual stop");
+    });
+    check("An interruption observed on an earlier take cannot close its replacement",[&]{
+        ProgrammeRecorder recorder;
+        std::array<float,64> data{};
+        recorder.startWriter(std::make_unique<MemoryWriter>(std::make_shared<Stats>()));
+        const auto interruptedGeneration=recorder.epoch.load();
+        recorder.stop();
+        auto next=std::make_shared<Stats>();
+        recorder.startWriter(std::make_unique<MemoryWriter>(next));
+        recorder.failSourceIfCurrent(ProgrammeRecorder::Input::accepting,interruptedGeneration);
+        recorder.push(data.data(),data.data(),64);
+        recorder.stop();
+        require(next->frames==64&&recorder.report()["status"].toString()=="PASS",
+                "A stale interruption closed the replacement recorder");
+    });
     bool pass=true;for(const auto& row:rows)pass&=row["status"].toString()=="PASS";return object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows}});
 }
 }
