@@ -1063,6 +1063,7 @@ public:
     bool sharedTrackMode()const{return sharedTracks&&shared&&shared->active();}
     bool libraryOpen=false,singleDeck=false,audioReady=false;
     bool silentLiveCheck=false;
+    bool startAudioAfterScan=false;
     int focused=0;
     uint64_t libraryGeneration=0;
     std::shared_ptr<std::atomic_bool> libraryCatalogueCancel;
@@ -1272,7 +1273,7 @@ public:
             resized();
         };
         audioSettingsButton.onClick=[this]{showAudio();};
-        audioButton.onClick=[this]{if(engine.running())stopAudio();else openAudio();};
+        audioButton.onClick=[this]{if(engine.running()||startAudioAfterScan)stopAudio();else openAudio();};
         libraryWatch.action=[this]{pollLibraryStamp();};library.refreshRequested=[this]{refreshDrives();};library.openRequested=[this](File root){openUsb(root);};
         library.loadRequested=[this](File root,int id,int deck,String contentId){focusDeck(deck);loadUsb(static_cast<size_t>(deck),root,id,contentId);resized();};
         library.chooseRequested=[this]{libraryChooser=std::make_unique<FileChooser>("Locate Rekordbox collection",File{},"*.db");libraryChooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles,[safe=Component::SafePointer<Booth>(this)](const FileChooser& picker){if(!safe)return;const auto file=picker.getResult();if(!file.existsAsFile())return;auto roots=safe->library.roots;const auto found=std::find(roots.begin(),roots.end(),file);const auto id=found==roots.end()?static_cast<int>(roots.size()+1):static_cast<int>(found-roots.begin()+1);if(found==roots.end())roots.push_back(file);safe->library.setRoots(std::move(roots));safe->library.drives.setSelectedId(id);});};
@@ -1919,10 +1920,10 @@ public:
     }
     var audioState(){const auto state=engine.snapshot();return syzygy::object({{"running",engine.running()},{"ready",audioReady},{"device",state.device},{"rate",state.rate},{"channels",state.channels},{"outputProblem",outputChoiceProblem()}});}
     void refreshAudioSummary(){
-        const bool running=engine.running();const auto state=engine.snapshot();audioButton.setButtonText(audioReady?"Disable audio":running?"Cancel opening":"Enable audio");
+        const bool running=engine.running();const auto state=engine.snapshot();audioButton.setButtonText(audioReady?"Disable audio":running||startAudioAfterScan?"Cancel opening":"Enable audio");
         outputDevice.setEnabled(!running);routing.setEnabled(!running);refreshDevice.setEnabled(!running&&!scanningOutputs);
         const auto problem=outputChoiceProblem();
-        const String text=audioReady?"Output: "+state.device:running?"Opening output...":problem.isNotEmpty()?problem:"Audio off / PLAY to start";
+        const String text=audioReady?"Output: "+state.device:running?"Opening output...":startAudioAfterScan?"Checking audio output...":problem.isNotEmpty()?problem:"Audio off / PLAY to start";
         audioSummary.setText(text,dontSendNotification);audioSummary.setTooltip(text);
         if(audioWindow)audioWindow->panel->refresh();
     }
@@ -1977,6 +1978,7 @@ public:
         }
     }
     void stopAudio(){
+        startAudioAfterScan=false;
         if(cancelRoomEntry())refreshRoom();
         for(size_t i=0;i<4;++i){cancelLoadPreflight(i);cancelAudioPlay(i);}for(size_t i=0;i<4;++i)flushSharedGrid(i);finishSharedJogForStop();ScopedValueSetter<bool> suppress(applyingShared,true);sharedJog={};localJog={};appliedTransport={};submittedTransports={};submittedLoops={};for(size_t i=0;i<4;++i)resetSharedServo(i);if(shared)shared->clock.audioLive=false;for(auto& d:decks){d.wave.endGesture();d.jog.end(Time::getMillisecondCounterHiRes(),true);}finishRecording();recordButton.setEnabled(false);stopTimer();++audioEpoch;engine.stop();audioReady=false;outputDevice.setEnabled(true);routing.setEnabled(true);refreshDevice.setEnabled(true);for(auto& c:channels)c.meter.update(0);masterMeter.update(0);for(auto& a:displayAnchors)a.valid=false;refreshAudioSummary();for(auto& d:decks){d.cueHeld=false;d.cueWasPlaying=false;d.playing=false;d.wave.setMoving(false);d.engineReady=false;d.play.setButtonText("PLAY");d.load.setEnabled(true);d.usb.setEnabled(true);d.unload.setEnabled(true);}for(size_t i=0;i<4;++i){soloImported[i]=false;soloLoopStages[i].clear();decks[i].playbackRate=decks[i].nominalRate=rate[i].getValue();soloTimeline.reset(static_cast<int>(i),decks[i].generation,decks[i].wave.position,rate[i].getValue());soloProjectedAt[i]=0;}for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();status.setText("Native audio stopped",dontSendNotification);}
     void applyChannel(size_t i){if(!engine.running())return;auto& c=channels[i];const auto node="strip"+String(static_cast<int>(i));
@@ -2378,8 +2380,9 @@ public:
             outputDevice.setSelectedId(unavailableId,dontSendNotification);
         }
     }
-    void scanOutputs(){
-        if(scanningOutputs)return;
+    void scanOutputs(bool openWhenReady=false){
+        startAudioAfterScan|=openWhenReady;
+        if(scanningOutputs){refreshAudioSummary();return;}
         scanningOutputs=true;
         refreshDevice.setButtonText("Refreshing...");
         refreshAudioSummary();
@@ -2391,11 +2394,12 @@ public:
             const auto names=scan?scan():syzygy::outputDevices();
            #endif
             MessageManager::callAsync([safe,names]{
-                if(!safe)return;
+                if(!safe||safe->closing->load())return;
                 safe->outputNames=names;
                 safe->updateOutputChoices();
                 safe->scanningOutputs=false;
                 safe->refreshDevice.setButtonText("Refresh devices");
+                if(std::exchange(safe->startAudioAfterScan,false))safe->openAudio();
                 safe->refreshAudioSummary();
             });
         }),true);
@@ -5579,7 +5583,7 @@ public:
                 if(Time::getMillisecondCounterHiRes()-started>20000){testTimer->stopTimer();setApplicationReturnValue(1);quit();}};
             testTimer->startTimer(20);return;
         }
-        if(args.isEmpty()){auto* booth=static_cast<Booth*>(window->getContentComponent());booth->scanOutputs();}
+        if(args.isEmpty()){auto* booth=static_cast<Booth*>(window->getContentComponent());booth->scanOutputs(true);}
         if(args.size()==2 && args[0]=="--idle-probe") {
             const File out(args[1]);Timer::callAfterDelay(30000,[this,out]{
                 syzygy::writeJson(out,syzygy::object({{"nativeJUCE",true},{"chromium",false},{"audioDeviceOpened",false}}));quit();});
