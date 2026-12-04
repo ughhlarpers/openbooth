@@ -16,6 +16,15 @@ public:
     void choose(int type){if(type<0||type>5)return;selectedType=selectedType==type?-1:type;refresh();if(changed)changed();}
     std::map<juce::String,double> controlValues()const{return {{"scfx.type",selectedType},{"scfx.param",parameter.getValue()}};}
     bool applyControl(const juce::String& path,double value){if(!validColorValue(path,value))return false;if(path=="scfx.type")selectedType=static_cast<int>(value);else parameter.setValue(value,juce::dontSendNotification);refresh();return true;}
-    void resized()override{auto row=getLocalBounds();title.setBounds(row.removeFromLeft(65));for(size_t i=0;i<select.size();++i)select[i].setBounds(row.removeFromLeft(i==1?70:52).reduced(2));paramLabel.setBounds(row.removeFromLeft(37));parameter.setBounds(row.removeFromLeft(32));}
+    void resized()override{
+        auto row=getLocalBounds();
+        const int parameterWidth=juce::jmin(row.getWidth(),row.getWidth()<464?28:32);
+        const double scale=juce::jlimit(0.,1.,(row.getWidth()-parameterWidth)/432.);
+        const auto take=[&](int width){return row.removeFromLeft(static_cast<int>(width*scale));};
+        title.setBounds(take(65));
+        for(size_t i=0;i<select.size();++i)select[i].setBounds(take(i==1?70:52).reduced(2));
+        paramLabel.setBounds(take(37));
+        parameter.setBounds(row.removeFromLeft(parameterWidth));
+    }
 };
 }

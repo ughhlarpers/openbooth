@@ -2613,7 +2613,11 @@ public:
         }else deckFocus.setBounds({});
         audioSummary.setBounds(top.reduced(16,2));
         auto monitor=area.removeFromTop(42);performanceButton.setBounds(monitor.removeFromRight(66).reduced(2,7));roomButton.setBounds(monitor.removeFromRight(75).reduced(2,7));roomState.setBounds(monitor.removeFromRight(190).reduced(3,8));masterLabel.setBounds(monitor.removeFromLeft(60));master.setBounds(monitor.removeFromLeft(42));phonesLabel.setBounds(monitor.removeFromLeft(78));phonesLevel.setBounds(monitor.removeFromLeft(42));mixLabel.setBounds(monitor.removeFromLeft(78));phonesMix.setBounds(monitor.removeFromLeft(42));masterMeter.setBounds(monitor.reduced(10,13));
-        if(fxOpen){fx.setBounds(area.removeFromTop(72));area.removeFromTop(4);}
+        const bool collapseLibrary=libraryNeedsDeckFocus();
+        if(fxOpen){
+            fx.setBounds(area.removeFromTop(syzygy::BeatFx::preferredHeight(area.getWidth(),libraryOpen&&!collapseLibrary)));
+            area.removeFromTop(4);
+        }
         auto footer=area.removeFromBottom(26);
         if constexpr(syzygy::EngineFileHost::sourceOnly)
             crossfader.setBounds(footer.removeFromRight(480));
@@ -2621,7 +2625,6 @@ public:
         midiPicker.instructionBounds=footer;
         const bool gridEditing=std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
         const bool compactBooth=!singleDeck&&getHeight()<740;
-        const bool collapseLibrary=libraryNeedsDeckFocus();
         library.setVisible(libraryOpen&&!collapseLibrary);updateLibraryWatch();
         if(libraryOpen&&!collapseLibrary){
             const bool compactLibrary=compactBooth||(!singleDeck&&(gridEditing||fxOpen)&&getHeight()<850);
@@ -4284,6 +4287,44 @@ public:
                 jumpPicker=silent&&fractionalStep&&increased&&decreased&&highClamp&&lowClamp&&banked&&mappingReloaded
                     &&resolvedJump==2&&deck.currentPosition()==previousPosition&&bindings.size()==6&&bindings.back().mode=="relative-2c";
             }
+            bool compactFxPicker=true;
+            Array<var> fxPickerLayouts;
+            const auto originalSize=booth->getLocalBounds();
+            const bool originalSingle=booth->singleDeck;
+            const bool originalLibrary=booth->libraryOpen;
+            for(const int width:{640,900,1440})for(const bool library:{false,true}){
+                booth->libraryOpen=library;
+                booth->setSingleDeck(width<=900);
+                booth->setSize(width,680);
+                booth->midiPanel->pick.onClick();
+                auto& fx=booth->fx;
+                const std::array<std::pair<Component*,String>,5> targets{{
+                    {&fx.time,"mx@djm-a9:fx.time"},{&fx.depth,"mx@djm-a9:fx.depth"},
+                    {&fx.frequency[2],"mx@djm-a9:fx.freqLow"},{&fx.color.select[5],"mx@djm-a9:scfx.filter"},
+                    {&fx.color.parameter,"mx@djm-a9:scfx.param"}}};
+                bool usable=fx.isShowing()&&booth->midiPicker.isShowing();
+                for(const auto& [control,target]:targets){
+                    const auto bounds=booth->getLocalArea(control,control->getLocalBounds());
+                    booth->midiPicker.hoverAt(bounds.getCentre());
+                    const auto hovered=booth->midiPicker.hovered;
+                    usable&=bounds.getWidth()>=24&&bounds.getHeight()>=24&&
+                        booth->getLocalArea(&fx,fx.getLocalBounds()).contains(bounds)&&hovered>=0&&
+                        booth->midiPicker.entries[static_cast<size_t>(hovered)].target==target;
+                }
+                fxPickerLayouts.add(syzygy::object({{"width",width},{"library",library},{"depthWidth",fx.depth.getWidth()},
+                    {"colorParameterWidth",fx.color.parameter.getWidth()},{"pass",usable}}));
+                compactFxPicker&=usable;
+                if(width==640){
+                    const auto shot=out.getSiblingFile(out.getFileNameWithoutExtension()+
+                        (library?"-compact-fx-with-library.png":"-compact-fx.png"));
+                    FileOutputStream png(shot);
+                    PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
+                }
+                booth->midiPicker.keyPressed(KeyPress(KeyPress::escapeKey));
+            }
+            booth->libraryOpen=originalLibrary;
+            booth->setSize(originalSize.getWidth(),originalSize.getHeight());
+            booth->setSingleDeck(originalSingle);
             auto& panel=*booth->midiPanel;
             TextButton* monitorButton=nullptr;
             for(auto* child:panel.getChildren())
@@ -4392,7 +4433,7 @@ public:
                 &&regularWindow.getWidth()==900&&regularWindow.getHeight()==570;
             const bool pass=highlighted&&noAction&&bound&&learnSilent&&acts&&cancel&&colorPicker
                 &&deckBankPicker&&levelPicker&&sizePicker&&autoLoopPicker&&fxNavigation&&jumpPicker&&clearFooter
-                &&midiPanelFits&&midiWindowFits&&compactCapturesPass;
+                &&midiPanelFits&&midiWindowFits&&compactCapturesPass&&compactFxPicker;
             syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},
                 {"audioDeviceOpened",false},{"midiDeviceOpened",false},{"hoverHighlight",highlighted},
                 {"pickDoesNotChangeControl",noAction},{"mappingLearned",bound},{"learnDoesNotChangeControl",learnSilent},
@@ -4400,6 +4441,7 @@ public:
                 {"deckBankPicker",deckBankPicker},{"channelLevelPicker",levelPicker},{"loopSizePicker",sizePicker},
                 {"autoLoopPicker",autoLoopPicker},{"quantizedLoopCatch",caught},{"loopResize",resized},{"loopExit",exited},
                 {"fxNavigationDuringPick",fxNavigation},{"beatJumpLengthPicker",jumpPicker},{"pickerInstructionsClearOfControls",clearFooter},
+                {"fxPickerLayouts",fxPickerLayouts},{"compactFxPicker",compactFxPicker},
                 {"midiPanelLayouts",midiLayouts},{"midiWindowFitsWorkArea",midiWindowFits},
                 {"compactCaptures",compactCaptures},{"compactCapturesPass",compactCapturesPass},
                 {"compactCaptureError",compactCaptureError},{"compactSizeOk",compactSizeOk},
