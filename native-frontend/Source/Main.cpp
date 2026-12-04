@@ -4456,18 +4456,19 @@ public:
                 };
                 const bool replacementCleared=originalLoopVisible&&loopCleared()&&sameOverview;
                 deck.setPosition(3.);
-                deck.reloop();
-                const bool newLoop=deck.wave.loopActive&&deck.overview.loopActive&&deck.overview.loopStart==3.
-                    &&deck.overview.loopEnd==4.&&deck.loopBeats==2.;
+                const bool reloopDisabled=!deck.loop.isEnabled();
+                if(deck.loopA.isEnabled())deck.loopA.onClick();
+                const bool newLoop=reloopDisabled&&deck.wave.loopActive&&deck.overview.loopActive&&deck.overview.loopStart==3.
+                    &&deck.overview.loopEnd==5.&&deck.loopBeats==4.;
                 const auto ejectedMenu=deck.loopSizeMenuCallback();
                 deck.unload.onClick();
                 const bool ejectCleared=newLoop&&loopCleared()&&deck.track==nullptr;
                 deck.show(next);
                 ejectedMenu(1);
-                const bool reopenedMenuIgnored=loopCleared()&&deck.loopBeats==2.;
+                const bool reopenedMenuIgnored=loopCleared()&&deck.loopBeats==4.;
                 const auto currentMenu=deck.loopSizeMenuCallback();
                 currentMenu(0);
-                const bool cancelPreservesState=loopCleared()&&deck.loopBeats==2.;
+                const bool cancelPreservesState=loopCleared()&&deck.loopBeats==4.;
                 currentMenu(1);
                 const bool currentMenuWorks=deck.wave.loopActive&&deck.overview.loopActive
                     &&deck.loopBeats==syzygy::beatLoopSizes.front().beats;
