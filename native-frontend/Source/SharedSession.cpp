@@ -143,7 +143,8 @@ void SharedSession::message(const juce::var& event){
             peers=std::move(members);juce::StringArray cursorMembers;for(const auto& peer:peers)cursorMembers.add(peer);cursors.members(cursorMembers,event["names"],event["boots"]);clock.peerCount=static_cast<int>(peers.size());if(!seeded){seeded=true;if(authority==self&&seed)seed();}
             if(!wasConnected){joinedAt=localNow();nextRepair=0;fastPings=0;nextPing=0;}
             for(const auto& peer:peers){const auto boot=event["boots"][juce::Identifier(peer)].toString();if(!wasConnected||!boots.contains(peer)||boots[peer]!=boot){compatible.erase(peer);incompatible.erase(peer);jogModePeers.erase(peer);crossfaderPeers.erase(peer);boots[peer]=boot;joinedAt=localNow();hello(peer);}}
-        }processFollow();notify();
+        }else if(wasConnected)cursors.clear();
+        processFollow();notify();
     }
 void SharedSession::timerCallback(){
         const auto local=localNow();if(local-lastSlew>=100){clock.slew(100);lastSlew=local;}

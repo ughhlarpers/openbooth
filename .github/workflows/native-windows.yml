@@ -256,6 +256,8 @@ jobs:
           $proc = Start-Process -FilePath $exe -ArgumentList @('--room-code-copy-test', ('"' + $out + '"')) -WindowStyle Hidden -Wait -PassThru
           if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
           python native-frontend/tools/room-compatibility-acceptance.py --exe "$exe" --out ci-evidence/room-compatibility
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python native-frontend/tools/cursor-state-acceptance.py --exe "$exe" --out ci-evidence/shared-cursors
           exit $LASTEXITCODE
       - name: Verify room entry and exit with the native source engine
         run: |
@@ -348,6 +350,7 @@ jobs:
             ci-evidence/superseded-registration/result.json
             ci-evidence/room-code.json
             ci-evidence/room-compatibility/result.json
+            ci-evidence/shared-cursors/result.json
             ci-evidence/room-entry/result.json
             ci-evidence/room-exit/result.json
             ci-evidence/helper-loss/result.json

@@ -21,8 +21,14 @@ class RemoteCursors final : private juce::MouseListener,private juce::Timer {
             for(const auto& e:targets())if(e.control&&e.control->isShowing()){const auto bounds=root.getLocalArea(e.control,e.control->getLocalBounds());if(bounds.contains(local.toInt())&&bounds.getWidth()*bounds.getHeight()<area){area=bounds.getWidth()*bounds.getHeight();target=e.target;u=(local.x-bounds.getX())/bounds.getWidth();v=(local.y-bounds.getY())/bounds.getHeight();}}
             s->publishCursor(juce::jlimit<double>(0.,1.,local.x/root.getWidth()),juce::jlimit<double>(0.,1.,local.y/root.getHeight()),target,u,v,pressed);sentAt=now;dirty=false;
         }
-        if(revision!=s->cursors.revision){revision=s->cursors.revision;
-            for(auto it=drawing.begin();it!=drawing.end();)if(!s->cursors.frames.contains(it->first)){root.repaint(damage(it->second.at));it=drawing.erase(it);}else ++it;
+        if(revision!=s->cursors.revision){
+            revision=s->cursors.revision;
+            for(auto it=drawing.begin();it!=drawing.end();){
+                const auto frame=s->cursors.frames.find(it->first);
+                if(frame!=s->cursors.frames.end()&&frame->second.visible){++it;continue;}
+                root.repaint(damage(it->second.at));
+                it=drawing.erase(it);
+            }
         }
         size_t index=0;constexpr uint32_t colours[]{0xff57e8ff,0xffffcb58,0xffff7cd8};
         for(const auto& [peer,f]:s->cursors.frames){const auto colour=juce::Colour(colours[index++%3]);if(!f.visible)continue;juce::Point<float> wanted{static_cast<float>(f.x*root.getWidth()),static_cast<float>(f.y*root.getHeight())};
