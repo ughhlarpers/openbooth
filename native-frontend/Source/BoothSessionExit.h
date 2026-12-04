@@ -25,8 +25,8 @@ bool Booth::leaveShared(){
     }
     // All imports validate before session ownership changes. Prepared tracks,
     // edited cue banks/grids, mixer/FX, recording and private CUE stay in place.
+    // Solo FX continues from the last beat submitted to the native clock.
     const auto masterFact=shared->journal.winner("session.masterDeck");if(masterFact.isObject())soloMaster=static_cast<int>(masterFact["value"]);
-    const auto bpmFact=shared->journal.winner("fx.bpm"),autoFact=shared->journal.winner("fx.automatic");if(bpmFact.isObject()&&autoFact.isObject()){const double origin=std::max(static_cast<double>(bpmFact["at"]),static_cast<double>(autoFact["at"]));manualFxOrigin=static_cast<int64>(std::llround((native+shared->clock.toLocal(origin)-local)*1e6));if(!manualFxOrigin)manualFxOrigin=1;}
     for(size_t i=0;i<4;++i){const auto syncFact=shared->journal.winner("deck"+String(static_cast<int>(i))+".syncOn");if(syncFact.isObject())soloSyncOn[i]=static_cast<double>(syncFact["value"])==1;const auto active=shared->timelines.loopAt(static_cast<int>(i),session);if(active.isObject())decks[i].applyLoopState(active);}
     ++sharedEpoch;for(auto& [key,asset]:sharedAssets)if(asset.cancel)asset.cancel->store(true);
     for(size_t i=0;i<4;++i){
