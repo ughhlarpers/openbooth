@@ -2607,11 +2607,21 @@ public:
         refreshRecordingStatus();
         const auto file=recordingFile;
         const bool cancelledOpening=recordStopRequested;
-        recordingJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),file,cancelledOpening]{
+        recordingJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),file,rate=recordingRate,cancelledOpening]{
             if(!safe)return;
             safe->engine.recorder.stop();
             auto result=safe->engine.recorder.report();
             const bool hasFile=file.existsAsFile();
+            if(result["status"]==var("PASS")){
+                const auto frames=static_cast<int64>(result["writtenFrames"]);
+                if(!hasFile||!syzygy::recordingWave::verifyFinalizedFile(file,rate,frames)){
+                    auto* report=result.getDynamicObject();
+                    report->setProperty("status","FAIL");
+                    report->setProperty("error",hasFile?"Final WAV header or length could not be verified":"Recording file is unavailable at the destination");
+                    report->setProperty("takeIncomplete",true);
+                    report->setProperty("lossCountKnown",false);
+                }
+            }
             const bool saved=result["status"]==var("PASS");
             const bool cancelled=saved&&cancelledOpening&&static_cast<int64>(result["writtenFrames"])==0;
             if(cancelled)result.getDynamicObject()->setProperty("cancelledBeforeAudio",true);
@@ -3198,14 +3208,20 @@ public:
             struct Checks{
                 int stage=0;
                 bool openingError=false,locked=false,reset=false,saved=false;
+                bool priorTakeVisible=false,priorTakeUnchanged=false,newOpeningErrorVisible=false;
+                std::atomic_bool faultApplied{false};
+                bool missingFailure=false,truncatedFailure=false;
                 File take;
-                var recording;
+                var recording,missing,truncated;
                 MemoryBlock savedBytes;
             };
             auto checks=std::make_shared<Checks>();const auto began=Time::getMillisecondCounterHiRes();
             testTimer=std::make_unique<CallbackTimer>();
             testTimer->action=[this,booth,out,folder,blocker,checks,began]{
                 auto& panel=*booth->recordingWindow->panel;
+                const auto missing=folder.getChildFile("unavailable-after-stop.wav");
+                const auto truncated=folder.getChildFile("truncated-after-stop.wav");
+                const auto retry=folder.getChildFile("retry-after-finalization.wav");
                 if(checks->stage==0&&booth->audioReady&&booth->decks[0].engineReady){
                     booth->decks[0].play.onClick();booth->setRecordingFolder(blocker);booth->recordButton.onClick();++checks->stage;
                 }else if(checks->stage==1&&!booth->recordOpening&&!booth->lastRecordingReport.isVoid()){
@@ -3227,17 +3243,60 @@ public:
                     booth->setRecordingFolder(blocker);booth->recordButton.onClick();++checks->stage;
                 }else if(checks->stage==5&&!booth->recordOpening&&!booth->lastRecordingReport.isVoid()){
                     MemoryBlock onDisk;
-                    const bool priorTakeUnchanged=checks->take.loadFileAsData(onDisk)&&onDisk==checks->savedBytes;
-                    const bool priorTakeVisible=panel.take==checks->take&&panel.reveal.isEnabled();
-                    const bool newErrorVisible=booth->lastRecordingReport["openingFailed"]==var(true)
+                    checks->priorTakeUnchanged=checks->take.loadFileAsData(onDisk)&&onDisk==checks->savedBytes;
+                    checks->priorTakeVisible=panel.take==checks->take&&panel.reveal.isEnabled();
+                    checks->newOpeningErrorVisible=booth->lastRecordingReport["openingFailed"]==var(true)
                         &&panel.status.getText()=="Recording could not start"&&booth->audioReady&&booth->decks[0].playing;
                     booth->setRecordingFolder(folder);
+                    booth->startRecording(missing);checks->stage=6;
+                }else if((checks->stage==6||checks->stage==8)&&booth->recording&&booth->engine.recorder.framesAccepted()>=4800){
+                    const bool move=checks->stage==6;
+                    const auto file=move?missing:truncated;
+                    checks->faultApplied=false;
+                    booth->recordingJobs.addJob(new Job([booth,checks,file,move]{
+                        booth->engine.recorder.stop();
+                        if(move){
+                            checks->faultApplied=file.moveFileTo(file.getSiblingFile("detached-copy.wav"));
+                        }else{
+                            // Lose a complete frame while leaving the writer's header unchanged.
+                            FileOutputStream stream(file,0);
+                            checks->faultApplied=stream.openedOk()&&stream.getPosition()>syzygy::recordingWave::headerBytes
+                                &&stream.setPosition(stream.getPosition()-syzygy::recordingWave::frameBytes)&&stream.truncate().wasOk();
+                        }
+                    }),true);
+                    booth->recordButton.onClick();++checks->stage;
+                }else if((checks->stage==7||checks->stage==9)&&!booth->recordFinalizing){
+                    const bool moved=checks->stage==7;
+                    const auto& report=booth->lastRecordingReport;
+                    const bool reported=checks->faultApplied&&report["status"]==var("FAIL")
+                        &&report["takeIncomplete"]==var(true)&&report["lossCountKnown"]==var(false)
+                        &&report["sourceInterrupted"]==var(false)&&static_cast<int64>(report["writtenFrames"])>=4800
+                        &&panel.status.getText()=="Incomplete take"&&panel.take==(moved?missing:truncated)
+                        &&panel.reveal.isEnabled()!=moved&&booth->audioReady&&booth->engine.snapshot().decks[0].playing;
+                    if(moved){
+                        checks->missing=report.clone();checks->missingFailure=reported;
+                        booth->startRecording(truncated);
+                    }else{
+                        checks->truncated=report.clone();checks->truncatedFailure=reported;
+                        booth->startRecording(retry);
+                    }
+                    ++checks->stage;
+                }else if(checks->stage==10&&booth->recording&&booth->engine.recorder.framesAccepted()>=4800){
+                    booth->recordButton.onClick();++checks->stage;
+                }else if(checks->stage==11&&!booth->recordFinalizing){
+                    const auto& report=booth->lastRecordingReport;
+                    const bool retrySaved=report["status"]==var("PASS")&&static_cast<int64>(report["writtenFrames"])>=4800
+                        &&panel.status.getText()=="Take saved"&&panel.take==retry&&panel.reveal.isEnabled()&&retry.existsAsFile();
                     const bool pass=checks->openingError&&checks->locked&&checks->reset&&checks->saved
-                        &&priorTakeUnchanged&&priorTakeVisible&&newErrorVisible;
+                        &&checks->priorTakeUnchanged&&checks->priorTakeVisible&&checks->newOpeningErrorVisible
+                        &&checks->missingFailure&&checks->truncatedFailure&&retrySaved;
                     syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"openingErrorPreservesPlayback",checks->openingError},
                         {"folderChangeLockedDuringTake",checks->locked},{"defaultResetKeepsLastTake",checks->reset},
-                        {"priorTakeVisibleAfterFailure",priorTakeVisible},{"priorTakeBytesUnchanged",priorTakeUnchanged},
-                        {"newOpeningErrorVisible",newErrorVisible},{"take",checks->take.getFullPathName()},
+                        {"priorTakeVisibleAfterFailure",checks->priorTakeVisible},{"priorTakeBytesUnchanged",checks->priorTakeUnchanged},
+                        {"newOpeningErrorVisible",checks->newOpeningErrorVisible},{"take",checks->take.getFullPathName()},
+                        {"missingFinalFileReported",checks->missingFailure},{"shortFinalFileReported",checks->truncatedFailure},
+                        {"retryAfterFinalizationFailure",retrySaved},{"missingReport",checks->missing},{"truncatedReport",checks->truncated},
+                        {"retryReport",report},
                         {"recording",checks->recording},{"audioDeviceOpened",false}}));
                     testTimer->stopTimer();if(!pass)setApplicationReturnValue(1);quit();return;
                 }
