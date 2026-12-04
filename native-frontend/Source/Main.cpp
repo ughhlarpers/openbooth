@@ -2295,7 +2295,10 @@ public:
             return;
         }
         if(key=="hpa.level")axis(phonesLevel);else if(key=="hpa.mix")axis(phonesMix);else if(key=="fx.depth")axis(fx.depth);else if(key=="fx.time")axis(fx.time);
-        else if(key=="fx.select"){if(e.kind=="abs")fx.effect.setSelectedId(jlimit(1,17,1+static_cast<int>(std::round(e.value*16))),sendNotificationSync);else if(e.kind=="rel")fx.effect.setSelectedId(jlimit(1,17,fx.effect.getSelectedId()+static_cast<int>(e.value)),sendNotificationSync);}
+        else if(key=="fx.select"){
+            if(e.kind=="abs")fx.effect.setSelectedId(jlimit(1,17,1+static_cast<int>(std::round(e.value*16))),sendNotificationSync);
+            else if(e.kind=="rel")fx.effect.stepEncoder(e.value);
+        }
         else if(key=="fx.freqHi")applySwitch(fx.frequency[0]);
         else if(key=="fx.freqMid")applySwitch(fx.frequency[1]);
         else if(key=="fx.freqLow")applySwitch(fx.frequency[2]);
@@ -4736,6 +4739,33 @@ public:
             auto* booth=static_cast<Booth*>(window->getContentComponent());const File out(args[1]);out.getParentDirectory().createDirectory();booth->startSimulation(out.withFileExtension("ipc.json"));const auto started=Time::getMillisecondCounterHiRes();testTimer=std::make_unique<CallbackTimer>();
             testTimer->action=[this,booth,out,started]{if(booth->audioReady){auto& f=booth->fx;
                 f.effect.setSelectedId(1,dontSendNotification);bool ordered=true;for(int i=2;i<=17;++i){f.effect.step(1);ordered&=f.effect.getSelectedId()==i;}f.effect.step(1);ordered&=f.effect.getSelectedId()==17;for(int i=16;i>=1;--i){f.effect.step(-1);ordered&=f.effect.getSelectedId()==i;}f.effect.step(-1);ordered&=f.effect.getSelectedId()==1;
+                syzygy::MidiRouter effectMidi;
+                effectMidi.emit=[booth](const auto& event){booth->midiAction(event);};
+                syzygy::MidiBinding encoder;
+                encoder.target="mx@djm-a9:fx.select";
+                encoder.source={1,0,7,0};
+                encoder.mode="relative-2c";
+                encoder.sensitivity=.5;
+                effectMidi.bind(encoder);
+                auto absolute=encoder;
+                absolute.source.number=8;
+                absolute.mode="absolute";
+                effectMidi.bind(absolute);
+                f.effect.setSelectedId(4,dontSendNotification);
+                effectMidi.accept({1,0,7,1});
+                const bool firstHalfHolds=f.effect.getSelectedId()==4;
+                effectMidi.accept({1,0,7,1});
+                const bool fractionalFxEncoder=firstHalfHolds&&f.effect.getSelectedId()==5;
+                effectMidi.accept({1,0,7,1});
+                effectMidi.accept({1,0,8,56});
+                effectMidi.accept({1,0,7,1});
+                const bool directSelectionClearsRemainder=f.effect.getSelectedId()==8;
+                f.effect.setSelectedId(17,dontSendNotification);
+                effectMidi.accept({1,0,7,1});
+                effectMidi.accept({1,0,7,127});
+                const bool reverseHalfHolds=f.effect.getSelectedId()==17;
+                effectMidi.accept({1,0,7,127});
+                const bool reversalAtFxLimit=reverseHalfHolds&&f.effect.getSelectedId()==16;
                 f.assign[0].setToggleState(true,dontSendNotification);f.assign[0].onClick();f.assign[2].setToggleState(true,dontSendNotification);f.assign[2].onClick();bool assignment=!f.assign[4].getToggleState()&&f.assign[0].getToggleState()&&f.assign[2].getToggleState();
                 f.assign[4].setToggleState(true,dontSendNotification);f.assign[4].onClick();for(size_t i=0;i<4;++i)assignment&=!f.assign[i].getToggleState();
                 booth->decks[1].grid.value={128,.25,{},false};booth->decks[1].playbackRate=1.02;f.source.setSelectedId(2,sendNotificationSync);const bool autoTempo=std::abs(f.effectiveBpm()-130.56)<.001;f.source.setSelectedId(1,sendNotificationSync);
@@ -4769,10 +4799,11 @@ public:
                     static_cast<int>(booth->shared->journal.winner("scfx.type")["value"])==0;
                 booth->shared->stop();
                 testTimer->stopTimer();
-                const bool pass=ordered&&assignment&&manual&&autoTempo&&pendingBeatReverted&&
+                const bool pass=ordered&&fractionalFxEncoder&&directSelectionClearsRemainder&&reversalAtFxLimit&&assignment&&manual&&autoTempo&&pendingBeatReverted&&
                     pendingColorReverted&&partialStateWins&&readyEditsApply;
                 Timer::callAfterDelay(400,[this,booth,out,pass,ordered,assignment,manual,autoTempo,
-                    pendingBeatReverted,pendingColorReverted,partialStateWins,readyEditsApply]{booth->stopAudio();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"effectOrderAndWheelBounds",ordered},{"assignmentInterlock",assignment},{"manualBpm",manual},{"automaticTempoFollowsPitch",autoTempo},{"pendingBeatFxKeepsState",pendingBeatReverted},{"pendingColorFxKeepsState",pendingColorReverted},{"partialStateKeepsWinner",partialStateWins},{"readyEditsApply",readyEditsApply}}));if(!pass)setApplicationReturnValue(1);quit();});return;}
+                    fractionalFxEncoder,directSelectionClearsRemainder,reversalAtFxLimit,
+                    pendingBeatReverted,pendingColorReverted,partialStateWins,readyEditsApply]{booth->stopAudio();syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},{"audioDeviceOpened",false},{"effectOrderAndWheelBounds",ordered},{"fractionalFxEncoder",fractionalFxEncoder},{"directSelectionClearsRemainder",directSelectionClearsRemainder},{"reversalAtFxLimit",reversalAtFxLimit},{"assignmentInterlock",assignment},{"manualBpm",manual},{"automaticTempoFollowsPitch",autoTempo},{"pendingBeatFxKeepsState",pendingBeatReverted},{"pendingColorFxKeepsState",pendingColorReverted},{"partialStateKeepsWinner",partialStateWins},{"readyEditsApply",readyEditsApply}}));if(!pass)setApplicationReturnValue(1);quit();});return;}
                 if(Time::getMillisecondCounterHiRes()-started>8000){booth->stopAudio();testTimer->stopTimer();setApplicationReturnValue(1);quit();}};testTimer->startTimer(10);return;
         }
         if(args.size()==2&&args[0]=="--native-fx-audio-test"){
