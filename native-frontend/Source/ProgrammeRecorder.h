@@ -78,14 +78,30 @@ class ProgrammeRecorder {
     enum class Input { closed, prepared, accepting };
     std::atomic<Input> input{Input::closed};
     std::atomic<bool> stopping{false};
-    std::atomic<unsigned> producers{0};
+    std::atomic<unsigned> inputCalls{0};
     std::atomic<uint64_t> epoch{0};
+    struct InputUse {
+        std::atomic<unsigned>& count;
+        explicit InputUse(std::atomic<unsigned>& active):count(active){++count;}
+        ~InputUse(){--count;}
+    };
     std::atomic<juce::int64> accepted{0},written{0},dropped{0},rejected{0};
     std::atomic<int> fault{0};
     void fail(int reason,juce::int64 count=0,bool signalConsumer=true){int expected=0;fault.compare_exchange_strong(expected,reason);dropped+=count;input=Input::closed;stopping=true;if(signalConsumer)wake.signal();}
     void rejectInput(int reason,int count,bool signalConsumer){
         rejected+=count;
         fail(reason,count,signalConsumer);
+    }
+    void failSourceIfCurrent(Input expected, uint64_t generation){
+        // Keep stop/restart from finalizing this generation while a fault is
+        // being reported. Closing input competes with a user's explicit stop.
+        const InputUse use(inputCalls);
+        if(epoch.load()!=generation||!input.compare_exchange_strong(expected,Input::closed))return;
+        fail(4);
+    }
+    void failSource(Input expected){
+        const auto generation=epoch.load();
+        if(input.load()==expected)failSourceIfCurrent(expected,generation);
     }
 public:
     ~ProgrammeRecorder(){stop();}
@@ -107,8 +123,8 @@ public:
             {"error",why},{"sourceInterrupted",code==4},{"takeIncomplete",code!=0},{"lossCountKnown",code==0}});}
     // A broken child/tap source can truncate a valid WAV without losing any
     // already accepted frames. Preserve them, but never report a complete take.
-    void sourceFailed(){if(running())fail(4);}
-    void sourceFailedBeforeInput(){if(input.load()==Input::prepared)fail(4);}
+    void sourceFailed(){failSource(Input::accepting);}
+    void sourceFailedBeforeInput(){failSource(Input::prepared);}
     void start(const juce::File& file,double rate,StartInput admission=StartInput::immediate){
         validateDestination(file.getParentDirectory(),rate);
         if(!startNewFile(file,rate,admission))throw std::runtime_error("Recording destination already exists");
@@ -179,7 +195,7 @@ private:
         accepted=0;written=0;dropped=0;rejected=0;fault=0;stopping=false;++epoch;
         input=admission==StartInput::deferred?Input::prepared:Input::accepting;
         try{disk=std::thread([this,writer=std::move(writer),outputFailed=std::move(outputFailed)]()mutable{juce::int64 flushed=0;try{
-            while(!stopping||producers.load()!=0||fifo.getNumReady()>0){int a=0,n=0,b=0,m=0;fifo.prepareToRead(8192,a,n,b,m);
+            while(!stopping||inputCalls.load()!=0||fifo.getNumReady()>0){int a=0,n=0,b=0,m=0;fifo.prepareToRead(8192,a,n,b,m);
                 if(!n&&!m){wake.wait(20);continue;}
                 bool okay=true;for(const auto [offset,count]:std::array<std::pair<int,int>,2>{{{a,n},{b,m}}})if(count){const float* channels[]{samples.getReadPointer(0,offset),samples.getReadPointer(1,offset)};
                     if(!writer->writeFromFloatArrays(channels,2,count)){okay=false;break;}written+=count;}
@@ -193,8 +209,8 @@ private:
             input=Input::closed;
         });}catch(...){stop();throw;}}
 public:
-    void push(const float* left,const float* right,int count,bool signalConsumer=true){if(count<=0)return;const auto generation=epoch.load();if(!running())return;++producers;
-        struct Release {std::atomic<unsigned>& value;~Release(){--value;}} release{producers};
+    void push(const float* left,const float* right,int count,bool signalConsumer=true){if(count<=0)return;const auto generation=epoch.load();if(!running())return;
+        const InputUse use(inputCalls);
         if(!running()||epoch.load()!=generation)return;
         if(fifo.getFreeSpace()<count){rejectInput(1,count,signalConsumer);return;}
         for(int i=0;i<count;++i)if(!std::isfinite(left[i])||!std::isfinite(right[i])){rejectInput(3,count,signalConsumer);return;}
@@ -205,6 +221,6 @@ public:
     // Close sample admission now; draining/joining remains a disk-worker job.
     // A producer already admitted before this boundary may finish its block.
     void endInput(){input=Input::closed;++epoch;stopping=true;wake.signal();}
-    void stop(){endInput();while(producers.load()!=0)std::this_thread::yield();if(disk.joinable())disk.join();samples.setSize(0,0);}
+    void stop(){endInput();while(inputCalls.load()!=0)std::this_thread::yield();if(disk.joinable())disk.join();samples.setSize(0,0);}
 };
 }
