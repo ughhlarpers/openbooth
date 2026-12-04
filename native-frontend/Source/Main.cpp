@@ -4186,7 +4186,14 @@ public:
             {FileOutputStream png(out.withFileExtension("png"));PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);}
             booth->midiPicker.selectAt(point);const bool noAction=booth->channels[0].hi.getValue()==before&&booth->transportCommands==commands;
             booth->midiPanel->enqueue({1,0,22,100});booth->midiPanel->drain();const auto& bindings=booth->midiPanel->router.bindings;const bool bound=bindings.size()==1&&bindings[0].target=="mx@djm-a9:ch0.eqHi"&&bindings[0].mode=="absolute";
-            const bool learnSilent=booth->channels[0].hi.getValue()==before;booth->midiPanel->enqueue({1,0,22,127});booth->midiPanel->drain();const bool acts=booth->channels[0].hi.getValue()==1;
+            const bool learnSilent=booth->channels[0].hi.getValue()==before;
+            const auto sendEq=[&](int value){booth->midiPanel->enqueue({1,0,22,value});booth->midiPanel->drain();};
+            sendEq(110);
+            const bool learnWaitsForPickup=booth->channels[0].hi.getValue()==before;
+            sendEq(32);
+            const bool learnCrossingIsSilent=booth->channels[0].hi.getValue()==before;
+            sendEq(127);
+            const bool acts=booth->channels[0].hi.getValue()==1;
             booth->midiPanel->pick.onClick();booth->midiPicker.keyPressed(KeyPress(KeyPress::escapeKey));const bool cancel=!booth->midiPicker.isVisible();
             booth->fxOpen=true;booth->fx.setVisible(true);booth->resized();
             {FileOutputStream png(out.getSiblingFile(out.getFileNameWithoutExtension()+"-color-panel.png"));PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);}
@@ -4462,12 +4469,13 @@ public:
                 &&narrowWindow.getWidth()==624&&narrowWindow.getHeight()==440
                 &&largeDisplay.contains(frame.addedTo(regularWindow))
                 &&regularWindow.getWidth()==900&&regularWindow.getHeight()==570;
-            const bool pass=highlighted&&noAction&&bound&&learnSilent&&acts&&cancel&&colorPicker
+            const bool pass=highlighted&&noAction&&bound&&learnSilent&&learnWaitsForPickup&&learnCrossingIsSilent&&acts&&cancel&&colorPicker
                 &&deckBankPicker&&levelPicker&&sizePicker&&autoLoopPicker&&fxNavigation&&jumpPicker&&clearFooter
                 &&midiPanelFits&&midiWindowFits&&compactCapturesPass&&compactFxPicker;
             syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"simulation",true},
                 {"audioDeviceOpened",false},{"midiDeviceOpened",false},{"hoverHighlight",highlighted},
                 {"pickDoesNotChangeControl",noAction},{"mappingLearned",bound},{"learnDoesNotChangeControl",learnSilent},
+                {"learnWaitsForPickup",learnWaitsForPickup},{"learnCrossingIsSilent",learnCrossingIsSilent},
                 {"mappedControlWorks",acts},{"escapeCancels",cancel},{"soundColorPicker",colorPicker},
                 {"deckBankPicker",deckBankPicker},{"channelLevelPicker",levelPicker},{"loopSizePicker",sizePicker},
                 {"autoLoopPicker",autoLoopPicker},{"quantizedLoopCatch",caught},{"loopResize",resized},{"loopExit",exited},
