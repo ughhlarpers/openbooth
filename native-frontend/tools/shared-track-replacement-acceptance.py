@@ -185,6 +185,30 @@ def main():
             assert all(row["gridBpm"] == 134 and row["cueBank"][0]["comment"] == "Library selection"
                        for row in library_replacement.values())
 
+            on_air_selection = "fixture-on-air-selection"
+            prior_preflights = deck(guest)["preflightStarts"]
+            guest.batch(
+                dict(t="library-resolve", root=root, map={"2": dict(contentId=on_air_selection,
+                     preparation=dict(prepared("Cancelled library selection", 120), audio=str(original)))}),
+                dict(t="library-hold"),
+                dict(t="library-load", deck=0, root=root, id=2, contentId=on_air_selection),
+            )
+            wait_for(lambda: deck(guest)["preflightStarts"] == prior_preflights + 1 and
+                     "Resolving library selection" in guest.report()["message"], "library replacement lookup held")
+            host.command(t="play", deck=0)
+            wait_for(lambda: playback(True), "both decks start during library lookup")
+            before_release = {booth.name: booth.report()["recordingReport"]["acceptedFrames"] for booth in booths}
+            guest.command(t="library-release")
+            message = "Replacement cancelled because the deck is in use"
+            wait_for(lambda: message in guest.report()["message"], "library replacement cancellation shown")
+            wait_for(lambda: all(booth.report()["recordingReport"]["acceptedFrames"] > before_release[booth.name]
+                                 for booth in booths), "recording advances after library cancellation")
+            after_release = snapshot()
+            assert after_release == library_replacement and playback(True)
+            checks["remotePlayDuringLibraryLookup"] = {"message": message, "after": after_release}
+            host.command(t="play", deck=0)
+            wait_for(lambda: playback(False), "both decks paused after library cancellation")
+
             guest.command(t="load", deck=0, source=str(exit_candidate))
             wait_for(lambda: "Preparing replacement" in guest.report()["message"], "leave candidate staged")
             guest.command(t="leave-room")
