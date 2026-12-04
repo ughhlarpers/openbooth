@@ -20,6 +20,7 @@ import wave
 
 
 PUBLIC_SERVICE = "https://rooms.alexspi.nz"
+PROGRAMME_RMS_FLOOR = .0001
 
 
 def room_code(value):
@@ -75,6 +76,12 @@ def fixture(path, seconds=16):
         kick = 0.6 * math.exp(-(t % 0.5) * 35) * math.sin(2 * math.pi * 100 * t)
         samples.extend(int(24000 * (kick + 0.06 * math.sin(2 * math.pi * hz * t)))
                        for hz in (440, 660))
+    # Give each rehearsal its own audio identity without adding a separate ID
+    # to the room protocol or exposing the room code in the result.
+    for index, byte in enumerate(secrets.token_bytes(16)):
+        for bit in range(8):
+            at = index * 8 + bit
+            samples[at] = (samples[at] & ~1) | ((byte >> bit) & 1)
     if sys.byteorder != "little":
         samples.byteswap()
     with wave.open(str(path), "wb") as output:
@@ -84,41 +91,55 @@ def fixture(path, seconds=16):
 
 
 def wav_evidence(path, report, continuous_span=None, reconnect_span=None):
+    length = path.stat().st_size
+    rate = None
+    samples = None
     with path.open("rb") as wav:
         header = wav.read(12)
-        assert header[:4] == b"RIFF" and header[8:] == b"WAVE"
-        while chunk := wav.read(8):
+        assert len(header) == 12 and header[:4] == b"RIFF" and header[8:] == b"WAVE"
+        assert struct.unpack_from("<I", header, 4)[0] == length - 8, "WAV was not finalized"
+        while wav.tell() < length:
+            chunk = wav.read(8)
+            assert len(chunk) == 8, "Incomplete WAV chunk header"
             kind, size = struct.unpack("<4sI", chunk)
+            end = wav.tell() + size + (size & 1)
+            assert end <= length, "WAV chunk extends past the file"
             if kind == b"fmt ":
+                assert rate is None and size >= 16, "Invalid WAV format chunk"
                 tag, channels, rate, _, align, bits = struct.unpack("<HHIIHH", wav.read(16))
-                assert (tag, channels, align, bits) == (3, 2, 8, 32)
-                wav.seek(size - 16 + (size & 1), 1)
+                assert (tag, channels, align, bits) == (3, 2, 8, 32) and rate >= 100
             elif kind == b"data":
+                assert samples is None and size > 0 and size % 8 == 0, "Incomplete stereo PCM frames"
                 samples = array.array("f")
                 samples.fromfile(wav, size // 4)
-                break
-            else:
-                wav.seek(size + (size & 1), 1)
+            wav.seek(end)
+    assert rate is not None and samples is not None, "WAV is missing format or PCM data"
     if sys.byteorder != "little":
         samples.byteswap()
     frames = len(samples) // 2
     rms = math.sqrt(sum(value * value for value in samples) / len(samples))
-    assert math.isfinite(rms) and rms > 0.0001
-    assert report["status"] == "PASS" and report["droppedFrames"] == 0
+    assert math.isfinite(rms) and rms > PROGRAMME_RMS_FLOOR
+    assert report["status"] == "PASS" and report["droppedFrames"] == report["rejectedFrames"] == 0
+    assert report["takeIncomplete"] is False and report["lossCountKnown"] is True
     assert report["acceptedFrames"] == report["writtenFrames"] == frames
-    results = {"frames": frames, "rate": rate, "rms": rms, "droppedFrames": 0}
+    results = {"frames": frames, "rate": rate, "rms": rms, "droppedFrames": 0, "rejectedFrames": 0}
     for key, span in (("continuousSpan", continuous_span), ("reconnectSpan", reconnect_span)):
         if span is None:
             continue
         start, end = span
-        window = rate // 5
+        window = rate // 100
         assert 0 <= start < end <= frames and end - start >= window, key
-        minimum_rms = min(
-            math.sqrt(sum(v * v for v in samples[2 * at:2 * (at + window)]) / (2 * window))
-            for at in range(start, end - window + 1, window)
-        )
-        assert minimum_rms > 0.0001, f"Silent 200 ms programme window in {key}"
-        results[key] = {"frames": end - start, "minimumWindowRms": minimum_rms}
+        offsets = list(range(start, end - window + 1, window))
+        if offsets[-1] != end - window:
+            offsets.append(end - window)  # Include the trailing frames at full window length.
+        channel_rms = [
+            min(math.sqrt(math.fsum(v * v for v in samples[2 * at + channel:2 * (at + window):2])
+                          / window) for at in offsets)
+            for channel in range(2)
+        ]
+        assert min(channel_rms) > PROGRAMME_RMS_FLOOR, f"Low-energy 10 ms programme window in {key}: {channel_rms}"
+        results[key] = {"frames": end - start, "windowFrames": window, "windows": len(offsets),
+                        "minimumChannelRms": channel_rms}
     return results
 
 
@@ -369,6 +390,20 @@ def alignment_differences(host_samples, guest_samples):
     return differences
 
 
+def required_programme_span(report, key):
+    programme = report["programme"]
+    span = programme.get(key, {})
+    window = programme["rate"] // 100
+    frames = span.get("frames", 0)
+    channels = span.get("minimumChannelRms", [])
+    assert (window > 0 and frames >= window and span.get("windowFrames") == window
+            and span.get("windows") == (frames + window - 1) // window
+            and len(channels) == 2
+            and all(math.isfinite(level) and level > PROGRAMME_RMS_FLOOR for level in channels)), (
+        f"{report['role']} is missing 10 ms stereo programme evidence for {key}")
+    return span
+
+
 def compare(host_path, guest_path, out, expect_recovery=False, expect_succession=False, expect_exe=None,
             expected_endpoint_sha256=None):
     host, guest = read(host_path), read(guest_path)
@@ -389,7 +424,8 @@ def compare(host_path, guest_path, out, expect_recovery=False, expect_succession
     if expect_recovery:
         assert host.get("recovery") and guest.get("recovery"), "Both clients must exercise recovery"
     if host.get("recovery") or guest.get("recovery"):
-        h, g = host["recovery"], guest["recovery"]
+        h, g = host.get("recovery"), guest.get("recovery")
+        assert h and g, "Both clients must exercise recovery"
         assert h["guestIsAuthority"] and g["guestIsAuthority"] and h["sharedFader"] == g["sharedFader"]
         recovered = alignment_differences(h["samples"], g["samples"])
         routes = {role: sorted({row.get("carrier", "unreported") for row in r["samples"]})
@@ -397,13 +433,12 @@ def compare(host_path, guest_path, out, expect_recovery=False, expect_succession
         recovery = {"reconnectMs": g["reconnectMs"], "matchedSamples": len(recovered),
                     "maxNativeDifferenceMs": max(recovered), "differencesMs": recovered,
                     "carriers": routes, "directThroughoutSampleWindow": all(v == ["direct"] for v in routes.values())}
-        recovery["programme"] = {role: report["programme"]["reconnectSpan"]
-                                 for role, report in (("host", host), ("guest", guest))
-                                 if "reconnectSpan" in report["programme"]}
+        recovery["programme"] = {role: required_programme_span(report, "reconnectSpan")
+                                 for role, report in (("host", host), ("guest", guest))}
     succession = None
     if expect_succession or host.get("succession") or guest.get("succession"):
         assert host["succession"]["isolatedAuthority"] and guest["succession"]["authorityDisconnected"]
-        succession = {**host["succession"], "programme": host["programme"]["continuousSpan"]}
+        succession = {**host["succession"], "programme": required_programme_span(host, "continuousSpan")}
     carrier_issues = {role: report.get("carrierIssues", []) for role, report in (("host", host), ("guest", guest))}
     alignment_passed = max(differences) <= 50 and (recovery is None or recovery["maxNativeDifferenceMs"] <= 50)
     carrier_passed = not any(carrier_issues.values())
