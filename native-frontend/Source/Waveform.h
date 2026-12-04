@@ -34,6 +34,7 @@ inline std::array<float, 3> waveColumn(const std::vector<unsigned char>& data,
 class Waveform final : public juce::Component, public juce::SettableTooltipClient {
     std::vector<unsigned char> bands;
     std::vector<unsigned char> rgb;
+    bool preferImportedRgb=false;
 public:
     size_t bandBytes()const{return bands.size();}
     size_t rgbBytes()const{return rgb.size();}
@@ -49,7 +50,7 @@ public:
     float gestureStartX=0;
     Waveform(){setWantsKeyboardFocus(true);setTooltip("Scroll to zoom. Drag to scratch or edit the grid; Shift-drag for fine movement.");}
     double duration = 0, position = 0, bpm = 0, firstBeat = 0;
-    static constexpr auto dropHint = "Drop a track here or open Browse";
+    static constexpr auto dropHint = "Drop a track here or open Library";
     juce::String status = dropHint;
     // Invalidate through these methods when replacing analysis data. Overlays
     // remain live and are deliberately outside the cached waveform layer.
@@ -124,7 +125,8 @@ public:
         repaint();
     }
     std::function<void(double,double)> frameObserved;
-    void refreshAppearance(){waveRaster={};repaint();}
+    void refreshAppearance(bool prefersRgb=false){preferImportedRgb=prefersRgb;waveRaster={};repaint();}
+    bool usesImportedRgb()const noexcept{return !rgb.empty()&&(preferImportedRgb||bands.empty());}
     void paint(juce::Graphics& g) override {
         struct PaintObservation {std::function<void(double,double)>& callback;double began;~PaintObservation(){if(callback)callback(began,juce::Time::getMillisecondCounterHiRes());}};
         PaintObservation observed{frameObserved,frameObserved?juce::Time::getMillisecondCounterHiRes():0.};
@@ -242,7 +244,7 @@ private:
     void drawWaveLayer(juce::Graphics& g,double span,double start,int width,int stride){
         const float amplitude = getHeight() * .47f;
         std::array<juce::Path, 7> paths;
-        if(bands.empty()){
+        if(usesImportedRgb()){
             const auto tintId=themeColourId(ThemeRole::importedWaveTint);
             const auto& look=getLookAndFeel();
             const auto tint=look.isColourSpecified(tintId)?look.findColour(tintId):juce::Colours::transparentBlack;

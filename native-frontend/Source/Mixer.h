@@ -160,8 +160,9 @@ public:
     }
     void resized() override {
         auto row=getLocalBounds().reduced(2,1);
-        for(auto& route:routes)route.setBounds(row.removeFromLeft(67).reduced(1,0));
-        label.setBounds(row.removeFromLeft(53));
+        const int routeWidth=juce::jlimit(38,67,(row.getWidth()-124)/4);
+        for(auto& route:routes)route.setBounds(row.removeFromLeft(routeWidth).reduced(1,0));
+        label.setBounds(row.removeFromLeft(row.getWidth()>=166?53:0));
         curve.setBounds(row.removeFromRight(70).reduced(1,0));
         position.setBounds(row.reduced(5,0));
     }

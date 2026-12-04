@@ -1220,7 +1220,7 @@ public:
     bool recordingResultFileAvailable=false;
     double recordingRate=0;
     var lastRecordingReport;
-    TextButton libraryButton{"BROWSE"},audioButton{"Enable audio"},layoutButton{"4 DECKS"};
+    TextButton libraryButton{"LIBRARY"},audioButton{"Enable audio"},layoutButton{"4 DECKS"};
     ComboBox deckPair;
     Label audioSummary;
     ComboBox deckFocus;
@@ -3059,8 +3059,9 @@ public:
             decks[i].masterButton.setColour(TextButton::textColourOnId,masterColor.contrasting());
             decks[i].refreshTrackDetails();
             decks[i].refreshHot();
-            decks[i].wave.refreshAppearance();
-            decks[i].overview.refreshAppearance();
+            const bool preferRgb=appearance.preferImportedRgb[appearance.light?1:0];
+            decks[i].wave.refreshAppearance(preferRgb);
+            decks[i].overview.refreshAppearance(preferRgb);
         }
         fx.setAccent(skin.accent);
         sendLookAndFeelChange();
@@ -3180,6 +3181,7 @@ public:
             };
             panel.clearTheme=[this]{
                 appearance.active()={};
+                appearance.preferImportedRgb[appearance.light?1:0]=false;
                 if(viewPreferences.accent)applyViewCommand(30);
                 appearanceChanged();
             };
@@ -3364,8 +3366,7 @@ public:
             action(deckPair,98);
             deckPair.setSelectedId(focused/2+1,dontSendNotification);
         }else deckPair.setBounds({});
-        libraryButton.setBounds(ribbon.removeFromLeft(68).reduced(2,1));
-        ribbon.removeFromLeft(4);
+
         const auto rotaryCell=[&ribbon,tiny](Label& label,Slider& knob,int width){
             auto cell=ribbon.removeFromLeft(tiny?39:28+width);
             if(tiny){
@@ -3390,12 +3391,16 @@ public:
             area.removeFromTop(4);
         }
         auto footer=area.removeFromBottom(26);
+        const auto librarySlot=footer.withSizeKeepingCentre(jmin(108,footer.getWidth()),footer.getHeight());
+        auto leftFooter=footer.removeFromLeft(librarySlot.getX()-footer.getX());
+        footer.removeFromLeft(librarySlot.getWidth());
+        libraryButton.setBounds(librarySlot.reduced(3,2));
+        midiPicker.instructionBounds=leftFooter;
+        audioSummary.setBounds(leftFooter.removeFromLeft(jmin(148,leftFooter.getWidth()/3)).reduced(3,0));
+        roomState.setBounds(leftFooter.removeFromRight(jmin(115,leftFooter.getWidth()/3)).reduced(3,0));
+        status.setBounds(leftFooter.reduced(4,0));
         if constexpr(syzygy::EngineFileHost::sourceOnly)
-            crossfader.setBounds(footer.removeFromRight(480));
-        midiPicker.instructionBounds=footer;
-        audioSummary.setBounds(footer.removeFromLeft(jmin(148,footer.getWidth()/3)).reduced(3,0));
-        roomState.setBounds(footer.removeFromRight(jmin(115,footer.getWidth()/3)).reduced(3,0));
-        status.setBounds(footer.reduced(4,0));
+            crossfader.setBounds(footer.removeFromRight(jmin(480,footer.getWidth())));
         libraryButton.setToggleState(libraryOpen&&!libraryNeedsDeckFocus(),dontSendNotification);
         const bool gridEditing=std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
         const bool compactBooth=!singleDeck&&!pairDecks&&getHeight()<740;
@@ -5921,6 +5926,12 @@ public:
                 booth->libraryOpen=library;booth->fxOpen=effects;booth->fx.setVisible(effects);booth->singleDeck=single;booth->focused=0;booth->decks[0].gridOpen=grid;booth->decks[0].grid.setVisible(grid);booth->setSize(size.x,size.y);booth->resized();for(auto& d:booth->decks)d.resized();
                 const std::array<Component*,7> toolbar{&booth->heading,&booth->settingsButton,&booth->recordButton,&booth->fxButton,&booth->layoutButton,&booth->libraryButton,&booth->audioSummary};
                 bool valid=true;for(size_t i=0;i<toolbar.size();++i){valid&=booth->getLocalBounds().contains(toolbar[i]->getBounds())&&!toolbar[i]->getBounds().isEmpty();for(size_t j=i+1;j<toolbar.size();++j)valid&=!toolbar[i]->getBounds().intersects(toolbar[j]->getBounds());}
+                const auto libraryBounds=booth->libraryButton.getBounds();
+                valid&=booth->libraryButton.getButtonText()=="LIBRARY"
+                    &&std::abs(libraryBounds.getCentreX()-size.x/2)<=1
+                    &&libraryBounds.getBottom()>=size.y-8
+                    &&!libraryBounds.intersects(booth->crossfader.getBounds())
+                    &&booth->crossfader.position.getWidth()>20;
                 const auto focusBounds=booth->deckFocus.getBounds();
                 valid&=booth->deckFocus.isVisible()==single;
                 if(single){
@@ -6432,6 +6443,49 @@ public:
             appearancePanel.waveforms.onChange();
             themesPass&=syzygy::themeColour(*booth,Theme::waveMid)==previousWaveMid
                 &&syzygy::themeColour(*booth,Theme::importedWaveTint).isTransparent();
+            booth->applyNamedTheme(importedTheme);
+            // Show every palette against the same track data and layout.
+            booth->setSize(1440,900);
+            booth->libraryOpen=true;
+            booth->resized();
+            const auto gallery=out.getSiblingFile("gallery");
+            gallery.createDirectory();
+            const auto captureGallery=[&](const String& prefix,const String& name){
+                const auto filename=prefix+name.toLowerCase().replaceCharacter(' ','-')+".png";
+                FileOutputStream png(gallery.getChildFile(filename));
+                return PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
+            };
+            for(size_t i=0;i<syzygy::themePresets.size();++i){
+                const auto preset=syzygy::makeThemePreset(i);
+                booth->applyNamedTheme(preset);
+                themesPass&=captureGallery("theme-",preset.name);
+            }
+            std::vector<unsigned char> rgbFixture;
+            rgbFixture.reserve(signal.size()*2/3);
+            for(size_t i=0;i<signal.size()/3;++i){
+                const int n=static_cast<int>(i%180);
+                const int red=(n/24)%8,green=(n/14)%8,blue=(n/9)%8;
+                const unsigned word=(red<<13)|(green<<10)|(blue<<7)|((3+n%26)<<2);
+                rgbFixture.push_back(static_cast<unsigned char>(word>>8));
+                rgbFixture.push_back(static_cast<unsigned char>(word));
+            }
+            for(auto& item:booth->decks){
+                item.wave.setWaveData(signal,rgbFixture,60);
+                item.overview.setWaveData(signal,rgbFixture,60);
+            }
+            booth->applyNamedTheme(syzygy::makeThemePreset(0));
+            for(size_t i=0;i<syzygy::waveformPresets.size();++i){
+                const auto& preset=syzygy::waveformPresets[i];
+                syzygy::applyWaveformPreset(booth->appearance,i);
+                booth->applyAppearance();
+                themesPass&=deck.wave.usesImportedRgb()==preset.preferImportedRgb
+                    &&deck.overview.usesImportedRgb()==preset.preferImportedRgb
+                    &&captureGallery("wave-",preset.name);
+            }
+            auto exportedRgb=booth->currentTheme("RGB release fixture");
+            syzygy::applyWaveformPreset(exportedRgb.appearance,6);
+            syzygy::writeTheme(themePath,exportedRgb);
+            themesPass&=syzygy::readTheme(themePath).appearance.preferImportedRgb[0];
             booth->applyNamedTheme(importedTheme);
             const auto invalidTheme=out.getSiblingFile("invalid.openbooththeme");
             invalidTheme.replaceWithText("{\"format\":\"openbooth-theme\",\"version\":2}");

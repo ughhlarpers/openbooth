@@ -63,6 +63,7 @@ struct BoothAppearance {
     using Overrides=std::array<juce::uint32,themeSwatches.size()>;
     bool light=false;
     std::array<Overrides,2> overrides{};
+    std::array<bool,2> preferImportedRgb{};
     Overrides& active() noexcept { return overrides[light?1:0]; }
     const Overrides& active() const noexcept { return overrides[light?1:0]; }
     juce::Colour colour(ThemeRole role) const {
@@ -84,6 +85,10 @@ inline BoothAppearance readBoothAppearance(const juce::File& file) {
         const auto data=readJson(file);
         if(!data["version"].isInt()||static_cast<int>(data["version"])!=1)return appearance;
         appearance.light=data["light"].isBool()&&static_cast<bool>(data["light"]);
+        for(size_t mode=0;mode<appearance.preferImportedRgb.size();++mode){
+            const auto value=data[mode==0?"darkPrefersRgb":"lightPrefersRgb"];
+            appearance.preferImportedRgb[mode]=value.isBool()&&static_cast<bool>(value);
+        }
         for(size_t mode=0;mode<appearance.overrides.size();++mode){
             const auto modeColours=data[mode==0?"darkColors":"lightColors"];
             if(const auto* colours=modeColours.getArray())
@@ -107,7 +112,8 @@ inline void saveBoothAppearance(const juce::File& file,const BoothAppearance& ap
     if(file.getParentDirectory().createDirectory().failed())throw std::runtime_error("Cannot create the Appearance settings folder");
     juce::TemporaryFile staged(file);
     writeJson(staged.getFile(),object({{"version",1},{"light",appearance.light},
-        {"darkColors",encodePalette(appearance.overrides[0])},{"lightColors",encodePalette(appearance.overrides[1])}}));
+        {"darkColors",encodePalette(appearance.overrides[0])},{"lightColors",encodePalette(appearance.overrides[1])},
+        {"darkPrefersRgb",appearance.preferImportedRgb[0]},{"lightPrefersRgb",appearance.preferImportedRgb[1]}}));
     if(!staged.overwriteTargetFileWithTemporary())throw std::runtime_error("Cannot save Appearance settings");
 }
 }

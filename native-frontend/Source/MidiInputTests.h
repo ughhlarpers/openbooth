@@ -397,6 +397,25 @@ struct MidiInputTests {
         send("right",{0,1,101,127});
         check("Imported binding works on the same connected MIDI input",a.cueHeld&&a.playing);
         send("right",{0,1,101,0});
+        const auto portable=panel.controllerPreset("mixer");
+        MidiRouter presetCheck;
+        presetCheck.load(portable);
+        check("Portable controller export strips local input IDs and retains the chosen controller",
+              portable["format"].toString()=="openbooth-controller-v1"&&presetCheck.bindings.size()==1
+              &&presetCheck.bindings[0].inputId.isEmpty()&&presetCheck.bindings[0].source.number==59);
+        const auto portableFile=profile.getSiblingFile("test-controller-preset.json");
+        writeJson(portableFile,portable);
+        const auto previousCount=panel.router.bindings.size();
+        panel.importControllerPreset(readJson(portableFile),"right");
+        check("Portable controller import appends mappings to the new input",
+              panel.router.bindings.size()==previousCount+1&&panel.router.bindings.back().inputId=="right"
+              &&panel.router.bindings.back().target=="control:master.gain");
+        const auto afterPortable=profile.loadFileAsString();
+        bool conflictRejected=false;
+        try{panel.importControllerPreset(portable,"right");}catch(const std::exception&){conflictRejected=true;}
+        check("Conflicting portable import leaves the active and saved mappings unchanged",
+              conflictRejected&&panel.router.bindings.size()==previousCount+1&&profile.loadFileAsString()==afterPortable);
+
     }
 
     template<class Booth>
