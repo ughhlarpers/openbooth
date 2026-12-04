@@ -5,7 +5,7 @@ body:
     id: goal
     attributes:
       label: Goal and scope
-      description: Describe the problem, the part of Syzygy this touches, and how to tell when it is done.
+      description: Describe the problem, the part of OpenBooth this touches, and how to tell when it is done.
     validations:
       required: true
   - type: textarea
