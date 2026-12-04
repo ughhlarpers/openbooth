@@ -6,14 +6,12 @@ APP = "Syzygy Native Preview.app/"
 MANIFEST = APP + "Contents/Resources/build-evidence.json"
 
 
-def verifier(archive, arch):
-    proc = subprocess.run([sys.executable, str(VERIFY), "--archive", str(archive),
-                           "--arch", arch], capture_output=True, text=True)
+def run(archive, arch, expected_commit):
+    command = [sys.executable, str(VERIFY), "--archive", str(archive), "--arch", arch]
+    if expected_commit:
+        command.extend(["--expect-source-commit", expected_commit])
+    proc = subprocess.run(command, capture_output=True, text=True)
     return proc.returncode, proc.stdout + proc.stderr
-
-
-def run(archive, arch):
-    return verifier(archive, arch)
 
 
 def rewrite(source, target, mutate):
@@ -63,6 +61,7 @@ def main():
     parser.add_argument("--fixture", type=pathlib.Path, required=True)
     parser.add_argument("--arch", choices=("arm64", "x86_64"), required=True)
     parser.add_argument("--out", type=pathlib.Path)
+    parser.add_argument("--expect-source-commit")
     args = parser.parse_args()
     arch = args.arch
     rtc = "darwin-arm64" if arch == "arm64" else "darwin-x64"
@@ -72,13 +71,13 @@ def main():
     result = {"status": "FAIL", "fixture": str(args.fixture), "arch": arch, "cases": {}}
     with tempfile.TemporaryDirectory(prefix="SyzygyMacArchive-") as scratch:
         scratch = pathlib.Path(scratch)
-        code, output = run(args.fixture, arch)
+        code, output = run(args.fixture, arch, args.expect_source_commit)
         assert code == 0, "fixture must pass the verifier first: " + output
 
         def case(name, mutate, expected):
             path = scratch / (name + ".zip")
             rewrite(args.fixture, path, mutate)
-            rc, text = run(path, arch)
+            rc, text = run(path, arch, args.expect_source_commit)
             assert rc != 0, name + " unexpectedly passed"
             assert expected in text, name + " failed for the wrong reason: " + text[-800:]
             result["cases"][name] = {"status": "PASS", "matched": expected}
@@ -94,6 +93,16 @@ def main():
                 manifest["files"] = {}
             edit_manifest(entries, arch, mutate)
         case("empty-manifest", empty_manifest, "required file missing from manifest")
+
+        if args.expect_source_commit:
+            def missing_commit(entries):
+                edit_manifest(entries, arch, lambda manifest, _: manifest.pop("sourceCommit"))
+            case("missing-source-commit", missing_commit, "archive source commit differs")
+
+            def different_commit(entries):
+                other = ("1" if args.expect_source_commit[0] == "0" else "0") + args.expect_source_commit[1:]
+                edit_manifest(entries, arch, lambda manifest, _: manifest.update(sourceCommit=other))
+            case("different-source-commit", different_commit, "archive source commit differs")
 
         def omitted_helper(entries):
             def mutate(manifest, _arch):

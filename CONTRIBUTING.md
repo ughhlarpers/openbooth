@@ -60,6 +60,8 @@ python3 native-frontend/tools/room-transport-acceptance.py \
 
 The builder prints the development app path. `--node-license` must be the `LICENSE` from the same Node distribution as `--node`; the builder rejects a license outside that distribution. Node lives beside the app executable and the JavaScript workers live in the bundle's Resources directory. The first macOS build retrieves and verifies the pinned direct-peer add-on for the bundled Node architecture, then caches the archive in the build directory. Rooms use the authenticated relay if direct connections are unavailable. Developer ID signing, notarization, and physical audio and MIDI checks remain separate.
 
+Use the [macOS acceptance runbook](native-frontend/docs/MACOS-ACCEPTANCE-RUNBOOK.md) to verify a candidate against its build-run commit and record the launch, hardware, and mixed-platform results.
+
 Test with an isolated profile and synthetic audio. Report whether you used loopback, simulation, or physical devices. For performance changes, compare the baseline and candidate under the same load. Keep credentials, user profiles, real recordings, and private test evidence off GitHub.
 
 ## Send a change
