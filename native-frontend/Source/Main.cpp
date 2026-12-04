@@ -419,8 +419,8 @@ public:
         for(size_t i=0;i<syzygy::themeSwatches.size();++i){
             const auto role=static_cast<R>(i);
             const auto id=syzygy::themeColourId(role);
-            const bool cue=role>=R::cueA&&role<=R::cueH;
-            if(cue&&!appearance.active()[i])setColour(id,Colours::transparentBlack);
+            const bool importedTint=role==R::importedWaveTint||(role>=R::cueA&&role<=R::cueH);
+            if(importedTint&&!appearance.active()[i])setColour(id,Colours::transparentBlack);
             else setColour(id,c(role));
         }
         accent=c(R::accent);
@@ -1125,6 +1125,7 @@ public:
     TextButton settingsButton{"Settings"};
     std::unique_ptr<syzygy::AppearanceWindow> appearanceWindow;
     syzygy::BoothAppearance appearance;
+    std::unique_ptr<FileChooser> themeChooser;
     CallbackTimer appearanceSaveTimer;
     std::unique_ptr<syzygy::ProgrammeOutputWindow> programmeWindow;
     syzygy::WavePaintStats wavePaints;
@@ -1582,6 +1583,7 @@ public:
     ~Booth() override {
         PopupMenu::dismissAllActiveMenus();
         if(appearanceSaveTimer.isTimerRunning()){appearanceSaveTimer.stopTimer();saveAppearance();}
+        themeChooser.reset();
         appearanceWindow.reset();
         cancelRoomEntry();
         libraryWatch.stopTimer();
@@ -3038,14 +3040,7 @@ public:
         refreshLibraryKey();
     }
     syzygy::BoothAppearance effectiveAppearance() const {
-        auto effective=appearance;
-        auto& accent=effective.active()[static_cast<size_t>(syzygy::ThemeRole::accent)];
-        if(!accent&&viewPreferences.accent>0){
-            constexpr std::array<juce::uint32,3> dark{0xff70bdff,0xffffbe75,0xffd8afff};
-            constexpr std::array<juce::uint32,3> light{0xff175b93,0xff934a15,0xff673f98};
-            accent=(effective.light?light:dark)[static_cast<size_t>(viewPreferences.accent-1)];
-        }
-        return effective;
+        return currentTheme({}).appearance;
     }
     void applyAppearance(){
         using R=syzygy::ThemeRole;
@@ -3093,6 +3088,60 @@ public:
         applyAppearance();
         appearanceSaveTimer.startTimer(220);
     }
+    syzygy::NamedTheme currentTheme(const String& name) const {
+        auto snapshot=appearance;
+        // Capture the legacy View accent in both modes when sharing a theme.
+        if(viewPreferences.accent>0){
+            constexpr std::array<juce::uint32,3> dark{0xff70bdff,0xffffbe75,0xffd8afff};
+            constexpr std::array<juce::uint32,3> light{0xff175b93,0xff934a15,0xff673f98};
+            const auto index=static_cast<size_t>(viewPreferences.accent-1);
+            auto& a=snapshot.overrides[0][static_cast<size_t>(syzygy::ThemeRole::accent)];
+            auto& b=snapshot.overrides[1][static_cast<size_t>(syzygy::ThemeRole::accent)];
+            if(!a)a=dark[index];
+            if(!b)b=light[index];
+        }
+        return {name,snapshot};
+    }
+    void applyNamedTheme(const syzygy::NamedTheme& theme){
+        appearance=theme.appearance;
+        if(viewPreferences.accent)applyViewCommand(30);
+        appearanceChanged();
+    }
+    void chooseThemeFile(bool exporting){
+        if(!appearanceWindow)return;
+        auto& panel=*appearanceWindow->panel;
+        auto name=panel.name.getText().trim();
+        if(name.isEmpty())name="OpenBooth Theme";
+        const auto snapshot=currentTheme(name);
+        const auto start=File::getSpecialLocation(File::userDocumentsDirectory);
+        const auto suggested=File::createLegalFileName(name)+".openbooththeme";
+        themeChooser=std::make_unique<FileChooser>(exporting?"Export OpenBooth theme":"Import OpenBooth theme",
+            exporting?start.getChildFile(suggested):start,"*.openbooththeme");
+        themeChooser->launchAsync(FileBrowserComponent::canSelectFiles
+            |(exporting?(FileBrowserComponent::saveMode|FileBrowserComponent::warnAboutOverwriting):FileBrowserComponent::openMode),
+            [safe=SafePointer<Booth>(this),exporting,snapshot](const FileChooser& chooser){
+                if(!safe||!safe->appearanceWindow)return;
+                const auto path=chooser.getResult();
+                if(path==File{})return;
+                auto& panel=*safe->appearanceWindow->panel;
+                try{
+                    if(exporting){
+                        // The chooser carries the extension filter and overwrite confirmation.
+                        syzygy::writeTheme(path,snapshot);
+                        panel.status.setText("Exported "+path.getFileName(),dontSendNotification);
+                    }else{
+                        const auto imported=syzygy::readTheme(path);
+                        syzygy::saveNamedTheme(imported);
+                        safe->applyNamedTheme(imported);
+                        panel.reloadThemes();
+                        panel.name.setText(imported.name,false);
+                        panel.status.setText("Imported "+imported.name,dontSendNotification);
+                    }
+                }catch(const std::exception& e){
+                    panel.status.setText(String(e.what()),dontSendNotification);
+                }
+            });
+    }
     void showAppearance(){
         if(!appearanceWindow){
             appearanceWindow=std::make_unique<syzygy::AppearanceWindow>();
@@ -3101,6 +3150,24 @@ public:
             panel.switchMode=[this](bool light){
                 if(appearance.light!=light){appearance.light=light;appearanceChanged();}
             };
+            panel.selectTheme=[this](const syzygy::NamedTheme& theme){applyNamedTheme(theme);};
+            panel.selectWaveform=[this](size_t index){
+                syzygy::applyWaveformPreset(appearance,index);
+                appearanceChanged();
+            };
+            panel.saveTheme=[this]{
+                auto& editor=*appearanceWindow->panel;
+                try{
+                    const auto theme=currentTheme(syzygy::validatedThemeName(editor.name.getText()));
+                    syzygy::saveNamedTheme(theme);
+                    editor.reloadThemes();
+                    editor.status.setText("Saved "+theme.name,dontSendNotification);
+                }catch(const std::exception& e){
+                    editor.status.setText(String(e.what()),dontSendNotification);
+                }
+            };
+            panel.importTheme=[this]{chooseThemeFile(false);};
+            panel.exportTheme=[this]{chooseThemeFile(true);};
             panel.currentColour=[this](syzygy::ThemeRole role){return effectiveAppearance().colour(role);};
             panel.editColour=[this](syzygy::ThemeRole role,Colour colour){
                 appearance.active()[static_cast<size_t>(role)]=colour.getARGB();
@@ -6326,8 +6393,62 @@ public:
                 FileOutputStream png(out.getSiblingFile("dark-appearance.png"));
                 PNGImageFormat().writeImageToStream(appearancePanel.createComponentSnapshot(appearancePanel.getLocalBounds()),png);
             }
+            const auto originalAppearance=booth->appearance;
+            const int originalAccent=booth->viewPreferences.accent;
+            const auto themePath=out.getSiblingFile("round-trip.openbooththeme");
+            bool themesPass=appearancePanel.themes.getNumItems()>=9;
+            for(size_t i=0;i<syzygy::themePresets.size();++i){
+                appearancePanel.themes.setSelectedId(static_cast<int>(i)+1,dontSendNotification);
+                appearancePanel.themes.onChange();
+                const auto preset=syzygy::makeThemePreset(i);
+                themesPass&=booth->appearance.light==preset.appearance.light
+                    &&booth->appearance.overrides==preset.appearance.overrides;
+            }
+            appearancePanel.themes.setSelectedId(4,dontSendNotification);
+            appearancePanel.themes.onChange();
+            appearancePanel.name.setText("Booth fixture",false);
+            appearancePanel.save.onClick();
+            const auto savedThemes=syzygy::loadSavedThemes();
+            themesPass&=savedThemes.size()==1&&savedThemes.front().name=="Booth fixture"
+                &&appearancePanel.themes.getNumItems()==static_cast<int>(syzygy::themePresets.size()+1);
+            const auto deckColourBefore=syzygy::themeColour(*booth,Theme::deckA);
+            const auto previousWaveMid=syzygy::themeColour(*booth,Theme::waveMid);
+            const auto lightPaletteBefore=booth->appearance.overrides[1];
+            appearancePanel.waveforms.setSelectedId(3,dontSendNotification);
+            appearancePanel.waveforms.onChange();
+            themesPass&=syzygy::themeColour(*booth,Theme::waveMid)!=previousWaveMid
+                &&syzygy::themeColour(*booth,Theme::deckA)==deckColourBefore
+                &&!syzygy::themeColour(*booth,Theme::importedWaveTint).isTransparent()
+                &&booth->appearance.overrides[1]==lightPaletteBefore;
+            const auto sharedTheme=booth->currentTheme("Booth fixture");
+            syzygy::writeTheme(themePath,sharedTheme);
+            const auto importedTheme=syzygy::readTheme(themePath);
+            themesPass&=importedTheme.name==sharedTheme.name
+                &&importedTheme.appearance.light==sharedTheme.appearance.light
+                &&importedTheme.appearance.overrides==sharedTheme.appearance.overrides;
+            booth->applyNamedTheme(importedTheme);
+            themesPass&=booth->appearance.overrides==sharedTheme.appearance.overrides;
+            appearancePanel.waveforms.setSelectedId(1,dontSendNotification);
+            appearancePanel.waveforms.onChange();
+            themesPass&=syzygy::themeColour(*booth,Theme::waveMid)==previousWaveMid
+                &&syzygy::themeColour(*booth,Theme::importedWaveTint).isTransparent();
+            booth->applyNamedTheme(importedTheme);
+            const auto invalidTheme=out.getSiblingFile("invalid.openbooththeme");
+            invalidTheme.replaceWithText("{\"format\":\"openbooth-theme\",\"version\":2}");
+            bool invalidRejected=false;
+            try{syzygy::readTheme(invalidTheme);}catch(const std::exception&){invalidRejected=true;}
+            themesPass&=invalidRejected&&booth->appearance.overrides==sharedTheme.appearance.overrides;
+            {
+                FileOutputStream png(out.getSiblingFile("copper-theme.png"));
+                PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
+                FileOutputStream editor(out.getSiblingFile("theme-library.png"));
+                PNGImageFormat().writeImageToStream(appearancePanel.createComponentSnapshot(appearancePanel.getLocalBounds()),editor);
+            }
+            booth->appearance=originalAppearance;
+            booth->viewPreferences.accent=originalAccent;
+            booth->appearanceChanged();
             booth->appearanceWindow->closeButtonPressed();
-            pass&=appearanceSettings;
+            pass&=appearanceSettings&&themesPass;
             deck.playing=false;
             booth->libraryOpen=false;
             booth->refreshLibraryKey();
@@ -6356,7 +6477,7 @@ public:
                 [](const auto& channel){return channel.fader.getValue()==1.&&channel.cue.getBottom()<=channel.name.getY()
                     &&channel.low.getX()<channel.mid.getX()&&channel.mid.getX()<channel.hi.getX();});
             pass&=pairLayout&&waveformZoom&&viewOptions&&waveformLayouts&&loopControls&&freshLoopControls&&mixerUnity&&fxColours&&trackDetails&&libraryKeys;
-            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"pairLayout",pairLayout},{"defaultCompact",defaultCompact},{"fxColours",fxColours},{"appearanceSettings",appearanceSettings},{"waveformLayouts",waveformLayouts},{"horizontalStack",horizontalStack},{"verticalStack",verticalStack},{"pairStack",pairStack},{"stackReturned",returned},{"loopControls",loopControls},{"freshLoopControls",freshLoopControls},{"fourBeatReady",fourBeatReady},{"emptyReloop",emptyReloop},{"fourBeat",fourBeat},{"halved",halved},{"doubled",doubled},{"exited",exited},{"recalled",recalled},{"mixerUnity",mixerUnity},{"viewOptions",viewOptions},{"viewSaved",viewSaved},{"trackDetails",trackDetails},{"libraryKeys",libraryKeys},{"controllerLayout",controllerLayout},{"compactLayout",compactLayout},{"customLayout",customLayout},{"viewReset",viewReset},{"waveformZoom",waveformZoom},{"pairAB",pairAB},{"pairCD",pairCD},{"pairToSingle",pairToSingle},{"pairToFour",pairToFour},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"pairLayout",pairLayout},{"defaultCompact",defaultCompact},{"fxColours",fxColours},{"appearanceSettings",appearanceSettings},{"themes",themesPass},{"waveformLayouts",waveformLayouts},{"horizontalStack",horizontalStack},{"verticalStack",verticalStack},{"pairStack",pairStack},{"stackReturned",returned},{"loopControls",loopControls},{"freshLoopControls",freshLoopControls},{"fourBeatReady",fourBeatReady},{"emptyReloop",emptyReloop},{"fourBeat",fourBeat},{"halved",halved},{"doubled",doubled},{"exited",exited},{"recalled",recalled},{"mixerUnity",mixerUnity},{"viewOptions",viewOptions},{"viewSaved",viewSaved},{"trackDetails",trackDetails},{"libraryKeys",libraryKeys},{"controllerLayout",controllerLayout},{"compactLayout",compactLayout},{"customLayout",customLayout},{"viewReset",viewReset},{"waveformZoom",waveformZoom},{"pairAB",pairAB},{"pairCD",pairCD},{"pairToSingle",pairToSingle},{"pairToFour",pairToFour},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
                 {"performanceReadings",syzygy::object({{"offline",offlineReadings},{"measured",numericReadings},{"reconnecting",recoveringReadings}})}}));
             if(!pass)setApplicationReturnValue(1);quit();return;
         }
