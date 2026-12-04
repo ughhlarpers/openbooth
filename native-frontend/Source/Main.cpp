@@ -887,12 +887,9 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             else transport(value,playing,true);
             return;
         }
-       #if defined(SYZYGY_SOURCE_ONLY)
-        // Tell the render graph where to prefetch before PLAY resumes.
-        if(engineReady&&onTransport&&track
-           &&syzygy::DeckPcmCache::streams(static_cast<size_t>(track->frames),track->channels)
-           &&transport(value,false,true))return;
-       #endif
+        // A paused seek must also place the renderer. A subsequent scratch
+        // starts from its position, even if PLAY has never been pressed.
+        if(engineReady&&onTransport&&track&&transport(value,false,true))return;
         setPosition(value);
     }
     bool transport(double pos,bool run,bool jump){if(!track)return false;transportStateHandled=false;if(onTransport&&!onTransport(pos,run,jump))return false;if(!transportStateHandled&&!(sharedTransportActive&&sharedTransportActive()))applyTransportState(pos,run);return true;}
@@ -1416,7 +1413,7 @@ public:
             decks[i].onRetryTransfer=[this,i]{retrySharedTrack(i);};
             decks[i].onUsbDrop=[this,i](File root,int id,String contentId){loadUsb(i,root,id,contentId);};
             decks[i].positionNow=[this,i]{return position(i);};
-            decks[i].onJog=[this,i](bool active,bool scratch,double hand,bool deadStop){if(applyingShared){localJog[i].active=false;return;}if(sharedTrackMode()){publishSharedJog(i,active,scratch,hand,deadStop);return;}if(!audioReady||!decks[i].engineReady)return;if(active)cancelSoloSyncForJog(i);displayAnchors[i].valid=false;if(getTimerInterval()!=16)startTimerHz(60);engine.send(syzygy::object({{"t","jog"},{"deck",static_cast<int>(i)},{"active",active},{"scratch",scratch},{"hand",hand},{"deadStop",deadStop}}));};
+            decks[i].onJog=[this,i](bool active,bool scratch,double hand,bool deadStop){if(applyingShared){localJog[i].active=false;return;}if(sharedTrackMode()){publishSharedJog(i,active,scratch,hand,deadStop);return;}if(!audioReady||!decks[i].engineReady)return;if(active)cancelSoloSyncForJog(i);if(decks[i].playing)displayAnchors[i].valid=false;if(getTimerInterval()!=16)startTimerHz(60);engine.send(syzygy::object({{"t","jog"},{"deck",static_cast<int>(i)},{"active",active},{"scratch",scratch},{"hand",hand},{"deadStop",deadStop}}));};
             decks[i].onUnload=[this,i]{++deckUnloadCalls[i];cancelLoadPreflight(i);decks[i].stagingReplacement=false;decks[i].cancelActiveAnalysis();cancelAudioPlay(i);soloImported[i]=false;soloLoopStages[i].clear();if(cancelled[i])cancelled[i]->store(true);if(engine.running())engine.unload(static_cast<int>(i));if(sharedTrackMode()&&!applyingShared){shared->loadTrack(static_cast<int>(i),"",0);MessageManager::callAsync([safe=Component::SafePointer<Booth>(this),i]{if(safe){safe->reconcileSharedDeck(i);for(size_t d=0;d<4;++d)if(d!=i&&safe->sharedAdmissionBlocked[d].isNotEmpty())safe->reconcileSharedDeck(d);}});}};
             decks[i].vinyl.onClick=[this,i]{
                 decks[i].jog.end(Time::getMillisecondCounterHiRes(),true);
@@ -1449,7 +1446,7 @@ public:
                 if(!soloLoopStages[i].empty()){const bool ok=applySoloManual(i,{static_cast<int>(i),engine.nowNs()*1e-6,pos,decks[i].playbackRate,playing,true,!jump,!jump});decks[i].transportStateHandled=ok;return ok;}
                 decks[i].jog.end(Time::getMillisecondCounterHiRes(),true);if(playing&&getTimerInterval()!=16)startTimerHz(60);++transportCommands;
                 if(static_cast<int>(i)==fx.source.getSelectedId()-1)sendFxGrid(pos);
-                const auto stamp=engine.nowNs();displayAnchors[i]={true,pos,decks[i].playbackRate,stamp,engine.snapshot().positionReports};
+                const auto stamp=engine.nowNs();displayAnchors[i]={true,pos,playing?decks[i].playbackRate:0.,stamp,engine.snapshot().positionReports};
                 soloImported[i]=false;soloTimeline.schedule(static_cast<int>(i),decks[i].generation,{{static_cast<int>(i),stamp*1e-6,pos,decks[i].playbackRate,playing,true,!jump,!jump}},stamp*1e-6);soloProjectedAt[i]=stamp*1e-6;
                 engine.command(syzygy::object({{"t","transport"},{"deck",static_cast<int>(i)},{"pos",pos},{"rate",decks[i].playbackRate},
                     {"playing",playing},{"immediate",true},{"seamless",!jump},{"ramp",!jump},{"at_ns",stamp}}));return true;};
@@ -2173,7 +2170,11 @@ public:
         const auto epoch=audioEpoch;
         engine.load(static_cast<int>(i),track->pcm,track->frames,track->sampleRate,track->channels,track,[safe=Component::SafePointer<Booth>(this),i,token,epoch](bool ok){MessageManager::callAsync([safe,i,token,epoch,ok]{if(safe&&safe->decks[i].generation==token&&safe->audioEpoch==epoch&&safe->audioReady&&safe->engine.running()){
             if(ok){safe->engine.send(syzygy::object({{"t","gain"},{"deck",static_cast<int>(i)},{"value",1}}));safe->engine.send(syzygy::object({{"t","mt"},{"deck",static_cast<int>(i)},{"on",safe->mt[i].getToggleState()},{"studio",true}}));}
-            if(ok){safe->applyChannel(i);safe->engine.send(syzygy::object({{"t","jogmode"},{"deck",static_cast<int>(i)},{"cdj",!safe->decks[i].vinyl.getToggleState()}}));}safe->decks[i].engineReady=ok;safe->refreshSyncControls();if(ok&&safe->sharedTrackMode()){safe->sharedServo[i].policy.placedAt=syzygy::SharedSession::localNow();safe->engine.command(syzygy::object({{"t","trim"},{"deck",static_cast<int>(i)},{"value",safe->sharedServo[i].policy.clockTrim}}));safe->applySharedTransport(i);}if(ok&&safe->sharedTrackMode())safe->applySharedJog(i);if(ok&&safe->decks[i].wave.loopActive&&!safe->sharedTrackMode())safe->decks[i].sendLoop();safe->status.setText(ok?"Native audio ready | "+safe->engine.snapshot().device:"Deck buffering stopped",dontSendNotification);}});});}
+            if(ok){safe->applyChannel(i);safe->engine.send(syzygy::object({{"t","jogmode"},{"deck",static_cast<int>(i)},{"cdj",!safe->decks[i].vinyl.getToggleState()}}));}safe->decks[i].engineReady=ok;
+            auto& deck=safe->decks[i];
+            if(ok&&!safe->sharedTrackMode()&&!deck.playing&&!deck.startupPending&&!deck.queuedStart&&deck.wave.position>0.)
+                deck.seek(deck.wave.position,false);
+            safe->refreshSyncControls();if(ok&&safe->sharedTrackMode()){safe->sharedServo[i].policy.placedAt=syzygy::SharedSession::localNow();safe->engine.command(syzygy::object({{"t","trim"},{"deck",static_cast<int>(i)},{"value",safe->sharedServo[i].policy.clockTrim}}));safe->applySharedTransport(i);}if(ok&&safe->sharedTrackMode())safe->applySharedJog(i);if(ok&&safe->decks[i].wave.loopActive&&!safe->sharedTrackMode())safe->decks[i].sendLoop();safe->status.setText(ok?"Native audio ready | "+safe->engine.snapshot().device:"Deck buffering stopped",dontSendNotification);}});});}
     double position(size_t i){const auto s=engine.snapshot();auto p=s.decks[i];const bool gesture=sharedJogBusy(i)||decks[i].jog.active()||Time::getMillisecondCounterHiRes()<decks[i].jogDisplayUntil;if(!decks[i].playing&&!gesture)return decks[i].wave.position;
         const auto now=engine.nowNs();const auto loopState=sharedTrackMode()?shared->timelines.loopAt(static_cast<int>(i),shared->now()):var{};
         const auto wrap=[&](double pos){const auto& w=decks[i].wave;if(sharedTrackMode())pos=syzygy::foldLoopPosition(pos,decks[i].playbackRate,loopState);else if(w.loopActive&&w.loopEnd>w.loopStart&&pos>=w.loopEnd)pos=w.loopStart+std::fmod(pos-w.loopStart,w.loopEnd-w.loopStart);return jlimit(0.0,w.duration,pos);};
@@ -2191,7 +2192,10 @@ public:
         if(a.valid){const auto expected=wrap(a.pos+(now-a.at)*1e-9*a.rate);
             // Keep the immediate local line until fresh native telemetry confirms
             // it. Old reports must not visually undo a seek or hot-cue trigger.
-            if(s.positionReports>a.report&&p.hostNs>=a.at&&p.playing&&std::abs(wrap(p.pos)-wrap(a.pos+(p.hostNs-a.at)*1e-9*a.rate))<.04)a.valid=false;
+            const bool placed=std::abs(wrap(p.pos)-wrap(a.pos+(p.hostNs-a.at)*1e-9*a.rate))<.04;
+            const bool followingPausedJog=!sharedTrackMode()&&!decks[i].playing&&gesture&&raw.correlated&&raw.jogging
+                &&raw.trackId==engine.expectedTrackId(i)&&raw.renderHostNs>=a.at;
+            if(s.positionReports>a.report&&p.hostNs>=a.at&&p.playing==decks[i].playing&&(placed||followingPausedJog))a.valid=false;
             else if(now-a.at<700000000)return expected;
             else {a.valid=false;status.setText("Deck timing report differs from the last action",dontSendNotification);}}
         return p.hostNs>0&&(p.playing||gesture)?actual:decks[i].wave.position;}
