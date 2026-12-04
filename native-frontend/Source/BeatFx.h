@@ -107,6 +107,9 @@ public:
         if(threeRows)knobs=bottom;
         const auto knobScale=threeRows?bottomScale:fit(knobs.getWidth(),knobWidth);
         const int knobHeight=getWidth()>=1250?60:rowHeight;
+        const float labelHeight=knobScale<.85?10.f:14.f;
+        timeLabel.setFont(juce::FontOptions(labelHeight));
+        depthLabel.setFont(juce::FontOptions(labelHeight));
         timeLabel.setBounds(take(knobs,42,knobScale));
         time.setBounds(take(knobs,38,knobScale).withHeight(knobHeight));
         depthLabel.setBounds(take(knobs,50,knobScale));

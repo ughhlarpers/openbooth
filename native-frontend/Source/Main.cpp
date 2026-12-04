@@ -373,9 +373,18 @@ public:
     Font getTextButtonFont(TextButton&,int height)override{return Font(FontOptions(jlimit(10.f,16.f,height*.46f)));}
     Font getComboBoxFont(ComboBox& box)override{return Font(FontOptions(jlimit(10.f,14.f,box.getHeight()*.48f)));}
     void drawButtonText(Graphics& g,TextButton& button,bool,bool)override{
-        const auto face=getTextButtonFont(button,button.getHeight());
-        const auto label=button.getButtonText();
+        auto face=getTextButtonFont(button,button.getHeight());
+        auto label=button.getButtonText();
         auto bounds=button.getLocalBounds().reduced(3,2);
+        int lines=1;
+        if(button.getWidth()<40&&button.getProperties()[syzygy::SoundColorFx::compactCaptionProperty]==var(true)){
+            face.setHeight(9.f);
+            bounds=button.getLocalBounds().reduced(1,2);
+            if(label=="DUB ECHO"&&GlyphArrangement::getStringWidthInt(face,label)>bounds.getWidth()){
+                label="DUB\nECHO";
+                lines=2;
+            }
+        }
         g.setColour(button.findColour(button.getToggleState()?TextButton::textColourOnId:TextButton::textColourOffId).withMultipliedAlpha(button.isEnabled()?1.f:.5f));
         const juce_wchar icon=label=="PLAY"?playSymbol:label=="PAUSE"?pauseSymbol:label=="REC"?recordSymbol:0;
         if(icon!=0&&symbols){
@@ -389,7 +398,7 @@ public:
             }
         }
         g.setFont(face);
-        g.drawFittedText(label,bounds,Justification::centred,1,.8f);
+        g.drawFittedText(label,bounds,Justification::centred,lines,.8f);
     }
     Skin() { setColour(TextButton::buttonColourId, Colour(0xff25282b));
         setColour(TextButton::textColourOffId, Colour(0xffd5d8dc));
@@ -2108,7 +2117,10 @@ public:
         midiWindow->setVisible(true);
         midiWindow->toFront(true);
     }
-    void beginMidiPick(bool show=true){midiPicker.entries.clear();midiPicker.navigation={&layoutButton,&deckFocus,&fxButton,&libraryButton};const auto add=[this](Component& c,const String& target){midiPicker.entries.push_back({&c,target});};
+    void beginMidiPick(bool show=true){midiPicker.entries.clear();midiPicker.navigation={&layoutButton,&deckFocus,&fxButton,&libraryButton};const auto add=[this](Component& c,const String& target){
+        const auto* mapping=syzygy::MidiRouter::target(target);
+        midiPicker.entries.push_back({&c,target,mapping?mapping->label:String{}});
+    };
         for(size_t i=0;i<4;++i){auto& d=decks[i];auto& c=channels[i];midiPicker.navigation.push_back(&d.deckPanel);const auto deck="d"+String(static_cast<int>(i))+"@cdj-3000x:";const auto strip="mx@djm-a9:ch"+String(static_cast<int>(i))+".";add(d.syncButton,deck+"sync");add(d.masterButton,deck+"master");
             add(d.play,deck+"play");add(d.cueButton,deck+"cue");add(d.quantize,deck+"quantize");add(d.quantizeDivision,"midi:d"+String(static_cast<int>(i))+".quantize-division");add(mt[i],deck+"mastertempo");add(rate[i],deck+"tempo");add(tempoRange[i],deck+"temporange");add(tempoReset[i],deck+"temporeset");add(d.loop,deck+"reloop");add(d.loopHalf,"midi:d"+String(static_cast<int>(i))+".loop-half");add(d.loopTwice,"midi:d"+String(static_cast<int>(i))+".loop-double");add(d.minus,deck+"nudgeback");add(d.plus,deck+"nudgefwd");add(d.vinyl,deck+"jogmode/toggle");add(d.wave,deck+"jogtop");add(d.loopIn,deck+"loopin");add(d.loopOut,deck+"loopout");add(d.jumpBack,deck+"beatjumpl");add(d.jumpForward,deck+"beatjumpr");add(d.edit,deck+"screen/view=grid");add(d.grid.earlier,deck+"screen/grid=back");add(d.grid.later,deck+"screen/grid=forward");add(d.grid.reset,deck+"screen/grid=reset");
             const auto localTarget="midi:d"+String(static_cast<int>(i))+".";
@@ -2578,6 +2590,7 @@ public:
     }
     void paint(Graphics& g) override {g.fillAll(Colour(0xff101113));}
     void paintOverChildren(Graphics& g)override{remoteCursors.paint(g);}
+    bool keyPressed(const KeyPress& key)override{return midiPicker.isVisible()&&midiPicker.keyPressed(key);}
     void closeGridEditorsExcept(int deck){
         for(size_t i=0;i<decks.size();++i){
             auto& other=decks[i];
@@ -2603,6 +2616,7 @@ public:
         resized();
     }
     void resized() override {
+        if(midiPicker.isVisible()){midiPicker.hovered=-1;midiPicker.repaint();}
         midiPicker.setBounds(getLocalBounds());auto area=getLocalBounds().reduced(8);auto top=area.removeFromTop(34);heading.setBounds(top.removeFromLeft(110));programmeButton.setBounds(top.removeFromRight(80).reduced(2));recordButton.setBounds(top.removeFromRight(95).reduced(2));
         takeButton.setBounds(top.removeFromRight(54).reduced(2));
         midiButton.setBounds(top.removeFromRight(55).reduced(2));fxButton.setBounds(top.removeFromRight(45).reduced(2));layoutButton.setBounds(top.removeFromRight(80).reduced(2));audioSettingsButton.setBounds(top.removeFromRight(76).reduced(2));libraryButton.setBounds(top.removeFromRight(110).reduced(2));
@@ -4298,19 +4312,33 @@ public:
                 booth->setSize(width,680);
                 booth->midiPanel->pick.onClick();
                 auto& fx=booth->fx;
-                const std::array<std::pair<Component*,String>,5> targets{{
-                    {&fx.time,"mx@djm-a9:fx.time"},{&fx.depth,"mx@djm-a9:fx.depth"},
-                    {&fx.frequency[2],"mx@djm-a9:fx.freqLow"},{&fx.color.select[5],"mx@djm-a9:scfx.filter"},
-                    {&fx.color.parameter,"mx@djm-a9:scfx.param"}}};
+                struct Target {Component* control;const char* id;const char* label;};
+                const std::array<Target,6> targets{{
+                    {&fx.time,"mx@djm-a9:fx.time","Beat FX / Time"},
+                    {&fx.depth,"mx@djm-a9:fx.depth","Beat FX / Depth"},
+                    {&fx.frequency[2],"mx@djm-a9:fx.freqLow","Beat FX / Low band"},
+                    {&fx.color.select[1],"mx@djm-a9:scfx.dubecho","Color FX / Dub Echo"},
+                    {&fx.color.select[5],"mx@djm-a9:scfx.filter","Color FX / Filter"},
+                    {&fx.color.parameter,"mx@djm-a9:scfx.param","Color FX / Parameter"}}};
                 bool usable=fx.isShowing()&&booth->midiPicker.isShowing();
-                for(const auto& [control,target]:targets){
+                for(const auto& [control,target,label]:targets){
                     const auto bounds=booth->getLocalArea(control,control->getLocalBounds());
                     booth->midiPicker.hoverAt(bounds.getCentre());
-                    const auto hovered=booth->midiPicker.hovered;
+                    const auto currentEntry=booth->midiPicker.hovered;
                     usable&=bounds.getWidth()>=24&&bounds.getHeight()>=24&&
-                        booth->getLocalArea(&fx,fx.getLocalBounds()).contains(bounds)&&hovered>=0&&
-                        booth->midiPicker.entries[static_cast<size_t>(hovered)].target==target;
+                        booth->getLocalArea(&fx,fx.getLocalBounds()).contains(bounds)&&currentEntry>=0&&
+                        booth->midiPicker.entries[static_cast<size_t>(currentEntry)].target==target;
+                    if(currentEntry>=0){
+                        const auto& entry=booth->midiPicker.entries[static_cast<size_t>(currentEntry)];
+                        const auto badge=booth->midiPicker.labelBounds(entry);
+                        usable&=entry.label==label&&booth->getLocalBounds().contains(badge)&&
+                            !bounds.intersects(badge);
+                    }
                 }
+                const auto instruction=booth->midiPicker.instruction();
+                usable&=instruction.contains("Esc cancels")&&
+                    GlyphArrangement::getStringWidthInt(syzygy::MappingOverlay::captionFont(),instruction)
+                        <=booth->midiPicker.instructionBounds.getWidth()-16;
                 fxPickerLayouts.add(syzygy::object({{"width",width},{"library",library},{"depthWidth",fx.depth.getWidth()},
                     {"colorParameterWidth",fx.color.parameter.getWidth()},{"pass",usable}}));
                 compactFxPicker&=usable;
@@ -4320,7 +4348,10 @@ public:
                     FileOutputStream png(shot);
                     PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
                 }
-                booth->midiPicker.keyPressed(KeyPress(KeyPress::escapeKey));
+                booth->setSize(width+1,680);
+                const bool cleared=booth->midiPicker.hovered<0;
+                const bool escaped=booth->keyPressed(KeyPress(KeyPress::escapeKey));
+                compactFxPicker&=cleared&&escaped&&!booth->midiPicker.isVisible();
             }
             booth->libraryOpen=originalLibrary;
             booth->setSize(originalSize.getWidth(),originalSize.getHeight());
