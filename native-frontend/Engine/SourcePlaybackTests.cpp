@@ -66,6 +66,38 @@ public:
     }
 };
 
+void packedGrainSearch() {
+    std::vector<float> left(18000),right(left.size());
+    for(std::size_t i=0;i<left.size();++i){
+        left[i]=static_cast<float>(.25*std::sin(i*.011)+.05*std::cos(i*.017)+.10);
+        right[i]=static_cast<float>(.18*std::cos(i*.019)-.27);
+    }
+    StereoGrainSearch::Workspace workspace;
+    const auto compare=[&](StereoGrainSearch::Query query){
+        const auto scalar=StereoGrainSearch::find(query,true,false);
+        const auto unpacked=StereoGrainSearch::find(query,true,true);
+        query.workspace=&workspace;
+        const auto packed=StereoGrainSearch::find(query,true,true);
+        for(const auto& result:{unpacked,packed})
+            require(scalar.status==result.status&&scalar.channelsUsed==result.channelsUsed&&
+                    scalar.candidateCount==result.candidateCount&&scalar.shiftFrames==result.shiftFrames&&
+                    scalar.startSeconds==result.startSeconds&&scalar.score==result.score,
+                    "Packed grain search preserves scalar scores and candidate ordering");
+    };
+    for(double input:{44100.,48000.,96000.,192000.})
+        for(double output:{44100.,48000.,96000.,192000.})
+            for(double target:{10999.,std::nextafter(11000.,0.),11000.25})
+                compare({left,right,input,output,1900/input,target/input,
+                         static_cast<int>(std::round(.0075*output))});
+    StereoGrainSearch::Query query{left,right,48000,48000,1900./48000,11000./48000};
+    left[10900]=std::numeric_limits<float>::quiet_NaN();
+    compare(query);
+    std::fill(right.begin(),right.end(),.25f);
+    compare(query);
+    query.right={};
+    compare(query);
+}
+
 void crossfaderRouting() {
     using syzygy::CrossfaderCurve;
     using syzygy::CrossfaderRoute;
@@ -980,6 +1012,7 @@ int main() {
         liveLoopControl();
         liveMasterTempo();
         liveJogControl();
+        packedGrainSearch();
         beatEffects();
         colorEffects();
         crushAndNoise();
