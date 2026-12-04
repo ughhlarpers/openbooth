@@ -1,6 +1,6 @@
 # Mixed-platform Internet room acceptance
 
-The mixed-platform workflow is designed to build source-only Windows and Apple Silicon apps in the private repository and run them on separate hosted runners. A successful run for the exact candidate is required for hosted mixed-OS evidence. Check the preview notes for the current status. In a running rehearsal, macOS hosts through the live Syzygy room service and Windows joins. Each probe uses software audio, an isolated profile and its own recording. The Mac creates a synthetic stereo WAV and Windows starts playback after receiving the track and its analysis.
+The mixed-platform workflow is designed to build source-only Windows and Apple Silicon apps in the private repository and run them on separate hosted runners. A successful run for the exact candidate is required for hosted mixed-OS evidence. Check the preview notes for the current status. In a running rehearsal, macOS hosts through the live OpenBooth room service and Windows joins. Each probe uses software audio, an isolated profile and its own recording. The Mac creates a synthetic stereo WAV and Windows starts playback after receiving the track and its analysis.
 
 Pull request runs use the normal direct-preferred policy and record the carrier that actually sends the track. Manual runs can require direct or relay and zero bulk bytes on the other carrier. Both hosts must report the same audio identity, analysis hash and grid, separate private CUE state, and non-silent stereo recordings with exact frame accounting. The sender must account for at least the size of the fixture in bulk traffic. This includes lane framing and retransmission. The direct route also reports selected candidate types when available without recording addresses.
 
@@ -15,7 +15,7 @@ The private rendezvous artifact expires after one day. Each rehearsal creates a 
 On one Windows workstation, run the included tool from the extracted ZIP root for a public-service smoke test:
 
 ```powershell
-python .\tools\mixed-room-acceptance.py pair --exe '.\Syzygy Native Preview.exe' --out .\test-local-relay --path relay --recover
+python .\tools\mixed-room-acceptance.py pair --exe '.\OpenBooth.exe' --out .\test-local-relay --path relay --recover
 ```
 
 Both roles use the same executable. The output folder contains the recordings and each role's report. Use the separate-endpoint commands below for separate-network acceptance.
@@ -36,16 +36,16 @@ Prepare both commands before starting. Exchange the printed room code privately 
 
 ```powershell
 # Host PC
-python .\tools\mixed-room-acceptance.py host --exe '.\Syzygy Native Preview.exe' --out .\test-host-relay --path relay --recover
+python .\tools\mixed-room-acceptance.py host --exe '.\OpenBooth.exe' --out .\test-host-relay --path relay --recover
 
 # Guest PC, substituting the code printed by the host
-python .\tools\mixed-room-acceptance.py guest --exe '.\Syzygy Native Preview.exe' --out .\test-guest-relay --path relay --recover --room-code ABCDEFGHJK
+python .\tools\mixed-room-acceptance.py guest --exe '.\OpenBooth.exe' --out .\test-guest-relay --path relay --recover --room-code ABCDEFGHJK
 ```
 
 Copy only `test-guest-relay/result.json` to the host's extraction folder, as `guest-relay.json`, and compare the reports.
 
 ```powershell
-python .\tools\mixed-room-acceptance.py compare --host .\test-host-relay\result.json --guest .\guest-relay.json --out .\relay-result.json --expect-recovery --expect-exe '.\Syzygy Native Preview.exe'
+python .\tools\mixed-room-acceptance.py compare --host .\test-host-relay\result.json --guest .\guest-relay.json --out .\relay-result.json --expect-recovery --expect-exe '.\OpenBooth.exe'
 ```
 
 The comparison checks that both reports came from the executable in this ZIP. Use fresh output folders and `--path direct` on both PCs for the direct-transfer check. The direct check fails if audio bytes used the relay. Use `--path relay` to qualify relay-only operation. Use `--path auto` to exercise the usual direct-preferred connection and report which routes carried bulk bytes. Report the two network types and the ZIP hash alongside the result. Share each role's result JSON and the combined result JSON. Keep profile and capture files local because they can contain the room code or device details. Use a separate attended run for physical routing, listening, and controller checks.

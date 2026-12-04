@@ -1,17 +1,17 @@
-# Contributing to Syzygy
+# Contributing to OpenBooth
 
 ## Choose a task
 
-Start in [Discussions](https://github.com/ughhlarpers/syzygy/discussions) for questions and ideas. Use [Issues](https://github.com/ughhlarpers/syzygy/issues) for bugs and defined tasks. Check [open pull requests](https://github.com/ughhlarpers/syzygy/pulls) before starting. Comment on an issue with what you plan to change. For a large change, sketch how it should work so maintainers and other contributors can spot overlap early.
+Start in [Discussions](https://github.com/ughhlarpers/openbooth/discussions) for questions and ideas. Use [Issues](https://github.com/ughhlarpers/openbooth/issues) for bugs and defined tasks. Check [open pull requests](https://github.com/ughhlarpers/openbooth/pulls) before starting. Comment on an issue with what you plan to change. For a large change, sketch how it should work so maintainers and other contributors can spot overlap early.
 
 ## Get a working copy
 
 During private development, contributors with access can use a topic branch in the shared repo. After the public launch, contributors can fork the repository and send a pull request without write access to the original. Choose **Fork** on GitHub, clone your fork, and add the original as `upstream`.
 
 ```sh
-git clone https://github.com/YOUR-LOGIN/syzygy.git
-cd syzygy
-git remote add upstream https://github.com/ughhlarpers/syzygy.git
+git clone https://github.com/YOUR-LOGIN/openbooth.git
+cd openbooth
+git remote add upstream https://github.com/ughhlarpers/openbooth.git
 git fetch upstream
 git switch -c your-login/short-topic upstream/main
 ```
@@ -54,7 +54,7 @@ python3 native-frontend/tools/build.py --juce /path/to/JUCE \
   --node-license /path/to/node/LICENSE \
   --build builds/macos-native
 python3 native-frontend/tools/room-transport-acceptance.py \
-  --exe "builds/macos-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview" \
+  --exe "builds/macos-native/SyzygyNative_artefacts/Release/OpenBooth.app/Contents/MacOS/OpenBooth" \
   --out test-output/macos-room-transport
 ```
 
@@ -66,7 +66,7 @@ Test with an isolated profile and synthetic audio. Report whether you used loopb
 
 ## Send a change
 
-1. Push your topic branch. On GitHub, open a draft PR against `ughhlarpers/syzygy:main`.
+1. Push your topic branch. On GitHub, open a draft PR against `ughhlarpers/openbooth:main`.
 2. Link the issue and explain the user-facing change. Include the test commands, outcomes, and any checks that still need hardware, another network, or macOS.
 3. Request review when the patch is ready. Maintainers review and merge changes into `main`. Keep the PR up to date instead of opening a second one for the same task.
 

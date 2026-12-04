@@ -144,6 +144,6 @@ export async function startPrivateService({host='127.0.0.1',port=0,maxRooms=1000
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const service=await startPrivateService(serviceOptions(process.env));
-  console.log(`Syzygy private signaling listening at ${service.url}`);
+  console.log(`OpenBooth private signaling listening at ${service.url}`);
   for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>service.close().then(()=>process.exit(0)));
 }

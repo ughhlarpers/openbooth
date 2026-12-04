@@ -37,7 +37,7 @@ void Booth::setReducedMotionWaveforms(bool enabled){
 juce::var Booth::performanceReport(){
     const auto a=engine.snapshot();
     Array<var> deckStates;for(const auto& d:decks)deckStates.add(syzygy::object({{"loaded",d.track!=nullptr},{"ready",d.engineReady},{"playing",d.playing}}));
-    auto report=syzygy::object({{"schema",1},{"application","Syzygy Native"},{"version",JUCEApplicationBase::getInstance()->getApplicationVersion()},{"capturedAt",Time::getCurrentTime().toISO8601(true)},{"os",SystemStats::getOperatingSystemName()},
+    auto report=syzygy::object({{"schema",1},{"application","OpenBooth Native"},{"version",JUCEApplicationBase::getInstance()->getApplicationVersion()},{"capturedAt",Time::getCurrentTime().toISO8601(true)},{"os",SystemStats::getOperatingSystemName()},
         {"network",shared?shared->performanceStatus():syzygy::object({{"phase","offline"}})},
         {"audio",syzygy::object({{"running",engine.running()},{"ready",a.ready},{"device",a.device},{"sampleRate",a.rate},{"channels",a.channels},{"engineHealth",a.health.report()},{"positionReports",static_cast<int64>(a.positionReports)},{"servoDropped",static_cast<int64>(a.servoDropped)},{"anchorDropped",static_cast<int64>(a.anchorDropped)}})},
         {"waveforms",wavePaints.report(Time::getMillisecondCounterHiRes())},{"reducedMovingWaveformDetail",reduceMovingWaveformDetail},{"decks",deckStates},{"backgroundJobs",jobs.getNumJobs()},{"recording",recording},{"programmeOutput",engine.programmeOutput.report()}});

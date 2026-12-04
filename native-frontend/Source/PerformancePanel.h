@@ -107,7 +107,7 @@ public:
 class PerformanceWindow final : public juce::DocumentWindow {
 public:
     PerformancePanel* panel=nullptr;
-    explicit PerformanceWindow(juce::TextButton* preview):DocumentWindow("Syzygy performance",juce::Colour(0xff17191b),DocumentWindow::closeButton){setUsingNativeTitleBar(true);panel=new PerformancePanel(preview);setContentOwned(panel,true);setResizable(true,false);setResizeLimits(680,550,1000,1000);centreWithSize(700,655);}
+    explicit PerformanceWindow(juce::TextButton* preview):DocumentWindow("OpenBooth performance",juce::Colour(0xff17191b),DocumentWindow::closeButton){setUsingNativeTitleBar(true);panel=new PerformancePanel(preview);setContentOwned(panel,true);setResizable(true,false);setResizeLimits(680,550,1000,1000);centreWithSize(700,655);}
     void closeButtonPressed()override{panel->end();setVisible(false);}
 };
 }

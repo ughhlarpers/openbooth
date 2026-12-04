@@ -83,7 +83,7 @@ export class RoomClient {
     });
     ws.on('message',(raw,binary)=>{if(ws!==this.ws||this.closed)return;this.receivedBytes+=raw.length;
       if(binary){this.binary(raw);return;}let m;try{m=JSON.parse(raw.toString());}catch{this.fail('Invalid signaling message');return;}if(!object(m))return;
-      if(m.t==='refused'){const reasons={appupdate:`Incompatible Syzygy protocol: service requires ${m.requiredV??SESSION_PROTOCOL}`,full:'Room is full',ended:'Room unavailable',pw:'Room capability rejected',peer:'Peer identity rejected'};this.fail(reasons[m.reason]??'Room join refused');return;}
+      if(m.t==='refused'){const reasons={appupdate:`Incompatible OpenBooth protocol: service requires ${m.requiredV??SESSION_PROTOCOL}`,full:'Room is full',ended:'Room unavailable',pw:'Room capability rejected',peer:'Peer identity rejected'};this.fail(reasons[m.reason]??'Room join refused');return;}
       if(m.t==='displaced'){this.fail('This room identity was opened elsewhere');return;}
       if(m.t==='joined'){
         if(m.hostV!==SESSION_PROTOCOL||!peerPattern.test(m.hostId)||typeof m.pkey!=='string'||m.pkey.length>128||!Array.isArray(m.others)||m.others.length>3||m.others.some(id=>!peerPattern.test(id)||id===this.peer)||(m.hostId!==this.peer&&!m.others.includes(m.hostId))){this.fail('Invalid or incompatible room membership');return;}

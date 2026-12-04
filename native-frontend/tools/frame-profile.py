@@ -6,7 +6,7 @@ subprocess.run([str(a.exe.resolve()),'--frame-profile',str(config),str(out/'nati
 r=json.loads((out/'native.json').read_text());assert r['status']=='PASS';summary=[]
 for stage in r['stages']:
  cpu=[x['cpuPercentHostCapacity'] for x in stage['resources'] if x.get('cpuPercentHostCapacity') is not None]
- gui=[p['cpuPercentHostCapacity'] for x in stage['resources'] for p in x.get('processes',[]) if p['image']=='Syzygy Native Preview.exe' and p.get('cpuPercentHostCapacity') is not None]
+ gui=[p['cpuPercentHostCapacity'] for x in stage['resources'] for p in x.get('processes',[]) if p['image']=='OpenBooth.exe' and p.get('cpuPercentHostCapacity') is not None]
  mains=stage['mainWaveforms']['decks'];over=stage['overviews']['decks']
  summary.append(dict(mode=stage['mode'],foreground=stage.get('foregroundAtCheckpoint'),hostCpuMean=statistics.mean(cpu) if cpu else None,guiCpuMean=statistics.mean(gui) if gui else None,mainPaintRates=[x['paintsPerSecond'] for x in mains],mainPaintP95Ms=[x['paintCallbackDurationMs']['p95'] for x in mains],overviewPaintP95Ms=[x['paintCallbackDurationMs']['p95'] for x in over],callbackP95Ms=stage['callbackIntervalMs']['p95'],programmeAcRms=stage['programme']['acRms']))
 result=dict(status='PASS',renderer=r['renderer'],pathPainter=r['pathPainter'],stages=summary,scope=r['scope']);(out/'result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))

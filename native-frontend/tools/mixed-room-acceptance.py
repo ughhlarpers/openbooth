@@ -156,7 +156,7 @@ def app_probe(args):
     guest_peer = rendezvous.get("guestPeer") if not host and not code_only else secrets.token_hex(4)
     config = {
         "service": args.service, "mode": "host" if host else "join",
-        "peer": secrets.token_hex(4) if host else guest_peer, "name": f"Syzygy CI {args.role}",
+        "peer": secrets.token_hex(4) if host else guest_peer, "name": f"OpenBooth CI {args.role}",
         "durationMs": 60000, "sharedTracks": True, "sourceSoftware": True,
         "sourcePublicRoom": args.service == PUBLIC_SERVICE, "sourceDirect": direct,
     }
@@ -279,7 +279,7 @@ def app_probe(args):
                          s["session"]["compatiblePeers"] == 1, 30)
         if code_only:
             session = synced["session"]
-            expected_name = "Syzygy CI guest" if host else "Syzygy CI host"
+            expected_name = "OpenBooth CI guest" if host else "OpenBooth CI host"
             peers = [peer for peer, name in session["names"].items()
                      if peer != session["peer"] and name == expected_name]
             assert len(peers) == 1 and (host or peers[0] == host_peer), "Expected the other acceptance probe"
@@ -416,7 +416,7 @@ def compare(host_path, guest_path, out, expect_recovery=False, expect_succession
     if expected_by_role is not None:
         for role, report in (("host", host), ("guest", guest)):
             if report.get("exeSha256") != expected_by_role[role]:
-                raise SystemExit(f"The {role} report does not match the specified Syzygy executable.")
+                raise SystemExit(f"The {role} report does not match the specified OpenBooth executable.")
     for key in ("track", "analysisHash", "gridBpm", "gridOrigin", "path"):
         assert host[key] == guest[key], key
     differences = alignment_differences(host["samples"], guest["samples"])

@@ -43,7 +43,7 @@ private:
 class ProgrammeOutputWindow final : public juce::DocumentWindow {
 public:
     ProgrammeOutputPanel* panel=nullptr;
-    ProgrammeOutputWindow():DocumentWindow("Syzygy programme output",juce::Colour(0xff17191b),DocumentWindow::closeButton){
+    ProgrammeOutputWindow():DocumentWindow("OpenBooth programme output",juce::Colour(0xff17191b),DocumentWindow::closeButton){
         setUsingNativeTitleBar(true);panel=new ProgrammeOutputPanel;setContentOwned(panel,true);centreWithSize(560,320);setResizable(false,false);
     }
     void closeButtonPressed()override{panel->end();setVisible(false);}

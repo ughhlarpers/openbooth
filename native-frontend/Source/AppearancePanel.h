@@ -64,7 +64,7 @@ private:
 class AppearanceWindow final : public juce::DocumentWindow {
 public:
     AppearancePanel* panel=new AppearancePanel;
-    AppearanceWindow():DocumentWindow("Syzygy Appearance",juce::Colour(0xff17191b),DocumentWindow::closeButton){
+    AppearanceWindow():DocumentWindow("OpenBooth Appearance",juce::Colour(0xff17191b),DocumentWindow::closeButton){
         setContentOwned(panel,true);
         centreWithSize(388,444);
     }

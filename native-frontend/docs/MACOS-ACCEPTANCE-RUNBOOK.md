@@ -15,12 +15,12 @@ run the archive checks. The ZIPs must remain untouched until after the first
 hash and verifier commands.
 
 ```sh
-export ARTIFACT_RUN_URL="https://github.com/ughhlarpers/syzygy/actions/runs/..."
+export ARTIFACT_RUN_URL="https://github.com/ughhlarpers/openbooth/actions/runs/..."
 export CANDIDATE_SHA="<head SHA shown by that workflow run>"
 export RUNBOOK_SHA="$(git rev-parse HEAD)"
 export OUT="$PWD/test-output/macos-acceptance-$(date +%Y%m%d-%H%M%S)"
-export ARM64_ZIP="/path/to/syzygy-native-macos-arm64.zip"
-export X86_64_ZIP="/path/to/syzygy-native-macos-x86_64.zip"
+export ARM64_ZIP="/path/to/openbooth-native-macos-arm64.zip"
+export X86_64_ZIP="/path/to/openbooth-native-macos-x86_64.zip"
 mkdir -p "$OUT"
 {
   printf 'artifact_run=%s\n' "$ARTIFACT_RUN_URL"
@@ -77,8 +77,8 @@ requires macOS; the verifier's Mach-O check also runs on the archive itself.
 ```sh
 ditto -x -k "$ARM64_ZIP" "$OUT/arm64"
 ditto -x -k "$X86_64_ZIP" "$OUT/x86_64"
-export APP="$OUT/arm64/Syzygy Native Preview.app"
-export EXE="$APP/Contents/MacOS/Syzygy Native Preview"
+export APP="$OUT/arm64/OpenBooth.app"
+export EXE="$APP/Contents/MacOS/OpenBooth"
 export RTC="$APP/Contents/Resources/Network/vendor/rtc/node_modules/@node-datachannel/darwin-arm64/node_datachannel.node"
 plutil -p "$APP/Contents/Info.plist" | tee "$OUT/info-plist.txt"
 for file in "$EXE" "$APP/Contents/MacOS/node" "$RTC"; do
@@ -135,7 +135,7 @@ path):
 open -n "$APP"
 printf 'open_exit=%s\n' "$?" | tee "$OUT/arm64-open.exit"
 sleep 5
-pgrep -fl 'Syzygy Native Preview' | tee "$OUT/arm64-finder-processes.txt"
+pgrep -fl 'OpenBooth' | tee "$OUT/arm64-finder-processes.txt"
 ```
 
 Direct binary launch is a separate diagnostic path and does not qualify Finder,
@@ -146,7 +146,7 @@ SYZYGY_NATIVE_PREVIEW_HOME="$OUT/arm64-direct-profile" "$EXE" \
   > "$OUT/arm64-direct.log" 2>&1 &
 echo $! | tee "$OUT/arm64-direct-pid.txt"
 sleep 5
-pgrep -fl 'Syzygy Native Preview' | tee "$OUT/arm64-direct-processes.txt"
+pgrep -fl 'OpenBooth' | tee "$OUT/arm64-direct-processes.txt"
 ```
 
 Confirm the main window opens, the app is responsive, and quitting/reopening
@@ -258,7 +258,7 @@ PY
 Save the Windows guest endpoint record from the extracted Windows folder:
 
 ```powershell
-$guest = '.\Syzygy Native Preview.exe'
+$guest = '.\OpenBooth.exe'
 @(
   "os_arch=$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)",
   "exe_sha256=$((Get-FileHash $guest -Algorithm SHA256).Hash.ToLower())",
@@ -275,7 +275,7 @@ python3 native-frontend/tools/mixed-room-acceptance.py host \
 
 # Windows guest, from the extracted Windows folder; use the printed code
 python .\tools\mixed-room-acceptance.py guest \
-  --exe '.\Syzygy Native Preview.exe' --out .\test-guest-auto \
+  --exe '.\OpenBooth.exe' --out .\test-guest-auto \
   --path auto --recover --room-code ABCDEFGHJK
 ```
 

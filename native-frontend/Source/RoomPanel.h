@@ -119,7 +119,7 @@ public:
 class RoomWindow final : public juce::DocumentWindow {
 public:
     RoomPanel* panel=nullptr;
-    RoomWindow():DocumentWindow("Syzygy room",juce::Colour(0xff17191b),DocumentWindow::closeButton){setUsingNativeTitleBar(true);panel=new RoomPanel;setContentOwned(panel,true);setResizable(false,false);panel->heightChanged=[this](int h){setContentComponentSize(470,h);};centreWithSize(470,385);}
+    RoomWindow():DocumentWindow("OpenBooth room",juce::Colour(0xff17191b),DocumentWindow::closeButton){setUsingNativeTitleBar(true);panel=new RoomPanel;setContentOwned(panel,true);setResizable(false,false);panel->heightChanged=[this](int h){setContentComponentSize(470,h);};centreWithSize(470,385);}
     void closeButtonPressed()override{panel->end();setVisible(false);}
 };
 }

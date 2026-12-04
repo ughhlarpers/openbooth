@@ -1,4 +1,4 @@
-# Syzygy
+# OpenBooth
 
 **A native DJ application for solo sets and a shared four-deck booth over the internet.**
 
@@ -23,7 +23,7 @@ Load tracks from local audio files, a rekordbox collection, or a USB export—th
 
 ## Development Status
 
-Syzygy is actively moving toward its **1.0 release**.
+OpenBooth is actively moving toward its **1.0 release**.
 
 | Area | Status |
 | :--- | :--- |
@@ -38,7 +38,7 @@ See [booth acceptance](native-frontend/docs/BOOTH-ACCEPTANCE.md) for the physica
 
 ## Path to Open Source
 
-Syzygy's goal is to be a fully open-source application that anyone can build, inspect, and contribute to. The native desktop and its audio engine build from source. The [contribution guide](CONTRIBUTING.md) lists the tools and build commands. A project license and release acceptance are pending.
+OpenBooth's goal is to be a fully open-source application that anyone can build, inspect, and contribute to. The native desktop and its audio engine build from source. The [contribution guide](CONTRIBUTING.md) lists the tools and build commands. A project license and release acceptance are pending.
 
 - [x] Buildable source audio engine
 - [x] Documented build dependencies
@@ -48,8 +48,8 @@ Syzygy's goal is to be a fully open-source application that anyone can build, in
 
 ## Join Development
 
-* **Ideas & Questions:** Start a thread in [Discussions](https://github.com/ughhlarpers/syzygy/discussions)
-* **Bugs & Tasks:** Browse [Issues](https://github.com/ughhlarpers/syzygy/issues) and [Open Pull Requests](https://github.com/ughhlarpers/syzygy/pulls)
+* **Ideas & Questions:** Start a thread in [Discussions](https://github.com/ughhlarpers/openbooth/discussions)
+* **Bugs & Tasks:** Browse [Issues](https://github.com/ughhlarpers/openbooth/issues) and [Open Pull Requests](https://github.com/ughhlarpers/openbooth/pulls)
 * **Contributing Code:**
   * **Humans:** Read the [Contribution Guide](CONTRIBUTING.md)
   * **Coding Agents:** Start with [AGENTS.md](AGENTS.md)

@@ -1,6 +1,6 @@
-# Syzygy native Windows preview
+# OpenBooth native Windows preview
 
-Extract the whole ZIP and launch **Syzygy Native Preview.exe**. Keep the other files beside it. Syzygy starts in **Offline Solo** and opens the saved audio output. A fresh profile prefers speakers 1–2 and headphones 3–4 on the default device. A stereo device uses speakers 1–2 and displays why private CUE is unavailable. The preview uses a native JUCE interface and the audio engine listed in `build-evidence.json`.
+Extract the whole ZIP and launch **OpenBooth.exe**. Keep the other files beside it. OpenBooth starts in **Offline Solo** and opens the saved audio output. A fresh profile prefers speakers 1–2 and headphones 3–4 on the default device. A stereo device uses speakers 1–2 and displays why private CUE is unavailable. The preview uses a native JUCE interface and the audio engine listed in `build-evidence.json`.
 
 ## Start a set
 
@@ -13,12 +13,12 @@ Extract the whole ZIP and launch **Syzygy Native Preview.exe**. Keep the other f
 
 ## Library and beatgrids
 
-- **BROWSE** toggles the library for rekordbox USB exports and installed collections. If automatic discovery misses an installed collection, use **LOCATE** and select its `master.db`. Syzygy opens the database, playlists, audio and analysis files read-only. You can hide the library for more deck space.
+- **BROWSE** toggles the library for rekordbox USB exports and installed collections. If automatic discovery misses an installed collection, use **LOCATE** and select its `master.db`. OpenBooth opens the database, playlists, audio and analysis files read-only. You can hide the library for more deck space.
 - The library **KEY** column names the reference deck. Filled badges are the same key and outlined badges show adjacent or relative Camelot keys. It follows the playing tempo master when it has a key, then another playing deck or the selected deck.
 - Drag a row onto a paused deck or choose a target deck and use **LOAD SELECTED**. From the search field, press Enter to focus the results, Up or Down to select, and Enter to load into the selected deck.
 - Scroll over a waveform or use **ZOOM − / +** to change the detail view. Hide those buttons under **View > Waveforms > Show zoom buttons**. Click or drag the overview to seek through the whole track.
-- Syzygy reuses prepared grids, waveforms and cue metadata when available. A track without usable timing is analyzed locally. The analyzer can recognize a supported tempo change. For uncertain timing, keep the waveform and edit the grid manually.
-- **GRID** edits take effect as you make them, including during playback. Use **BEAT 1 HERE**, the grid offset buttons, and undo or reset. Convert a variable grid explicitly before scaling it as a constant tempo. Solo grid and cue changes persist in the local Syzygy profile without modifying the source library.
+- OpenBooth reuses prepared grids, waveforms and cue metadata when available. A track without usable timing is analyzed locally. The analyzer can recognize a supported tempo change. For uncertain timing, keep the waveform and edit the grid manually.
+- **GRID** edits take effect as you make them, including during playback. Use **BEAT 1 HERE**, the grid offset buttons, and undo or reset. Convert a variable grid explicitly before scaling it as a constant tempo. Solo grid and cue changes persist in the local OpenBooth profile without modifying the source library.
 
 Local tracks share a decoded audio budget sized to installed RAM. A single long track can use the space available in that budget. Very long files with no imported timing load with a peak waveform and can be beatgridded manually.
 
@@ -51,22 +51,22 @@ For troubleshooting, open **MIDI MONITOR**, select **START CAPTURE**, move the c
 
 ## Shared booth
 
-Open **Settings → Room** and enter your DJ name. Pause decks and clear queued actions before hosting or joining. Share the room code privately. The Room panel shows whether transport uses a direct connection, relay, or both. If it reports a version mismatch, use matching Syzygy versions.
+Open **Settings → Room** and enter your DJ name. Pause decks and clear queued actions before hosting or joining. Share the room code privately. The Room panel shows whether transport uses a direct connection, relay, or both. If it reports a version mismatch, use matching OpenBooth versions.
 
-Each booth renders audio locally. The room shares track preparation and performance state. Headphone CUE and local output level stay local. On a signaling interruption, Syzygy tries to reconnect while local playback continues. If the networking helper stops, use **Back to Solo**. Loaded tracks and an active local recording can stay in place.
+Each booth renders audio locally. The room shares track preparation and performance state. Headphone CUE and local output level stay local. On a signaling interruption, OpenBooth tries to reconnect while local playback continues. If the networking helper stops, use **Back to Solo**. Loaded tracks and an active local recording can stay in place.
 
 A self-hosted room endpoint can be set under **Self-hosted service**. Use the [separate-network guide](docs/MIXED-OS-ROOM-ACCEPTANCE.md) for the packaged Windows rehearsal.
 
 ## Recording and recovery
 
-- **REC** records the stereo programme to WAV, including mixer and FX. Private headphone CUE and local master output level stay out of the take. **STOP REC**, disabling audio or closing Syzygy normally finalizes the file.
+- **REC** records the stereo programme to WAV, including mixer and FX. Private headphone CUE and local master output level stay out of the take. **STOP REC**, disabling audio or closing OpenBooth normally finalizes the file.
 - While the file is opening, **CANCEL REC** stops the take before it captures audio. An empty WAV may remain if the file was already opened.
 - Open **Settings → Recording and takes** to see recording status, show the saved file, or choose the folder for future takes. The default is **Documents/Syzygy Recordings**.
-- **Take saved** confirms Syzygy could read the finalized WAV header and verify its file length. A missing or damaged file appears as **Incomplete take** with the intended path.
-- After an interruption, use **Settings → Recording and takes → Recover WAV** and select the stopped recording. Syzygy saves a separate copy when the header and available audio disagree. It preserves the original. **Recovered partial WAV** means a consistent header declared frames that were missing from disk.
+- **Take saved** confirms OpenBooth could read the finalized WAV header and verify its file length. A missing or damaged file appears as **Incomplete take** with the intended path.
+- After an interruption, use **Settings → Recording and takes → Recover WAV** and select the stopped recording. OpenBooth saves a separate copy when the header and available audio disagree. It preserves the original. **Recovered partial WAV** means a consistent header declared frames that were missing from disk.
 
 ## Performance and preview status
 
 **Settings → Performance** shows process CPU and memory, audio buffers, room clock and transfer information, and waveform paint timing. Paint timing measures the waveform work. **Reduce moving waveform detail** lightens the scrolling display while keeping the overview, beatgrid and cue markers. **Export 8s deck preview** in **Performance** writes a raw stereo Float32 diagnostic. Use **REC** for an ordinary WAV.
 
-Read the bundled preview notes for this ZIP's validation status. Follow the [booth acceptance guide](docs/BOOTH-ACCEPTANCE.md) for physical devices and listening, and use the [room rehearsal guide](docs/MIXED-OS-ROOM-ACCEPTANCE.md) from two endpoints to verify separate networks. Current macOS acceptance is pending. Syzygy is in pre-1.0 development.
+Read the bundled preview notes for this ZIP's validation status. Follow the [booth acceptance guide](docs/BOOTH-ACCEPTANCE.md) for physical devices and listening, and use the [room rehearsal guide](docs/MIXED-OS-ROOM-ACCEPTANCE.md) from two endpoints to verify separate networks. Current macOS acceptance is pending. OpenBooth is in pre-1.0 development.

@@ -446,7 +446,7 @@ public:
         addClubProfile.setTooltip("Add the selected preset to the connected input without replacing existing mappings.");
         addClubProfile.onClick=[this]{addStarterProfile(true);};
         scan.onClick=[this]{scanDevices();};
-        rememberInputs.setTooltip("Reopen explicitly connected MIDI inputs with stable operating-system IDs when Syzygy starts.");
+        rememberInputs.setTooltip("Reopen explicitly connected MIDI inputs with stable operating-system IDs when OpenBooth starts.");
         rememberInputs.onClick=[this]{
             try{saveRememberedInputs();}
             catch(const std::exception& e){
