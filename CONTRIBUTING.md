@@ -6,7 +6,7 @@ Start in [Discussions](https://github.com/ughhlarpers/openbooth/discussions) for
 
 ## Get a working copy
 
-During private development, contributors with access can use a topic branch in the shared repo. After the public launch, contributors can fork the repository and send a pull request without write access to the original. Choose **Fork** on GitHub, clone your fork, and add the original as `upstream`.
+Choose **Fork** on GitHub, clone your fork, and add the original as `upstream`. A fork lets you propose changes without write access to OpenBooth.
 
 ```sh
 git clone https://github.com/YOUR-LOGIN/openbooth.git
@@ -68,6 +68,19 @@ Test with an isolated profile and synthetic audio. Report whether you used loopb
 
 1. Push your topic branch. On GitHub, open a draft PR against `ughhlarpers/openbooth:main`.
 2. Link the issue and explain the user-facing change. Include the test commands, outcomes, and any checks that still need hardware, another network, or macOS.
-3. Request review when the patch is ready. Maintainers review and merge changes into `main`. Keep the PR up to date instead of opening a second one for the same task.
+3. Request review when the patch is ready. A maintainer reviews each PR and decides whether to merge it manually. Passing checks are part of the review. Keep auto-merge off. Keep the PR up to date instead of opening a second one for the same task.
 
 If you hand the work to someone else, leave a PR comment with the branch, latest commit, working tests, and next step. For AI-assisted work, point your coding agent to [AGENTS.md](AGENTS.md), the issue and the active PR. Review the patch and its evidence before submitting.
+
+
+## Report a bug or share a preset
+
+Include the OpenBooth version, operating system, steps to reproduce, and what you expected to see. For an audio or controller issue, include the device model, firmware, connection mode, and output routing. Use a synthetic or redistributable sample when a track is needed to reproduce the issue. Remove personal paths, room codes and account information from captures.
+
+Use [Discussions](https://github.com/ughhlarpers/openbooth/discussions) to share controller mappings and themes. In **Settings → MIDI**, export **Share selected controller** for a portable mapping. Include the controller model, OS, supported controls, and any setup steps. Share only files you have permission to distribute. Give others a clear way to reuse your preset by stating its license.
+
+Report a security vulnerability privately using [GitHub's private advisory form](https://github.com/ughhlarpers/openbooth/security/advisories/new).
+
+## Source and assets
+
+OpenBooth does not currently have a repository-wide license. Individual dependencies and bundled assets have their own notices. Before proposing a new dependency, asset or copied snippet, document its origin and license in the PR. Use original implementations and public documentation for compatibility work. Keep third-party notices and attribution with files that require them.

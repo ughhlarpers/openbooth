@@ -80,3 +80,9 @@ OpenBooth is in pre-1.0 development. This release targets Windows x64. Windows s
 [Build and contribute](CONTRIBUTING.md) · [Report an issue](https://github.com/ughhlarpers/openbooth/issues) · [Code and asset provenance](docs/OPENBOOTH-PROVENANCE.md)
 
 The native desktop and audio engine build from source. A project-wide open-source license is still pending. Dependency notices ship with the app.
+
+## Contribute
+
+See the [contribution guide](CONTRIBUTING.md) for build instructions, bug reports, sharing controller presets and themes, and the manual pull request review process.
+
+Join the [OpenBooth Discord](https://discord.gg/rf7XgaB2s) for setup help, controller presets, and development chat.
