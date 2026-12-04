@@ -2,6 +2,7 @@
 import argparse
 import array
 import base64
+from contextlib import closing
 import hashlib
 import json
 import math
@@ -293,11 +294,13 @@ def write_legacy_export(file, audio='/Contents/tone.wav', title='Legacy selectio
     # A single generated legacy track uses ID 1. The OneLibrary export
     # assigns that row ID to a different track in this same fixture directory.
     page = 4096
-    pdb = bytearray(2 * page)
-    struct.pack_into('<III', pdb, 4, page, 1, 2)
-    struct.pack_into('<IIII', pdb, 28, 0, 0, 1, 1)
-    pdb[page + 24] = 1
-    struct.pack_into('<H', pdb, 2 * page - 4, 1)
+    pdb = bytearray(4 * page)
+    struct.pack_into('<III', pdb, 4, page, 3, 4)
+    for number, table in enumerate((0, 7, 8), start=1):
+        struct.pack_into('<IIII', pdb, 28 + (number - 1) * 16, table, 0, number, number)
+        struct.pack_into('<I', pdb, number * page + 8, table)
+        pdb[number * page + 24] = 1
+        struct.pack_into('<H', pdb, (number + 1) * page - 4, 1)
     row = page + 40
     struct.pack_into('<H', pdb, row, 36)
     struct.pack_into('<I', pdb, row + 72, 1)
@@ -309,6 +312,10 @@ def write_legacy_export(file, audio='/Contents/tone.wav', title='Legacy selectio
         pdb[row + offset] = 2 * (len(value) + 1) + 1
         pdb[row + offset + 1:row + offset + 1 + len(value)] = value
         offset += 1 + len(value)
+    name = b'Legacy playlist'
+    struct.pack_into('<IIIII', pdb, 2 * page + 40, 0, 0, 0, 41, 0)
+    pdb[2 * page + 60:2 * page + 61 + len(name)] = bytes([2 * (len(name) + 1) + 1]) + name
+    struct.pack_into('<III', pdb, 3 * page + 40, 1, 1, 41)
     file.write_bytes(pdb)
 
 
@@ -318,6 +325,9 @@ legacy_catalogue = catalogue(root, 'both-exports')
 assert legacy_catalogue['sourceKind'] == 'legacy-usb'
 [legacy_track] = legacy_catalogue['tracks']
 assert legacy_track['title'] == 'Legacy selection' and legacy_track['id'] == 1
+[legacy_playlist] = legacy_catalogue['playlists']
+assert legacy_playlist['contentId'] == 'legacy-usb:playlist:41:0:Legacy playlist'
+assert legacy_catalogue['entries'] == [dict(playlistId=41, trackId=1, entryIndex=1)]
 legacy_selector = legacy_track.get('contentId', str(legacy_track['id']))
 both_before = stamp(root)
 legacy_prepared = out / 'legacy-prepared.json'
@@ -376,6 +386,87 @@ assert not (out / 'stale-onelibrary-load.json').exists() and stamp(root) == lega
 modern_db.with_suffix('.disabled').rename(modern_db)
 assert stamp(root) == both_before
 checks['onelibrary-selector-does-not-fall-through'] = True
+
+
+def refresh_selection():
+    """Drive the normal refresh callback with generated, device-free discovery."""
+    import importlib
+
+    probe = importlib.import_module('mixed-analysis-playback-acceptance')
+    directory = out / 'usb-refresh'
+    directory.mkdir()
+    export = directory / 'export'
+    shutil.copytree(out / 'plain-wal', export)
+    legacy_copy = export / 'PIONEER/rekordbox/export.pdb'
+    if legacy_copy.exists():
+        legacy_copy.unlink()  # Only the isolated copy should present OneLibrary.
+    database = export / 'PIONEER/rekordbox/exportLibrary.db'
+    booth = probe.Booth('a', directory, exe, 'http://127.0.0.1:1', None, False, False, offline_solo=True)
+    try:
+        def command(**values):
+            booth.command(**values)
+            probe.wait_for(lambda: booth.report()['commandId'] == len(booth.commands), 'command applied')
+
+        def library():
+            return booth.report()['libraryState']
+
+        tone = export / 'Contents/tone.wav'
+        command(t='load', deck=0, source=str(tone))
+        probe.wait_for(lambda: booth.report()['decks'][0]['ready'], 'on-air fixture ready')
+        command(t='ui-control', path='ch0.fader', value=.8)
+        command(t='play', deck=0)
+        probe.wait_for(lambda: booth.report()['decks'][0]['nativePlaying'], 'deck playing')
+        native_id = booth.report()['decks'][0]['nativeTrackId']
+        command(t='library-ui', action='source', root=str(export))
+        probe.wait_for(lambda: len(library()['rows']) == 2 and not library()['reading'], 'initial USB catalogue')
+        command(t='library-ui', action='playlist', id=3)  # Ordered tracks under Folder.
+        probe.wait_for(lambda: library()['rows'][0]['contentId'] == 'onelibrary:22', 'playlist selected')
+        command(t='library-ui', action='select', row=1)
+        selected = library()['drag']['contentId']
+        assert selected == 'onelibrary:' + str(track_id)
+        generation = library()['generation']
+
+        with closing(sqlite3.connect(database)) as connection, connection:
+            # Insert ahead of the selected playlist so its display ID changes.
+            connection.execute("INSERT INTO playlist VALUES(20,0,'Earlier playlist',0,0)")
+            connection.execute("INSERT INTO content VALUES(33,'Outside playlist',12000,"
+                               "'/Contents/wal.wav','',7,4)")
+            connection.execute("UPDATE content SET title='Refreshed selection' WHERE content_id=?", (track_id,))
+        before = stamp(export)
+        start = booth.report()['recordingReport']['acceptedFrames']
+        command(t='library-ui', action='refresh-sources', roots=[str(export)])
+        probe.wait_for(lambda: library()['generation'] > generation and not library()['reading'],
+                       'USB refresh settled')
+        refreshed = library()
+        assert [row['title'] for row in refreshed['rows']] == ['WAL track', 'Refreshed selection'], refreshed
+        assert refreshed['drag']['contentId'] == selected, refreshed
+
+        # Missing USB sources still clear the table and cannot start a fresh drag.
+        command(t='library-ui', action='refresh-sources', roots=[])
+        assert not library()['rows'] and library()['drag'] is None, library()
+        assert booth.report()['decks'][0]['nativeTrackId'] == native_id
+        assert booth.report()['decks'][0]['nativePlaying']
+        end = probe.wait_for(lambda: booth.report()['recordingReport']['acceptedFrames']
+                             if booth.report()['recordingReport']['acceptedFrames'] >= start + 48000 else None,
+                             'programme continued through refresh')
+        booth.command(t='finish-probe')
+        assert booth.process.wait(timeout=15) == 0
+        final = booth.report()
+        assert final['status'] == 'CAPTURED' and final['sourceSoftware'] and not final['audioDeviceOpened']
+        assert stamp(export) == before
+        evidence = probe.programme_evidence(booth, start, end)
+        assert evidence['recordingReport']['rejectedFrames'] == 0
+        return dict(selectedTrack=selected, rows=[row['title'] for row in refreshed['rows']],
+                    generation=refreshed['generation'], removedUsbCleared=True,
+                    recordedFrames=evidence['recordedFrames'], programmeBlocks=evidence['inspectedBlocks'])
+    finally:
+        if booth.process.poll() is None:
+            booth.process.terminate()
+            booth.process.wait(timeout=5)
+
+
+if windows:
+    checks['native-usb-refresh-selection'] = refresh_selection()
 
 result = dict(status='PASS', platform=sys.platform, exportFixture='plain' if args.plain_only else 'plain and encrypted',
               checks=checks, scope='Generated databases, actual desktop drag/load and native offline render. No physical device opened.')
