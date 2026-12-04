@@ -23,6 +23,7 @@
 #include "RoomCodeCopyTest.h"
 #include "AudioPanel.h"
 #include "AudioPreferences.h"
+#include "BoothViewPreferences.h"
 #include "ProgrammeOutputPanel.h"
 #include "RecordingPanel.h"
 #include "RecordingRecovery.h"
@@ -370,7 +371,8 @@ public:
     static constexpr juce_wchar playSymbol=0xe037, pauseSymbol=0xe034, recordSymbol=0xe061;
     const Typeface::Ptr symbols=Typeface::createSystemTypefaceFor(
         SyzygyFontData::MaterialSymbolsRoundedRegular_ttf,SyzygyFontData::MaterialSymbolsRoundedRegular_ttfSize);
-    Font getTextButtonFont(TextButton&,int height)override{return Font(FontOptions(jlimit(10.f,16.f,height*.46f)));}
+    Colour accent{0xff7be0bd};
+    Font getTextButtonFont(TextButton&,int height)override{return Font(FontOptions(jlimit(10.f,15.f,height*.44f),Font::bold));}
     Font getComboBoxFont(ComboBox& box)override{return Font(FontOptions(jlimit(10.f,14.f,box.getHeight()*.48f)));}
     void drawButtonText(Graphics& g,TextButton& button,bool,bool)override{
         auto face=getTextButtonFont(button,button.getHeight());
@@ -402,17 +404,19 @@ public:
     }
     void drawButtonBackground(Graphics& g, Button& button, const Colour& base, bool hover, bool down) override {
         const auto bounds=button.getLocalBounds().toFloat().reduced(.5f);
-        const auto face=base.interpolatedWith(Colour(0xff171819),.18f);
-        const auto top=down?face.darker(.18f):hover?face.brighter(.22f):face.brighter(.07f);
-        g.setGradientFill(ColourGradient(top,bounds.getTopLeft(),face.darker(.14f),bounds.getBottomLeft(),false));
-        g.fillRoundedRectangle(bounds,6);
-        g.setColour(button.hasKeyboardFocus(false)?Colour(0xff71ddcd):face.brighter(.27f));
-        g.drawRoundedRectangle(bounds,6,1);
+        const bool playing=button.getButtonText()=="PAUSE";
+        const auto face=playing?Colour(0xff202825):base;
+        g.setColour(down?face.brighter(.30f):hover?face.brighter(.15f):face);
+        g.fillRoundedRectangle(bounds,3);
+        if(playing||button.hasKeyboardFocus(false)){
+            g.setColour(accent);
+            g.drawRoundedRectangle(bounds,3,1.4f);
+        }
     }
-    Skin() { setColour(TextButton::buttonColourId, Colour(0xff262728));
+    Skin() { setColour(TextButton::buttonColourId, Colour(0xff242526));
         setColour(TextButton::textColourOffId, Colour(0xffe7e7e7));
         setColour(ComboBox::backgroundColourId,Colour(0xff171819));
-        setColour(ComboBox::outlineColourId,Colour(0xff3d3f40));
+        setColour(ComboBox::outlineColourId,Colour(0xff28292b));
         setColour(PopupMenu::backgroundColourId,Colour(0xff202122));
         setColour(Slider::thumbColourId, Colour(0xffe7463d));
         setColour(Slider::rotarySliderFillColourId, Colour(0xffe7463d)); }
@@ -438,10 +442,7 @@ public:
         };
         g.setColour(Colour(0xff0c0e10));g.fillEllipse(circle(1.f));
         const auto cap=circle(.69f);
-        g.setGradientFill(ColourGradient(Colour(0xff424344),cap.getTopLeft(),
-                                        Colour(0xff1b1c1d),cap.getBottomRight(),false));
-        g.fillEllipse(cap);
-        g.setColour(Colour(0xff535860));g.drawEllipse(cap,1.f);
+        g.setColour(Colour(0xff303235));g.fillEllipse(cap);
         const auto angle=start+position*(end-start),ring=radius*.86f;
         const auto weight=jlimit(1.25f,3.f,radius*.105f);
         const auto drawArc=[&](float limit,Colour colour){
@@ -482,6 +483,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     static std::array<Colour,8> defaultHotColors(){return {Colour(0xffe7463d),Colour(0xfff28c32),Colour(0xffffd85a),Colour(0xfff2e9c8),Colour(0xff5db1d1),Colour(0xff3567ad),Colour(0xff65528d),Colour(0xff4e8b78)};}
     std::array<Colour,8> hotColors=defaultHotColors();
     Label title,metadata,badge;
+    syzygy::BoothViewPreferences viewPreferences;
     String loadError;
     File loadSource;
     std::shared_ptr<Track> track,pendingAnalysis;
@@ -521,8 +523,6 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         deckPanel.setSelectedId(1,dontSendNotification);
         deckPanel.setTitle("Deck controls");
         deckPanel.setTooltip("Show hot cues, loop controls, beat jumps or deck options");
-        play.setColour(TextButton::buttonColourId,Colour(0xff24534f));
-        cueButton.setColour(TextButton::buttonColourId,Colour(0xff493a24));
         unload.setButtonText("EJECT");
         for(auto* c:std::initializer_list<Component*>{&minus,&plus,&vinyl,&loopIn,&loopOut,&jumpBack,&jumpForward,&jumpSize,&title,&badge,&metadata,&wave,&overview,&zoomOut,&zoomIn,&unload,&play,&cueButton,&loop,&loopHalf,&loopTwice,&edit,&quantize,&quantizeDivision})addAndMakeVisible(c);
         const char* divisions[]={"1/8","1/4","1/2","1 beat","1 bar","4 bars"};for(int i=0;i<6;++i)quantizeDivision.addItem(divisions[i],i+1);quantizeDivision.setSelectedId(4,dontSendNotification);
@@ -810,8 +810,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
     }
     void paint(Graphics& g)override{
         const auto bounds=getLocalBounds().toFloat();
-        g.setColour(Colour(0xff151617));g.fillRoundedRectangle(bounds,5);
-        g.setColour(Colour(0xff2b2c2d));g.drawRoundedRectangle(bounds.reduced(.5f),5,1);
+        g.setColour(Colour(0xff141517));g.fillRect(bounds);
     }
     void showTransferRetry(bool visible) {
         if (retryTransfer.isVisible()==visible) return;
@@ -839,20 +838,27 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         masterButton.setBounds(header.removeFromRight(63).reduced(1));
         syncButton.setBounds(header.removeFromRight(55).reduced(1));
         title.setBounds(header.reduced(3,0));
-        auto statusRow=r.removeFromTop(compact?17:21);
+        using View=syzygy::BoothViewPreferences;
+        const bool showMetadata=viewPreferences.shows(View::metadata);
+        const bool showPads=viewPreferences.shows(View::pads);
+        const bool showTransport=viewPreferences.shows(View::transport);
+        metadata.setVisible(showMetadata);
+        deckPanel.setVisible(showPads);
+        for(auto* button:{&play,&cueButton,&loop,&edit})button->setVisible(showTransport);
+        auto statusRow=r.removeFromTop(showMetadata||retryTransfer.isVisible()?(compact?17:21):0);
         if (retryTransfer.isVisible()) {
             retryTransfer.setBounds(statusRow.removeFromRight(jmin(126,statusRow.getWidth())).reduced(0,1));
             statusRow.removeFromRight(4);
         }
         metadata.setBounds(statusRow);
-        auto panel=r.removeFromBottom(tight?28:33);
+        auto panel=r.removeFromBottom(showPads?(tight?28:33):0);
         deckPanel.setBounds(panel.removeFromLeft(panel.getWidth()>400?105:91));
         panel.removeFromLeft(8);
-        r.removeFromBottom(tight?2:4);
-        auto transportRow=r.removeFromBottom(tight?32:38);
+        if(showPads)r.removeFromBottom(tight?2:4);
+        auto transportRow=r.removeFromBottom(showTransport?(tight?32:38):0);
         placeControls(transportRow,{{&play,7},{&cueButton,6},{&loop,6},{&edit,5}},5);
-        r.removeFromBottom(tight?1:3);
-        const int view=deckPanel.getSelectedId();
+        if(showTransport)r.removeFromBottom(tight?1:3);
+        const int view=showPads?deckPanel.getSelectedId():0;
         for(auto& pad:hot){pad.setVisible(view==1);if(view!=1)pad.setBounds({});}
         const auto placePanel=[&](int id,ControlGroup group){
             for(const auto& entry:group){
@@ -867,7 +873,8 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
         if(view==1)placeControls(panel,{{&hot[0],1},{&hot[1],1},{&hot[2],1},{&hot[3],1},
                                        {&hot[4],1},{&hot[5],1},{&hot[6],1},{&hot[7],1}},4);
         if(gridOpen)grid.setBounds(r.removeFromBottom(53));
-        auto overviewRow=r.removeFromBottom(tight?20:24);
+        const int overviewHeight=tight?20:24;
+        auto overviewRow=viewPreferences.shows(View::overviewOnTop)?r.removeFromTop(overviewHeight):r.removeFromBottom(overviewHeight);
         zoomIn.setBounds(overviewRow.removeFromRight(26).reduced(1));
         zoomOut.setBounds(overviewRow.removeFromRight(26).reduced(1));
         overview.setBounds(overviewRow.reduced(0,2));
@@ -1108,6 +1115,8 @@ public:
     ThreadPool preparationJobs{1};
     ThreadPool analysisJobs{1};
     ThreadPool saves{1};
+    syzygy::BoothViewPreferences viewPreferences;
+    int automaticDeckCount=4;
     CallbackTimer gridSaveTimer,quantizationSaveTimer;
     struct GridSave {
         File path;
@@ -1287,12 +1296,8 @@ public:
                 if(result==5)safe->fxButton.onClick();
             });
         };
-        layoutButton.setTooltip("Switch between four, two and one visible decks");
-        layoutButton.onClick=[this]{
-            if(singleDeck)setDeckView(4);
-            else if(pairDecks)setDeckView(1);
-            else setDeckView(2);
-        };
+        layoutButton.setTooltip("Choose the deck layout and visible controls");
+        layoutButton.onClick=[this]{showViewMenu();};
         addChildComponent(deckPair);
         deckPair.setTitle("Visible deck pair");
         deckPair.addItemList({"DECKS A / B","DECKS C / D"},1);
@@ -2752,10 +2757,7 @@ public:
     void paint(Graphics& g) override {
         g.fillAll(Colour(0xff0e0f10));
         auto ribbon=getLocalBounds().reduced(6,4).removeFromTop(38).toFloat();
-        g.setGradientFill(ColourGradient(Colour(0xff28292a),ribbon.getTopLeft(),Colour(0xff18191a),ribbon.getBottomLeft(),false));
-        g.fillRoundedRectangle(ribbon,5);
-        g.setColour(Colour(0xff3c3d3e));
-        g.drawRoundedRectangle(ribbon.reduced(.5f),5,1);
+        g.setColour(Colour(0xff191a1c));g.fillRect(ribbon);
     }
     void paintOverChildren(Graphics& g)override{remoteCursors.paint(g);}
     bool keyPressed(const KeyPress& key)override{return midiPicker.isVisible()&&midiPicker.keyPressed(key);}
@@ -2776,6 +2778,67 @@ public:
             closeGridEditorsExcept(focused);
             library.target.setSelectedId(focused+1,dontSendNotification);
         }
+    }
+    void applyBoothView(bool updateDeckLayout=true){
+        constexpr std::array<juce::uint32,4> accents{0xff7be0bd,0xff70bdff,0xffffbe75,0xffd8afff};
+        skin.accent=Colour(accents[static_cast<size_t>(viewPreferences.accent)]);
+        skin.setColour(Slider::thumbColourId,skin.accent);
+        skin.setColour(Slider::rotarySliderFillColourId,skin.accent);
+        for(auto& deck:decks){deck.viewPreferences=viewPreferences;deck.resized();}
+        if(updateDeckLayout)setDeckView(viewPreferences.deckCount==0?automaticDeckCount:viewPreferences.deckCount);
+        else resized();
+        repaint();
+    }
+    void applyViewCommand(int command){
+        using View=syzygy::BoothViewPreferences;
+        switch(command){
+            case 1: case 2: case 4: viewPreferences.deckCount=command;break;
+            case 5: viewPreferences.deckCount=0;break;
+            case 10: viewPreferences.sections=View::full;break;
+            case 11: viewPreferences.sections=View::compact;break;
+            case 12: viewPreferences.sections=View::controller;break;
+            case 20: case 21: case 22: case 23: case 24: viewPreferences.sections^=1<<(command-20);break;
+            case 30: case 31: case 32: case 33: viewPreferences.accent=command-30;break;
+            case 40: viewPreferences={};break;
+            default: return;
+        }
+        applyBoothView(command<=5||command==40);
+        saves.addJob(new Job([file=syzygy::boothViewPreferencesFile(),options=viewPreferences,safe=SafePointer<Booth>(this)]{
+            try{syzygy::saveBoothView(file,options);}
+            catch(const std::exception& e){
+                const String error=e.what();
+                MessageManager::callAsync([safe,error]{
+                    if(safe&&!safe->closing->load())safe->status.setText(error,dontSendNotification);
+                });
+            }
+        }),true);
+    }
+    void showViewMenu(){
+        using View=syzygy::BoothViewPreferences;
+        PopupMenu menu,sections,accent;
+        menu.setLookAndFeel(&skin);
+        menu.addItem(5,"Automatic deck layout",true,viewPreferences.deckCount==0);
+        menu.addItem(1,"One deck",true,viewPreferences.deckCount==1);
+        menu.addItem(2,"Two decks",true,viewPreferences.deckCount==2);
+        menu.addItem(4,"Four decks",true,viewPreferences.deckCount==4);
+        menu.addSeparator();
+        menu.addItem(10,"Full layout",true,viewPreferences.sections==View::full);
+        menu.addItem(11,"Compact layout",true,viewPreferences.sections==View::compact);
+        menu.addItem(12,"Controller layout",true,viewPreferences.sections==View::controller);
+        sections.addItem(20,"Track details",true,viewPreferences.shows(View::metadata));
+        sections.addItem(21,"Transport and Grid row",true,viewPreferences.shows(View::transport));
+        sections.addItem(22,"Pads and deck tools",true,viewPreferences.shows(View::pads));
+        sections.addItem(23,"Tempo controls",true,viewPreferences.shows(View::tempo));
+        sections.addItem(24,"Place overview above waveform",true,viewPreferences.shows(View::overviewOnTop));
+        menu.addSubMenu("Deck controls",sections);
+        const std::array<const char*,4> names{"Mint","Blue","Amber","Violet"};
+        for(size_t i=0;i<names.size();++i)accent.addItem(30+static_cast<int>(i),names[i],true,viewPreferences.accent==static_cast<int>(i));
+        menu.addSubMenu("Accent color",accent);
+        menu.addSeparator();
+        menu.addItem(40,"Reset View settings");
+        menu.showMenuAsync(PopupMenu::Options{}.withTargetComponent(layoutButton),[safe=SafePointer<Booth>(this)](int result){
+            if(safe)safe->applyViewCommand(result);
+        });
     }
     void setDeckView(int count){
         singleDeck=count==1;
@@ -2863,7 +2926,10 @@ public:
             const int heightLimit=area.getHeight()/(narrowFocus?2:3);
             library.setBounds(area.removeFromBottom(jmin(libraryHeight,heightLimit)));
         }
-        const auto place=[this](size_t i,juce::Rectangle<int> bounds){auto footer=bounds.removeFromBottom(27);mt[i].setBounds(footer.removeFromLeft(juce::jlimit(120,135,bounds.getWidth()/4)).reduced(2));
+        const bool showTempo=viewPreferences.shows(syzygy::BoothViewPreferences::tempo);
+        const auto place=[this,showTempo](size_t i,juce::Rectangle<int> bounds){
+            for(auto* control:std::initializer_list<Component*>{&mt[i],&tempoRange[i],&tempoReset[i],&rate[i]})control->setVisible(showTempo);
+            auto footer=bounds.removeFromBottom(showTempo?27:0);mt[i].setBounds(footer.removeFromLeft(juce::jlimit(120,135,bounds.getWidth()/4)).reduced(2));
             tempoRange[i].setBounds(footer.removeFromRight(54).reduced(2));
             tempoReset[i].setBounds(footer.removeFromRight(59).reduced(2));
             rate[i].setBounds(footer.reduced(3));decks[i].setBounds(bounds);};
@@ -2919,12 +2985,17 @@ public:
                 setBounds(bounds);
                 if(normalLaunch){
                     auto& booth=*static_cast<Booth*>(getContentComponent());
-                    if(bounds.getWidth()<1024||bounds.getHeight()<620)booth.setDeckView(1);
-                    else if(bounds.getHeight()<800)booth.setDeckView(2);
+                    if(bounds.getWidth()<1024||bounds.getHeight()<620)booth.automaticDeckCount=1;
+                    else if(bounds.getHeight()<800)booth.automaticDeckCount=2;
                 }else if(bounds.getWidth()<1024||bounds.getHeight()<620)
                     static_cast<Booth*>(getContentComponent())->setSingleDeck(true);
             }
         }else centreWithSize(1440,900);
+        if(normalLaunch){
+            auto& booth=*static_cast<Booth*>(getContentComponent());
+            booth.viewPreferences=syzygy::readBoothView(syzygy::boothViewPreferencesFile());
+            booth.applyBoothView();
+        }
         setVisible(visible);
     }
     void closeButtonPressed() override {JUCEApplication::getInstance()->systemRequestedQuit();}
@@ -5606,9 +5677,9 @@ public:
             }
             booth->deckPair.setSelectedId(2,sendNotificationSync);
             const bool pairCD=pairVisible(2);
-            booth->layoutButton.onClick();
+            booth->applyViewCommand(1);
             const bool pairToSingle=booth->singleDeck&&booth->focused==2&&booth->decks[2].isVisible()&&!booth->deckPair.isVisible();
-            booth->layoutButton.onClick();
+            booth->applyViewCommand(4);
             const bool pairToFour=!booth->singleDeck&&!booth->pairDecks&&std::all_of(booth->decks.begin(),booth->decks.end(),[](const Deck& d){return d.isVisible();});
             const bool pairLayout=pairAB&&pairCD&&pairToSingle&&pairToFour&&pairImage.getSize()>0;
             const auto defaultSpan=deck.wave.visibleSeconds();
@@ -5620,8 +5691,34 @@ public:
             const bool waveformZoom=defaultSpan==8.&&zoomed<defaultSpan&&minimum==2.
                 &&deck.wave.visibleSeconds()==32.&&deck.overview.visibleSeconds()==deck.overview.duration
                 &&!deck.overview.getBounds().intersects(deck.zoomIn.getBounds());
-            pass&=pairLayout&&waveformZoom;
-            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"pairLayout",pairLayout},{"waveformZoom",waveformZoom},{"pairAB",pairAB},{"pairCD",pairCD},{"pairToSingle",pairToSingle},{"pairToFour",pairToFour},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
+            const auto fullWaveHeight=deck.wave.getHeight();
+            booth->applyViewCommand(12);
+            const bool controllerLayout=deck.metadata.isVisible()&&!deck.play.isVisible()&&!deck.deckPanel.isVisible()
+                &&!booth->rate[0].isVisible()&&deck.overview.getBottom()<=deck.wave.getY()
+                &&deck.wave.getHeight()>fullWaveHeight;
+            {
+                FileOutputStream png(out.getSiblingFile("controller-booth.png"));
+                PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
+            }
+            booth->applyViewCommand(11);
+            const bool compactLayout=!deck.metadata.isVisible()&&deck.play.isVisible()
+                &&!deck.deckPanel.isVisible()&&booth->rate[0].isVisible();
+            booth->applyViewCommand(22);
+            booth->applyViewCommand(31);
+            const bool customLayout=deck.deckPanel.isVisible()&&booth->skin.accent==Colour(0xff70bdff);
+            const auto preferenceFile=syzygy::boothViewPreferencesFile();
+            const auto saved=booth->viewPreferences;
+            const auto saveDeadline=Time::getMillisecondCounterHiRes()+2000;
+            while(syzygy::readBoothView(preferenceFile)!=saved&&Time::getMillisecondCounterHiRes()<saveDeadline)
+                Thread::sleep(10);
+            const bool viewSaved=syzygy::readBoothView(preferenceFile)==saved;
+            booth->applyViewCommand(40);
+            const bool viewReset=booth->viewPreferences==syzygy::BoothViewPreferences{}
+                &&deck.metadata.isVisible()&&deck.play.isVisible()&&deck.deckPanel.isVisible()
+                &&booth->rate[0].isVisible()&&deck.overview.getY()>=deck.wave.getBottom();
+            const bool viewOptions=controllerLayout&&compactLayout&&customLayout&&viewSaved&&viewReset;
+            pass&=pairLayout&&waveformZoom&&viewOptions;
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"pairLayout",pairLayout},{"viewOptions",viewOptions},{"viewSaved",viewSaved},{"controllerLayout",controllerLayout},{"compactLayout",compactLayout},{"customLayout",customLayout},{"viewReset",viewReset},{"waveformZoom",waveformZoom},{"pairAB",pairAB},{"pairCD",pairCD},{"pairToSingle",pairToSingle},{"pairToFour",pairToFour},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
                 {"performanceReadings",syzygy::object({{"offline",offlineReadings},{"measured",numericReadings},{"reconnecting",recoveringReadings}})}}));
             if(!pass)setApplicationReturnValue(1);quit();return;
         }

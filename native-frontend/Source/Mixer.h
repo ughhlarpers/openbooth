@@ -55,8 +55,7 @@ public:
     void paint(juce::Graphics& g)override{
         g.fillAll(juce::Colour(0xff141516));
         const auto controls=getLocalBounds().withHeight(cue.getBottom()+5).toFloat().reduced(1);
-        g.setColour(juce::Colour(0xff1d1e1f));g.fillRoundedRectangle(controls,5);
-        g.setColour(juce::Colour(0xff313233));g.drawRoundedRectangle(controls,5,1);
+        g.setColour(juce::Colour(0xff1c1d1f));g.fillRect(controls);
         const auto mark=controls.reduced(10.f,0.f).withHeight(1.f).translated(0,4.f);
         g.setColour(name.findColour(juce::Label::textColourId).withAlpha(.9f));
         g.fillRect(mark);

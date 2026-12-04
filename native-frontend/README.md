@@ -4,7 +4,7 @@ Extract the whole ZIP and launch **Syzygy Native Preview.exe**. Keep the other f
 
 ## Start a set
 
-1. Load an audio file onto a paused deck, or use **BROWSE** to open the library and drag a track onto it. To pick a local file, choose the target deck and select **OPEN FILE** inside Browse. The deck-count button cycles four, two and one visible decks. Choose A/B or C/D in the two-deck view. Hidden decks keep playing.
+1. Load an audio file onto a paused deck, or use **BROWSE** to open the library and drag a track onto it. To pick a local file, choose the target deck and select **OPEN FILE** inside Browse. Use the deck-count button to open View and choose an automatic, one-, two-, or four-deck layout. Choose A/B or C/D in the two-deck view. Hidden decks keep playing.
 2. Open **AUDIO** to choose the output device and listening setup while audio is off. For ordinary speakers or a two-channel interface, choose **Stereo output**. For private headphone monitoring, choose **Speakers 1-2 / headphones 3-4** on an output that exposes at least four channels.
 3. Press **PLAY** when you’re ready. If you disabled audio, **PLAY** opens the selected output again. Use the channel **LEVEL** knobs to mix and **MASTER** for local speaker level.
 4. Use a deck's **CUE** for transport cueing. Use the mixer channel's **CUE** for private headphones, **CUE LEVEL** for headphone volume, and **CUE / MIX** to blend cue with the programme.
@@ -22,6 +22,8 @@ Extract the whole ZIP and launch **Syzygy Native Preview.exe**. Keep the other f
 Source-engine decks accept WAV, MP3, FLAC, AIFF and Ogg, with sample rates from 8 to 192 kHz. Windows also supports AAC in M4A through Media Foundation. For room transfer, the sending Windows booth converts supported M4A audio to a temporary lossless WAV within the room's 512 MiB transfer limit.
 
 ## Decks, mixer and FX
+
+Open **View** from the deck-count button. **Full**, **Compact**, and **Controller** choose which deck rows are visible. **Deck controls** lets you adjust individual rows and move the overview above the main waveform. **Accent color** changes the shared controls. Choices are saved locally, and hidden controls keep their MIDI assignments.
 
 - The deck panel selector switches between **Hot cues**, **Loops**, **Beat jump** and **Options**. **Options** includes eject and quantization controls. **Q** enables timing quantization. **SYNC** follows the tempo master, and **MASTER** selects the tempo leader. A quantized start may show **QUEUED**. Press it again to cancel the pending start.
 - Use an empty hot cue slot to set a cue and an occupied slot to trigger it. Ctrl replaces it and Shift deletes it. Shift and the deck's **CUE** set its main cue.
