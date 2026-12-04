@@ -4,7 +4,7 @@
 
 Mix on one, two, or four decks. Work from local files, rekordbox collections, or USB exports. In a shared room, each booth renders its own audio, so DJs can use private headphone cueing with a compatible four-output interface.
 
-**[Download OpenBooth 0.10.2 for Windows x64](https://github.com/ughhlarpers/openbooth/releases/tag/v0.10.2)** · [Windows user guide](native-frontend/README.md)
+**[Download OpenBooth 0.10.3 for Windows x64](https://github.com/ughhlarpers/openbooth/releases/tag/v0.10.3)** · [Windows user guide](native-frontend/README.md)
 
 Choose the per-user installer or extract the full portable ZIP and launch **OpenBooth.exe**. This release is unsigned. Windows SmartScreen can show an unrecognized-app prompt. SHA-256 checksums are included with the downloads.
 
