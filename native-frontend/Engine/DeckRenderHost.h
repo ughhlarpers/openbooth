@@ -74,7 +74,7 @@ public:
     struct Stats {std::uint64_t applied=0,stale=0,scopeMutes=0,queueFull=0;int fault=0;};
 
     explicit DeckRenderHost(std::size_t byteBudget,double rate,bool corrections=true)
-        :budget(byteBudget),outputRate(rate),correct(corrections){
+        :bendWindow(BendGrainRenderer::prepareWindow(rate)),budget(byteBudget),outputRate(rate),correct(corrections){
         if(!byteBudget||!std::isfinite(rate)||rate<8000||rate>192000)throw std::invalid_argument("Invalid editable host limits");
     }
     // Caller must remove/join its callback before destroying this object.
@@ -148,7 +148,7 @@ public:
             deck={};
             if(command.kind==Kind::load){
                 deck.asset=command.asset;deck.pcm=command.pcm;deck.epoch=command.epoch;
-                if(!deck.renderer.reset(sourceQuery(*deck.pcm),correct)){ack(deck.asset);deck={};fault.store(4);}
+                if(!deck.renderer.reset(sourceQuery(*deck.pcm),bendWindow,correct)){ack(deck.asset);deck={};fault.store(4);}
             }
             // No access to an old pointer or span follows publication of its
             // retirement acknowledgement. Other decks retain their own leases.
@@ -164,7 +164,7 @@ public:
             if(!plan.renderSamples){
                 // The controller, not this host, chooses when paused/ramped
                 // playback becomes silent. Retain PCM, clear sample history.
-                if(deck.sampling){deck.renderer.reset(sourceQuery(*deck.pcm),correct);deck.sampling=false;}
+                if(deck.sampling){deck.renderer.reset(sourceQuery(*deck.pcm),bendWindow,correct);deck.sampling=false;}
                 std::fill_n(out.left.begin(),count,0.f);std::fill_n(out.right.begin(),count,0.f);continue;
             }
             if(plan.frames.size()<count){std::fill_n(out.left.begin(),count,0.f);std::fill_n(out.right.begin(),count,0.f);++scopeMutes;continue;}
@@ -193,6 +193,7 @@ private:
     RenderHandoff<Asset,commandCapacity+deckCount+1> retired;
     // Decks render serially, so the host reserves one shared workspace before playback.
     StereoGrainSearch::Workspace grainWorkspace;
+    const std::vector<double> bendWindow;
     StereoGrainSearch::Query sourceQuery(const PreparedDeckPcm& pcm) noexcept {
         StereoGrainSearch::Query query{pcm.left,pcm.right,pcm.sampleRate,outputRate};
         query.workspace=&grainWorkspace;
