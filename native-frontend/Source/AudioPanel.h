@@ -1,4 +1,5 @@
 #pragma once
+#include "BoothAppearance.h"
 #include <juce_gui_extra/juce_gui_extra.h>
 #include <functional>
 namespace syzygy {
@@ -39,7 +40,7 @@ public:
         put("polling",polling());put("status",status.getText());put("device",output.getText());put("routing",routing.getSelectedId());put("deviceEnabled",output.isEnabled());put("routingEnabled",routing.isEnabled());put("refreshEnabled",refreshDevices.isEnabled());put("button",enable.getButtonText());
         bool contained=true;for(const auto* c:std::initializer_list<const juce::Component*>{&output,&routing,&refreshDevices,&enable,&note,&status})contained&=c->getParentComponent()==this&&getLocalBounds().contains(c->getBounds())&&!c->getBounds().isEmpty();put("contained",contained);return juce::var(o);
     }
-    void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff17191b));}
+    void paint(juce::Graphics& g)override{g.fillAll(themeColour(*this,ThemeRole::panel));}
     void resized()override{
         auto a=getLocalBounds().reduced(22);title.setBounds(a.removeFromTop(30));a.removeFromTop(14);
         outputLabel.setBounds(a.removeFromTop(22));output.setBounds(a.removeFromTop(32));a.removeFromTop(12);

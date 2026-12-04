@@ -1,4 +1,5 @@
 #pragma once
+#include "BoothAppearance.h"
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "EngineFileHost.h"
 namespace syzygy {
@@ -107,7 +108,7 @@ public:
         else if(phase=="preparing")text="Preparing room tracks...";
         connection.setText(text,juce::dontSendNotification);juce::StringArray names;if(auto* o=r["names"].getDynamicObject())for(const auto& entry:o->getProperties())names.add(entry.value.toString());people.setText(names.isEmpty()?(connected?"Waiting for another DJ":""):"Other DJs: "+names.joinIntoString(", "),juce::dontSendNotification);
     }
-    void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff17191b));}
+    void paint(juce::Graphics& g)override{g.fillAll(themeColour(*this,ThemeRole::panel));}
     void resized()override{
         auto a=getLocalBounds().reduced(18);title.setBounds(a.removeFromTop(28));a.removeFromTop(8);auto row=a.removeFromTop(30);nameLabel.setBounds(row.removeFromLeft(88));djName.setBounds(row.removeFromLeft(240));a.removeFromTop(8);row=a.removeFromTop(30);codeLabel.setBounds(row.removeFromLeft(88));roomCode.setBounds(row.removeFromLeft(240));
         a.removeFromTop(12);row=a.removeFromTop(34);host.setBounds(row.removeFromLeft(135));row.removeFromLeft(8);join.setBounds(row.removeFromLeft(135));row.removeFromLeft(8);leave.setBounds(row);

@@ -1,4 +1,5 @@
 #pragma once
+#include "BoothAppearance.h"
 #include <juce_gui_extra/juce_gui_extra.h>
 #include <array>
 #include <vector>
@@ -123,14 +124,15 @@ public:
         repaint();
     }
     std::function<void(double,double)> frameObserved;
+    void refreshAppearance(){waveRaster={};repaint();}
     void paint(juce::Graphics& g) override {
         struct PaintObservation {std::function<void(double,double)>& callback;double began;~PaintObservation(){if(callback)callback(began,juce::Time::getMillisecondCounterHiRes());}};
         PaintObservation observed{frameObserved,frameObserved?juce::Time::getMillisecondCounterHiRes():0.};
-        g.fillAll(juce::Colour(0xff080a0c));
+        g.fillAll(themeColour(*this,ThemeRole::waveform));
         const int width = getWidth();
         if ((bands.empty()&&rgb.empty()) || duration <= 0 || width <= 0) {
             if ((!overview && status.isNotEmpty()) || showOverviewHint) {
-                g.setColour(juce::Colour(0xff92989e));
+                g.setColour(themeColour(*this,ThemeRole::muted));
                 g.drawFittedText(overview ? juce::String(dropHint) : status, getLocalBounds().reduced(4, 0), juce::Justification::centred, 1);
             }
             return;
@@ -138,21 +140,21 @@ public:
         const double span = visibleSeconds();
         const double start = overview ? 0 : position - span * .4;
         paintWaveLayer(g,span,start,width);
-        if(loopActive){g.setColour(juce::Colour(0x30ff8b28));const auto left=static_cast<float>((loopStart-start)/span*width),right=static_cast<float>((loopEnd-start)/span*width);
+        if(loopActive){g.setColour(themeColour(*this,ThemeRole::loop).withAlpha(.19f));const auto left=static_cast<float>((loopStart-start)/span*width),right=static_cast<float>((loopEnd-start)/span*width);
             g.fillRect(left,0.f,right-left,static_cast<float>(getHeight()));}
-        if(loopInMark){const auto x=static_cast<int>((*loopInMark-start)/span*width);g.setColour(juce::Colour(0xffffa300));g.drawVerticalLine(x,0,static_cast<float>(getHeight()));}
+        if(loopInMark){const auto x=static_cast<int>((*loopInMark-start)/span*width);g.setColour(themeColour(*this,ThemeRole::loop));g.drawVerticalLine(x,0,static_cast<float>(getHeight()));}
         if (!overview && bpm >= 20 && bpm <= 400) {
             const auto beat = 60.0 / bpm;
             if(!beatTimes.empty()){
-                for(auto it=std::lower_bound(beatTimes.begin(),beatTimes.end(),start);it!=beatTimes.end()&&*it<start+span;++it){g.setColour(juce::Colour((it-beatTimes.begin())%4==0?0x99ed4b43:0x557c828b));g.drawVerticalLine(static_cast<int>((*it-start)/span*width),0,static_cast<float>(getHeight()));}
+                for(auto it=std::lower_bound(beatTimes.begin(),beatTimes.end(),start);it!=beatTimes.end()&&*it<start+span;++it){g.setColour(themeColour(*this,(it-beatTimes.begin())%4==0?ThemeRole::downbeat:ThemeRole::beat).withAlpha((it-beatTimes.begin())%4==0?.60f:.33f));g.drawVerticalLine(static_cast<int>((*it-start)/span*width),0,static_cast<float>(getHeight()));}
             }else for (int n = static_cast<int>(std::ceil((start - firstBeat) / beat)); firstBeat + n * beat < start + span; ++n) {
                 const auto x = static_cast<float>((firstBeat + n * beat - start) / span * width);
-                g.setColour(juce::Colour(n % 4 == 0 ? 0x99ed4b43 : 0x557c828b));
+                g.setColour(themeColour(*this,n%4==0?ThemeRole::downbeat:ThemeRole::beat).withAlpha(n%4==0?.60f:.33f));
                 g.drawVerticalLine(static_cast<int>(x), 0, static_cast<float>(getHeight()));
             }
         }
-        for(size_t i=0;i<hotCues.size();++i)if(hotCues[i]&&*hotCues[i]>=start&&*hotCues[i]<start+span){const auto x=static_cast<int>((*hotCues[i]-start)/span*width);g.setColour(juce::Colour(hotColors[i]));g.fillRect(x,0,16,14);g.setColour(juce::Colours::white);g.drawText(juce::String::charToString(static_cast<juce::juce_wchar>('A'+i)),x,0,16,14,juce::Justification::centred);}
-        g.setColour(juce::Colours::white);
+        for(size_t i=0;i<hotCues.size();++i)if(hotCues[i]&&*hotCues[i]>=start&&*hotCues[i]<start+span){const auto x=static_cast<int>((*hotCues[i]-start)/span*width);const auto cue=juce::Colour(hotColors[i]);g.setColour(cue);g.fillRect(x,0,16,14);g.setColour(cue.contrasting());g.drawText(juce::String::charToString(static_cast<juce::juce_wchar>('A'+i)),x,0,16,14,juce::Justification::centred);}
+        g.setColour(themeColour(*this,ThemeRole::playhead));
         const int playhead = overview ? overviewPlayheadColumn(position)
                                       : static_cast<int>((position - start) / span * width);
         g.drawVerticalLine(playhead, 0, static_cast<float>(getHeight()));
@@ -231,7 +233,7 @@ private:
             }
             const bool resized=waveRaster.isNull()||waveRaster.getWidth()!=w||waveRaster.getHeight()!=h||rasterScale!=scale;
             if(resized)waveRaster=juce::Image(juce::Image::RGB,w,h,false,juce::SoftwareImageType());
-            juce::Graphics layer(waveRaster);layer.fillAll(juce::Colour(0xff080a0c));layer.addTransform(juce::AffineTransform::scale(scale));drawWaveLayer(layer,span,start,width,stride);
+            juce::Graphics layer(waveRaster);layer.fillAll(themeColour(*this,ThemeRole::waveform));layer.addTransform(juce::AffineTransform::scale(scale));drawWaveLayer(layer,span,start,width,stride);
             rasterScale=scale;rasterStart=start;rasterSpan=span;rasterStride=stride;++rasterBuilds;
         }
         rememberWindow(span,start,scale,width,getHeight());
@@ -264,9 +266,10 @@ private:
             else if (low < high && low < mid) add(5, middle);
             add(6, smallest);
         }
-        constexpr std::array<juce::uint32, 7> colors{0xff004ee0, 0xffffa300, 0xffffffff,
-            0xffb16200, 0xffbbccf5, 0xfffff0d5, 0xfff4ead5};
-        for (size_t i = 0; i < paths.size(); ++i) { g.setColour(juce::Colour(colors[i])); g.fillPath(paths[i]); }
+        for(size_t i=0;i<paths.size();++i){
+            const auto role=static_cast<ThemeRole>(static_cast<size_t>(ThemeRole::waveLow)+i);
+            g.setColour(themeColour(*this,role));g.fillPath(paths[i]);
+        }
         }
     }
     void seek(const juce::MouseEvent& e) {

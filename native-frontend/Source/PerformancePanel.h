@@ -1,4 +1,5 @@
 #pragma once
+#include "BoothAppearance.h"
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "DiagnosticsStats.h"
 #include "ProcessSampler.h"
@@ -100,7 +101,7 @@ public:
         }
         if(!detail.hasKeyboardFocus(true))detail.setText(juce::JSON::toString(r,false),false);
     }
-    void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff17191b));}
+    void paint(juce::Graphics& g)override{g.fillAll(themeColour(*this,ThemeRole::panel));}
     void resized()override{auto a=getLocalBounds().reduced(18);title.setBounds(a.removeFromTop(30));a.removeFromTop(8);summary.setBounds(a.removeFromTop(summaryHeight));reducedWaveforms.setBounds(a.removeFromTop(28));auto actions=a.removeFromTop(32);copy.setBounds(actions.removeFromLeft(220));if(deckPreview)deckPreview->setBounds(actions.removeFromRight(180));a.removeFromTop(6);note.setBounds(a.removeFromTop(34));a.removeFromTop(6);detail.setBounds(a);}
 };
 class PerformanceWindow final : public juce::DocumentWindow {

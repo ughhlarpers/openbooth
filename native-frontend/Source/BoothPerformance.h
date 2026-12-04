@@ -74,5 +74,5 @@ void Booth::showPerformance(){
         };
         panel->state=[this]{return performanceReport();};panel->activeChanged=[this](bool active){wavePaints.reset(active);for(size_t i=0;i<4;++i){if(active)decks[i].wave.frameObserved=[this,i](double began,double ended){wavePaints.painted(i,began,ended);};else decks[i].wave.frameObserved=nullptr;}};
         panel->observe=[this](double now){const auto* peer=getPeer();const bool shown=isShowing()&&(!peer||!peer->isMinimised());for(size_t i=0;i<4;++i)wavePaints.mode(i,decks[i].playing||decks[i].jog.active()||(sharedTrackMode()&&sharedJogBusy(i)),shown&&decks[i].wave.isShowing(),now);};
-    }performanceWindow->setVisible(true);performanceWindow->toFront(true);performanceWindow->panel->begin();
+    }themeWindow(*performanceWindow,skin);performanceWindow->setVisible(true);performanceWindow->toFront(true);performanceWindow->panel->begin();
 }

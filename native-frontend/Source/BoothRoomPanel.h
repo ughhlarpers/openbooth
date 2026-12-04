@@ -19,5 +19,5 @@ void Booth::showRoom(){
         panel->state=[this]{return roomPanelStatus();};
         panel->enter=[this,panel](const var& config){auto c=config.clone();c.getDynamicObject()->setProperty("peer",roomPeer);const bool ok=enterRoom(c);if(!ok){panel->showMessage(status.getText());return false;}try{const auto file=nativeRoomPreferences();if(!file.getParentDirectory().createDirectory())throw std::runtime_error("Cannot create preferences directory");syzygy::writeJson(file,syzygy::object({{"name",c["name"]},{"service",c["service"]},{"peer",roomPeer}}));}catch(const std::exception& e){panel->showMessage("Room preferences could not be saved: "+String(e.what()));}return true;};
         panel->exit=[this,panel]{const bool ok=leaveShared();if(!ok)panel->showMessage(status.getText());return ok;};
-    }roomWindow->setVisible(true);roomWindow->toFront(true);roomWindow->panel->begin();refreshRoom();
+    }themeWindow(*roomWindow,skin);roomWindow->setVisible(true);roomWindow->toFront(true);roomWindow->panel->begin();refreshRoom();
 }

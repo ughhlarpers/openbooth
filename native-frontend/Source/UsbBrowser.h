@@ -1,4 +1,5 @@
 #pragma once
+#include "BoothAppearance.h"
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "EngineFileHost.h"
 #include "HarmonicKey.h"
@@ -37,10 +38,6 @@ public:
     std::function<void(juce::File)> openRequested;
     std::function<void(juce::File,int,int,juce::String)> loadRequested;
     UsbBrowser(){for(auto* c:std::initializer_list<juce::Component*>{&drives,&playlists,&target,&search,&refresh,&choose,&file,&load,&status,&table})addAndMakeVisible(c);
-        table.setColour(juce::ListBox::backgroundColourId,juce::Colour(0xff161718));
-        table.getHeader().setColour(juce::TableHeaderComponent::backgroundColourId,juce::Colour(0xff252627));
-        table.getHeader().setColour(juce::TableHeaderComponent::textColourId,juce::Colour(0xffe0e1e2));
-        table.getHeader().setColour(juce::TableHeaderComponent::outlineColourId,juce::Colour(0xff343637));
         table.setModel(this);table.setMultipleSelectionEnabled(false);table.setTooltip("Enter or double-click to load. Drag a track onto a paused deck.");auto& h=table.getHeader();h.addColumn("TITLE",1,280);h.addColumn("ARTIST",2,200);h.addColumn("BPM",3,75);h.addColumn("KEY",4,60);
         search.setTextToShowWhenEmpty("Search library tracks...",juce::Colours::grey);search.onTextChange=[this]{filter();};
         search.onReturnKey=[this]{
@@ -181,13 +178,13 @@ public:
         if(match==KeyMatch::compatible)return "Compatible with "+reference;
         return "No basic Camelot match with "+reference;
     }
-    void paintRowBackground(juce::Graphics& g,int row,int,int height,bool selected)override{g.fillAll(selected?juce::Colour(0xff334337):juce::Colour(row%2?0xff17191c:0xff111316));g.setColour(juce::Colour(0xff292b2e));g.drawHorizontalLine(height-1,0,2000);}
+    void paintRowBackground(juce::Graphics& g,int row,int,int height,bool selected)override{g.fillAll(themeColour(*this,selected?ThemeRole::selection:row%2?ThemeRole::raised:ThemeRole::panel));g.setColour(themeColour(*this,ThemeRole::border));g.drawHorizontalLine(height-1,0,2000);}
     void paintCell(juce::Graphics& g,int row,int column,int width,int height,bool)override{auto* tracks=catalog["tracks"].getArray();if(!tracks||row<0||row>=getNumRows())return;
         const auto& t=(*tracks)[visible[static_cast<size_t>(row)]];const char* key=column==1?"title":column==2?"artist":column==3?"bpm":"key";
         if(column==4){
             const auto harmonic=keyAt(row);
             if(harmonic){
-                const auto colour=harmonic.colour();
+                const auto colour=harmonic.colour(this);
                 const auto match=matchHarmonicKey(referenceKey,harmonic);
                 const auto chip=juce::Rectangle<int>{3,2,juce::jmax(0,juce::jmin(width-6,44)),juce::jmax(0,height-4)};
                 if(match==KeyMatch::exact){
@@ -197,13 +194,13 @@ public:
                     g.setColour(colour.withAlpha(.85f));
                     g.drawRoundedRectangle(chip.toFloat().reduced(.5f),3.f,1.f);
                 }
-                g.setColour(match==KeyMatch::exact?juce::Colour(0xff131518):colour);
+                g.setColour(match==KeyMatch::exact?colour.contrasting():colour);
                 g.drawText(harmonic.label(),chip,juce::Justification::centred,false);
                 return;
             }
         }
         const auto text=column==3?juce::String(static_cast<double>(t[key]),2):t[key].toString();
-        g.setColour(juce::Colour(0xffdedfe2));g.drawText(text,5,0,width-10,height,juce::Justification::centredLeft);}
+        g.setColour(themeColour(*this,ThemeRole::text));g.drawText(text,5,0,width-10,height,juce::Justification::centredLeft);}
     void cellDoubleClicked(int row,int,const juce::MouseEvent&)override{loadRow(row);}
     void returnKeyPressed(int row)override{loadRow(row);}
     void visibilityChanged()override{encoderRemainder=0;}
