@@ -11,6 +11,8 @@ runtime=p.add_mutually_exclusive_group()
 runtime.add_argument('--engine',type=pathlib.Path,help='Build the Windows compatibility app with the pinned engine executable')
 runtime.add_argument('--source-only',action='store_true',help='Build with the source audio engine (the default)')
 p.add_argument('--node',required=True,type=pathlib.Path)
+p.add_argument('--juce-license',type=pathlib.Path,help='JUCE license file to place in the macOS app bundle')
+p.add_argument('--node-license',type=pathlib.Path,help='LICENSE from the bundled Node.js distribution')
 p.add_argument('--redist',type=pathlib.Path,help='Optional Microsoft VC143 x64 CRT directory for app-local runtime DLLs')
 p.add_argument('--build',required=True,type=pathlib.Path)
 p.add_argument('--policy-tests',action='store_true',help='Also build the separate non-shipping policy test executable')
@@ -22,8 +24,19 @@ if not mac and sys.platform!='win32':
  raise SystemExit('The native desktop builder supports Windows and macOS')
 if mac and (not source_only or a.redist):
  p.error('macOS supports the source audio engine and does not accept --engine or --redist')
+if mac and (not a.juce_license or not a.node_license):
+ p.error('macOS requires --juce-license and --node-license')
 crt_files=required_windows_crt(a.redist.resolve()) if a.redist else ()
 node_source=a.node.resolve()
+if mac:
+ node_license=a.node_license.resolve()
+ allowed={node_source.parent/'LICENSE',node_source.parent.parent/'LICENSE'}
+ if node_license not in allowed:
+  p.error('--node-license must be LICENSE from the same Node distribution as --node')
+ mac_licenses={'JUCE-LICENSE.md':a.juce_license,'NODE-LICENSE.txt':node_license}
+ for license_file in mac_licenses.values():
+  if not license_file.is_file() or not license_file.stat().st_size:
+   p.error(f'Required license is missing or empty: {license_file}')
 try:
  node_version=subprocess.check_output([str(node_source),'--input-type=module','-e',
   "import {DatabaseSync} from 'node:sqlite'; new DatabaseSync(':memory:').close(); console.log(process.versions.node);"],
@@ -94,6 +107,9 @@ shutil.copy2(NATIVE/'tools/live-stub.cjs',output/'live-stub.cjs')
 for name in ('analysis-worker.cjs','rekordbox-pdb.mjs','rekordbox-analysis.mjs','collection-reader.mjs','collection-db.mjs','collection-sqlite.mjs','collection-cipher.mjs','collection-colors.mjs','onelibrary.mjs'):
  shutil.copy2(NATIVE/'Library'/name,output/name)
 stage_network(NATIVE/'Network',output/'Network',native_peer=rtc_source)
+if mac:
+ for name,source in mac_licenses.items():
+  shutil.copy2(source,output/name)
 if source_files()!=sources:raise SystemExit('Native source changed during the build; rebuild before packaging')
 if policy is not None and hashlib.sha256(policy.read_bytes()).hexdigest()!=source_identity['policySHA256']:raise SystemExit('Source identity policy changed during the build; rebuild before packaging')
 worker=(NATIVE/'Library/analysis-worker.cjs').read_text(encoding='utf-8')
