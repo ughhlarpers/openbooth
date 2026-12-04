@@ -78,11 +78,20 @@ void packedGrainSearch() {
         const auto unpacked=StereoGrainSearch::find(query,true,true);
         query.workspace=&workspace;
         const auto packed=StereoGrainSearch::find(query,true,true);
-        for(const auto& result:{unpacked,packed})
+        const auto exact=[&](const StereoGrainSearch::Result& result){
             require(scalar.status==result.status&&scalar.channelsUsed==result.channelsUsed&&
                     scalar.candidateCount==result.candidateCount&&scalar.shiftFrames==result.shiftFrames&&
                     scalar.startSeconds==result.startSeconds&&scalar.score==result.score,
                     "Packed grain search preserves scalar scores and candidate ordering");
+        };
+        exact(unpacked);
+        exact(packed);
+#if defined(_M_X64) && defined(_MSC_VER) && !defined(__clang__)
+        const bool available=workspace.avxPairs;
+        workspace.avxPairs=false;
+        exact(StereoGrainSearch::find(query,true,true));
+        workspace.avxPairs=available;
+#endif
     };
     for(double input:{22050.,24000.,44100.,48000.,96000.,192000.})
         for(double output:{44100.,48000.,96000.,192000.})

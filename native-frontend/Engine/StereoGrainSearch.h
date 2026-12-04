@@ -6,7 +6,10 @@
 #include <limits>
 #include <span>
 #if defined(_M_X64) || defined(__SSE2__)
-#include <emmintrin.h>
+#include <immintrin.h>
+#endif
+#if defined(_M_X64) && defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
 #endif
 #if defined(SYZYGY_GRAIN_PROFILE)
 #include <chrono>
@@ -17,6 +20,40 @@ namespace syzygy::experimental {
 // Grain-boundary search over the deck's prepared PCM, independent of transport
 // and output timing.
 class StereoGrainSearch {
+    using StereoSample=std::array<double,2>;
+#if defined(_M_X64) && defined(_MSC_VER) && !defined(__clang__)
+    static bool canUseAvx() noexcept {
+        int registers[4]{};
+        __cpuid(registers,1);
+        constexpr int avxWithOsSave=(1<<27)|(1<<28);
+        return (registers[2]&avxWithOsSave)==avxWithOsSave&&(_xgetbv(0)&6)==6;
+    }
+
+    struct CoarsePairSums {std::array<double,4> sum,energy,dot;};
+    // Keep AVX instructions out of the caller so the fallback can execute on
+    // older CPUs. Each candidate's additions retain the original order.
+    static __declspec(noinline) CoarsePairSums avxCoarsePair(const StereoSample* first,const StereoSample* second,
+                                                           const StereoSample* reference,int window) noexcept {
+        const auto loadPair=[](const StereoSample& a,const StereoSample& b){
+            return _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_loadu_pd(a.data())),_mm_loadu_pd(b.data()),1);
+        };
+        const auto origin=loadPair(*first,*second);
+        auto sum=_mm256_setzero_pd(),energy=_mm256_setzero_pd(),dot=_mm256_setzero_pd();
+        for(int i=0;i<window;++i){
+            const auto previous=_mm256_broadcast_pd(reinterpret_cast<const __m128d*>(reference[i].data()));
+            const auto value=_mm256_sub_pd(loadPair(first[i],second[i]),origin);
+            sum=_mm256_add_pd(sum,value);
+            energy=_mm256_add_pd(energy,_mm256_mul_pd(value,value));
+            dot=_mm256_add_pd(dot,_mm256_mul_pd(previous,value));
+        }
+        CoarsePairSums result;
+        _mm256_storeu_pd(result.sum.data(),sum);
+        _mm256_storeu_pd(result.energy.data(),energy);
+        _mm256_storeu_pd(result.dot.data(),dot);
+        _mm256_zeroupper();
+        return result;
+    }
+#endif
 public:
 #if defined(SYZYGY_GRAIN_PROFILE)
     // Finite test target only; no production clock or real-time telemetry.
@@ -27,7 +64,11 @@ public:
 #if defined(_M_X64) || defined(__SSE2__)
         // At most two 12.5 ms search sides and one 15 ms window
         // at the maximum 192 kHz track rate, plus rounding room.
-        std::array<std::array<double,2>,2*2400+2880+4> samples;
+        std::array<StereoSample,2*2400+2880+4> samples;
+#endif
+#if defined(_M_X64) && defined(_MSC_VER) && !defined(__clang__)
+        // The render host constructs its workspace before starting audio.
+        bool avxPairs = canUseAvx();
 #endif
     };
     struct Query {
@@ -80,7 +121,7 @@ public:
         // for every candidate. 15 ms at the numeric 192 kHz bound = 2880.
         constexpr int maximumWindow=2880;
         if(window>maximumWindow)return result;
-        std::array<std::array<double,2>,maximumWindow> referenceSamples;
+        alignas(16) std::array<std::array<double,2>,maximumWindow> referenceSamples;
         std::array<double, 2> referenceEnergy {}, referenceMean {};
         std::array<bool, 2> active {};
         for (int channel = 0; channel < 2; ++channel) {
@@ -129,6 +170,43 @@ public:
         const double upper = std::abs(lag) > .7 * reach && lag > 0 ? .35 * reach : reach;
         double bestScore = -INFINITY;
         int bestShift = 0;
+        const auto keepScore = [&](int shift, double score) {
+            score = score / result.channelsUsed - .02 * std::abs(shift) / reach;
+            ++result.candidateCount;
+#if defined(SYZYGY_GRAIN_PROFILE)
+            ++profile().candidates;
+#endif
+            // Strict comparison preserves deterministic first-winner ordering.
+            if (score > bestScore) { bestScore = score; bestShift = shift; }
+        };
+        const auto scoreCentered = [&](const std::array<double,2>& dot,const std::array<double,2>& energy,
+                                       const std::array<double,2>& sum) {
+            double score=0;
+            for(int channel=0;channel<2;++channel)if(active[channel]){
+                // A constant candidate contributes zero to the active reference channel.
+                const double variance=std::max(0.0,energy[channel]-sum[channel]*sum[channel]/window);
+                if(variance>window*1e-12)score+=dot[channel]/std::sqrt(variance*referenceEnergy[channel]);
+            }
+            return score;
+        };
+#if defined(_M_X64) && defined(_MSC_VER) && !defined(__clang__)
+        const auto unitRange = [&](double start) -> const StereoSample* {
+            const auto first=static_cast<std::size_t>(start);
+            const auto fraction=start-static_cast<double>(first);
+            const auto roundingBound=std::numeric_limits<double>::epsilon()*(start+window);
+            return fraction<1-roundingBound?packed->data()+(first-packStart):nullptr;
+        };
+        const auto pairedCoarse = [&](int firstShift, int secondShift) {
+            if(firstShift<lower||secondShift>upper)return false;
+            const auto* first=unitRange(desired+firstShift);
+            const auto* second=unitRange(desired+secondShift);
+            if(!first||!second)return false;
+            const auto [sum,energy,dot]=avxCoarsePair(first,second,referenceSamples.data(),window);
+            keepScore(firstShift,scoreCentered({dot[0],dot[1]},{energy[0],energy[1]},{sum[0],sum[1]}));
+            keepScore(secondShift,scoreCentered({dot[2],dot[3]},{energy[2],energy[3]},{sum[2],sum[3]}));
+            return true;
+        };
+#endif
         const auto consider = [&](int shift) {
             if (shift < lower || shift > upper) return;
             double score = 0;
@@ -202,12 +280,7 @@ public:
                         dot[channel]+=referenceSamples[static_cast<std::size_t>(i)][channel]*value;
                     }
                 }
-                for(int channel=0;channel<2;++channel)if(active[channel]){
-                    // An active reference facing a constant candidate contributes zero,
-                    // rather than disappearing from the stereo denominator.
-                    const double variance=std::max(0.0,energy[channel]-sum[channel]*sum[channel]/window);
-                    if(variance>window*1e-12)score+=dot[channel]/std::sqrt(variance*referenceEnergy[channel]);
-                }
+                score=scoreCentered(dot,energy,sum);
             }else for(int channel=0;channel<2;++channel){
                 if(!active[channel])continue;double dot=0,energy=0;
                 // Keep native-reference arithmetic and sample ordering intact.
@@ -218,15 +291,19 @@ public:
                 }
                 score+=dot/std::sqrt((energy+1e-9)*(referenceEnergy[channel]+1e-9));
             }
-            score = score / result.channelsUsed - .02 * std::abs(shift) / reach;
-            ++result.candidateCount;
-#if defined(SYZYGY_GRAIN_PROFILE)
-            ++profile().candidates;
-#endif
-            // Strict comparison preserves deterministic first-winner ordering.
-            if (score > bestScore) { bestScore = score; bestShift = shift; }
+            keepScore(shift,score);
         };
-        for (int shift = -reach; shift <= reach; shift += 8) consider(shift);
+        for(int shift=-reach;shift<=reach;shift+=8){
+#if defined(_M_X64) && defined(_MSC_VER) && !defined(__clang__)
+            // Unit-rate coarse shifts visit contiguous packed samples. Each
+            // candidate keeps the original floating-point accumulation order.
+            if(usePacked&&q.workspace->avxPairs&&stride==1&&window>=1440&&shift+8<=reach&&pairedCoarse(shift,shift+8)){
+                shift+=8;
+                continue;
+            }
+#endif
+            consider(shift);
+        }
         const int first = std::max(-reach, bestShift - 7), last = std::min(reach, bestShift + 7);
         for (int shift = first; shift <= last; ++shift) consider(shift);
         result.score = std::isfinite(bestScore) ? bestScore : 0;
