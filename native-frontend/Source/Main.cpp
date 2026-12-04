@@ -1184,7 +1184,11 @@ public:
                     if(shared->hasLegacyJogPeer())status.setText("Match VINYL manually on the older DJ build",dontSendNotification);
                 }else if(engine.running())engine.send(syzygy::object({{"t","jogmode"},{"deck",static_cast<int>(i)},{"cdj",!vinyl}}));
             };
-            decks[i].onUsb=[this,i]{toggleLibrary(static_cast<int>(i));};
+            decks[i].onUsb=[this,i]{
+                focusDeck(static_cast<int>(i));
+                library.target.setSelectedId(static_cast<int>(i+1),dontSendNotification);
+                showLibrary();
+            };
             decks[i].onTransport=[this,i](double pos,bool playing,bool jump){if(!audioReady||!decks[i].engineReady){
                     if(!playing||jump||decks[i].cueHeld){cancelAudioPlay(i);if(playing)status.setText("Wait for audio buffering, or press PLAY to open audio",dontSendNotification);return false;}
                     const bool followRoom=sharedTrackMode()&&(decks[i].queuedStart||
@@ -1836,15 +1840,12 @@ public:
                 safe->resized();
             });
     }
-    void toggleLibrary(int target=-1){
+    void toggleLibrary(){
         if(library.isVisible()){
             libraryOpen=false;
             resized();
         }else{
-            if(target>=0){
-                focusDeck(target);
-                library.target.setSelectedId(target+1,dontSendNotification);
-            }else if(libraryNeedsDeckFocus()){
+            if(libraryNeedsDeckFocus()){
                 const auto editing=std::find_if(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
                 if(editing!=decks.end())focusDeck(static_cast<int>(editing-decks.begin()));
             }
