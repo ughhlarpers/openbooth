@@ -1326,6 +1326,11 @@ public:
         d.pendingAnalysis.reset();d.analysisInFlight=true;d.analysisError.clear();d.showTransferRetry(false);d.grid.setEnabled(false);d.autoLoop.setEnabled(false);
         d.wave.status="Preparing track in background...";d.wave.clearWaveData();d.overview.clearWaveData();d.wave.hotCues={};d.overview.hotCues={};d.hotLoopEnds={};d.wave.duration=d.overview.duration=0;d.track.reset();d.refreshHot();d.setPosition(0);d.repaint();
     }
+    bool deckInUseForReplacement(size_t index){
+        const auto& d=decks[index];
+        return d.playing||d.queuedStart||d.cueHeld||d.jog.active()||sharedJogBusy(index)||
+               pendingAudioPlays[index]||(engine.running()&&engine.snapshot().decks[index].playing);
+    }
     bool canCommitStagedReplacement(size_t index){
         auto& d=decks[index];
         if(!d.stagingReplacement)return true;
@@ -1342,8 +1347,7 @@ public:
             for(const auto& action:shared->timelines.transportPlan(deck,shared->now()))
                 committedPlay|=static_cast<bool>(action["playing"]);
         }else committedPlay=soloTimeline.pending(deck,engine.nowNs()*1e-6).has_value();
-        if(d.playing||d.queuedStart||d.cueHeld||d.jog.active()||sharedJogBusy(index)||pendingAudioPlays[index]||
-           committedPlay||(engine.running()&&engine.snapshot().decks[index].playing)){
+        if(committedPlay||deckInUseForReplacement(index)){
             d.stagingReplacement=false;
             d.loadSource=File{};
             status.setText("Replacement cancelled because the deck is in use",dontSendNotification);
@@ -1706,9 +1710,16 @@ public:
                 if(safe->loadRequestSerial[index]!=serial)return;
                 safe->loadPreflightCancel[index].reset();
                 const auto& deck=safe->decks[index];
-                if(deck.generation!=deckGeneration||deck.playing||deck.jog.active()||
-                   deck.queuedStart||deck.cueHeld||safe->pendingAudioPlays[index]||!safe->shared->clock.synced()||
+                if(deck.generation!=deckGeneration||
                    loadStamp(safe->shared->timelines.load(static_cast<int>(index)))!=roomLoad)return;
+                if(!safe->shared->clock.synced()){
+                    safe->status.setText("Replacement cancelled because the room clock is unavailable",dontSendNotification);
+                    return;
+                }
+                if(safe->deckInUseForReplacement(index)){
+                    safe->status.setText("Replacement cancelled because the deck is in use",dontSendNotification);
+                    return;
+                }
                 if(!error.isEmpty()){safe->status.setText(error,dontSendNotification);return;}
                 if(!converted){safe->load(index,audio,preparation);return;}
                 if(safe->cancelled[index])safe->cancelled[index]->store(true);
