@@ -59,6 +59,16 @@ try:
     partial = Path(marker["output"])
     scratch = Path(booth.report()["temporaryDirectory"])
     assert partial.parent == scratch and partial.name.startswith("library-") and partial.is_file()
+    generation = booth.report()["libraryState"]["generation"]
+    booth.command(t="library-ui", action="refresh-sources", roots=[])
+    refreshed = probe.wait_for(lambda: current if (current := booth.report())["commandId"] == len(booth.commands)
+                               else None, "older discovery result applied")
+    pending = refreshed["libraryState"]
+    result["libraryDuringStaleDiscovery"] = {key: pending[key] for key in ("generation", "reading", "status")}
+    assert pending["reading"] and pending["generation"] == generation
+    assert pending["status"] == "Reading rekordbox playlists...", pending["status"]
+    assert refreshed["decks"][0]["nativePlaying"] and refreshed["decks"][0]["nativeTrackId"] == audio_id
+
     began = time.monotonic()
     booth.command(t="library-ui", action="source", root=str(winner))
 

@@ -182,7 +182,7 @@ class LibrarySourceProfile final : private Timer {
         }
         if(phase==1){
             if(current-sourceBegan>30000){fail("Large collection did not publish");return;}
-            if(booth.libraryReadPending||library.getNumRows()==0)return;
+            if(booth.libraryReadPending()||library.getNumRows()==0)return;
             const auto elapsed=now()-sourceBegan;
             results.add(sourceRow("source-selection-large",elapsed));
             startFirstSearch();return;
@@ -193,7 +193,7 @@ class LibrarySourceProfile final : private Timer {
         }
         if(phase==3){
             if(current-refreshBegan>30000){fail("Preserve refresh did not publish");return;}
-            if(booth.libraryReadPending)return;
+            if(booth.libraryReadPending())return;
             const auto elapsed=now()-refreshBegan;
             const bool selection=contentIdAt(library,library.table.getSelectedRow())==selectedContent;
             auto row=sourceRow("source-refresh-preserve",elapsed);
@@ -206,7 +206,7 @@ class LibrarySourceProfile final : private Timer {
         }
         if(phase==4){
             if(current-smallBegan>30000){fail("Small collection did not publish");return;}
-            if(booth.libraryReadPending)return;
+            if(booth.libraryReadPending())return;
             const auto elapsed=now()-smallBegan;
             auto row=sourceRow("source-switch-small",elapsed);
             const auto smallRows=library.getNumRows();
@@ -235,7 +235,7 @@ class LibrarySourceProfile final : private Timer {
         }
         if(phase==6){
             if(current-phaseAt>30000){fail("Latest catalogue generation did not publish");return;}
-            if(booth.libraryReadPending){
+            if(booth.libraryReadPending()){
                 if(library.getNumRows()!=0){fail("Obsolete catalogue published while loading the latest generation");return;}
                 return;
             }
@@ -259,7 +259,7 @@ class LibrarySourceProfile final : private Timer {
         }
         if(phase==7){
             if(current-phaseAt>30000){fail("Previous source read did not finish");return;}
-            if(booth.libraryReadPending)return;
+            if(booth.libraryReadPending())return;
             const auto rows=library.getNumRows();
             const bool discarded=rows==0&&library.searchIndexEntries()==0&&!booth.libraryWatch.isTimerRunning();
             results.add(syzygy::object({{"operation","source-changed-before-notification"},
@@ -270,7 +270,7 @@ class LibrarySourceProfile final : private Timer {
         }
         if(phase==8){
             if(current-phaseAt>30000){fail("Selected source did not recover after notification");return;}
-            if(booth.libraryReadPending)return;
+            if(booth.libraryReadPending())return;
             juce::SparseSet<int> selected;selected.addRange({0,1});
             const auto payload=library.getDragSourceDescription(selected);
             const bool recovered=library.getNumRows()==1&&library.searchIndexEntries()==100&&
