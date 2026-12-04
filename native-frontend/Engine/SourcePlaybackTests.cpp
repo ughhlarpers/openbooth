@@ -90,6 +90,11 @@ void packedGrainSearch() {
                                std::nextafter(11000.5,0.),11000.5,std::nextafter(11000.5,12000.),11000.75})
                 compare({left,right,input,output,1900/input,target/input,
                          static_cast<int>(std::round(.0075*output))});
+    // 96,067 Hz rounds to a 1,441-frame window. Exercise both half-rate
+    // phases, including the unpaired final sample and initial sample.
+    constexpr double oddWindowRate=96067., halfRate=oddWindowRate/2;
+    for(double target:{11000.25,11000.75})
+        compare({left,right,halfRate,oddWindowRate,1900./halfRate,target/halfRate,720});
     StereoGrainSearch::Query query{left,right,48000,48000,1900./48000,11000./48000};
     left[10900]=std::numeric_limits<float>::quiet_NaN();
     compare(query);
