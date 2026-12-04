@@ -164,19 +164,23 @@ public:
     }
 
     ProgrammeCallbackAdapter::Result process(std::size_t frames, Buses output) noexcept {
-        auto peaks=std::array<float,4>{};
+        std::array<float,4> peaks{},inputs{};
         bool generated=false;
-        const auto result=callback.process(frames, output, [this,&peaks,&generated](std::uint64_t frame, Buses block) noexcept {
+        const auto result=callback.process(frames, output, [this,&peaks,&inputs,&generated](std::uint64_t frame, Buses block) noexcept {
             applyControls(frame);
             if(!stage.render(host, mix, local, block,
                 [this, frame](const auto& decks, auto& plans) noexcept { resolve(frame, decks, plans); },ProgrammeRenderStage::quantum,frame))return false;
             generated=true;
             const auto& levels=stage.postLevelPeaks();
-            for(std::size_t i=0;i<peaks.size();++i)peaks[i]=std::max(peaks[i],levels[i]);
+            const auto& pre=stage.preLevelPeaks();
+            for(std::size_t i=0;i<peaks.size();++i){
+                peaks[i]=std::max(peaks[i],levels[i]);
+                inputs[i]=std::max(inputs[i],pre[i]);
+            }
             return true;
         });
-        if(result!=ProgrammeCallbackAdapter::Result::ok)channelPeaks.fill(0.f);
-        else if(generated)channelPeaks=peaks;
+        if(result!=ProgrammeCallbackAdapter::Result::ok){channelPeaks.fill(0.f);channelInputs.fill(0.f);}
+        else if(generated){channelPeaks=peaks;channelInputs=inputs;}
         return result;
     }
     struct Placement {
@@ -199,6 +203,7 @@ public:
     // the end of the generated quantum, which can be ahead of delivery.
     const auto& generatedPositions() const noexcept { return positions; }
     const auto& postLevelPeaks() const noexcept { return channelPeaks; }
+    const auto& preLevelPeaks() const noexcept { return channelInputs; }
     ProgrammeCallbackAdapter::Snapshot snapshot() const noexcept { return callback.snapshot(); }
     void requestStop() noexcept {
         stopping.store(true);
@@ -241,7 +246,7 @@ private:
     static constexpr std::size_t capacity = 128;
     DeckRenderHost host;
     ProgrammeRenderStage stage;
-    std::array<float,4> channelPeaks{};
+    std::array<float,4> channelPeaks{},channelInputs{};
     ProgrammeCallbackAdapter callback;
     RenderHandoff<Control, capacity> controls;
     std::array<Control,capacity> pending;

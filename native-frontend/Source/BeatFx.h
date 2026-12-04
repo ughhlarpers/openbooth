@@ -30,7 +30,19 @@ class BeatFx final : public juce::Component, private juce::Timer {
     double lastTap=0;
     std::vector<double> taps;
     bool flash=false;
-    void timerCallback()override {flash=!flash;on.setColour(juce::TextButton::buttonOnColourId,juce::Colour(flash?0xffe95049:0xff79322e));}
+    juce::Colour boothAccent{0xff7be0bd},targetAccent=boothAccent;
+    void updateSwitchColour(){on.setColour(juce::TextButton::buttonOnColourId,targetAccent.darker(flash?.4f:1.7f));}
+    void timerCallback()override {flash=!flash;updateSwitchColour();}
+    void refreshAccent(){
+        targetAccent=boothAccent;
+        size_t selected=0,count=0;
+        for(size_t i=0;i<4;++i)if(assign[i].getToggleState()){selected=i;++count;}
+        if(count==1&&!assign[4].getToggleState())targetAccent=mixerChannelColour(selected);
+        for(auto* knob:{&time,&depth})knob->setColour(juce::Slider::rotarySliderFillColourId,targetAccent);
+        for(auto* label:{&title,&timeLabel,&depthLabel})label->setColour(juce::Label::textColourId,targetAccent);
+        for(auto& band:frequency)band.setColour(juce::TextButton::buttonOnColourId,targetAccent.darker(1.7f));
+        updateSwitchColour();
+    }
 public:
     SoundColorFx color;
     EffectChoice effect;
@@ -63,13 +75,25 @@ public:
         earlier.onClick=[this]{beats.setSelectedId(juce::jmax(1,beats.getSelectedId()-1),juce::sendNotificationSync);};
         later.onClick=[this]{beats.setSelectedId(juce::jmin(12,beats.getSelectedId()+1),juce::sendNotificationSync);};
         for(size_t i=0;i<assign.size();++i){auto& b=assign[i];addAndMakeVisible(b);b.setButtonText(i==4?"MASTER":juce::String::charToString(static_cast<juce::juce_wchar>('A'+i)));b.setClickingTogglesState(true);
-            b.setToggleState(i==4,juce::dontSendNotification);b.onClick=[this,i,notify]{if(assign[i].getToggleState()){if(i==4){for(size_t k=0;k<4;++k)assign[k].setToggleState(false,juce::dontSendNotification);}else assign[4].setToggleState(false,juce::dontSendNotification);}notify();};}
+            b.setToggleState(i==4,juce::dontSendNotification);b.onClick=[this,i,notify]{if(assign[i].getToggleState()){if(i==4){for(size_t k=0;k<4;++k)assign[k].setToggleState(false,juce::dontSendNotification);}else assign[4].setToggleState(false,juce::dontSendNotification);}refreshAccent();notify();};}
         for(size_t i=0;i<3;++i){auto& b=frequency[i];addAndMakeVisible(b);b.setButtonText(i==0?"HI":i==1?"MID":"LOW");b.setClickingTogglesState(true);b.setToggleState(true,juce::dontSendNotification);b.onClick=notify;}
         timeLabel.setText("TIME",juce::dontSendNotification);depthLabel.setText("DEPTH",juce::dontSendNotification);title.setText("BEAT FX",juce::dontSendNotification);
         effect.setTooltip("17 native effects; wheel up advances, wheel down returns");source.setTooltip("Deck supplying FX tempo and phase; independent of assignment");
         on.setTooltip("Immediate FX switch; beat-quantized switching is not bound yet");time.setTooltip("Effect time multiplier; double-click resets");depth.setTooltip("Effect depth; double-click resets");
     }
-    void refreshControls(){bpm.setEnabled(!automatic.getToggleState());if(on.getToggleState()){if(!isTimerRunning())startTimer(300);}else{stopTimer();flash=false;}repaint();}
+    void setAccent(juce::Colour colour){
+        boothAccent=colour;
+        for(size_t i=0;i<assign.size();++i){
+            const auto tint=i<4?mixerChannelColour(i):colour;
+            assign[i].setColour(juce::TextButton::buttonOnColourId,tint.darker(1.15f));
+            assign[i].setColour(juce::TextButton::textColourOffId,tint);
+        }
+        for(auto* button:{&automatic,&tap})
+            button->setColour(juce::TextButton::buttonOnColourId,colour.darker(1.35f));
+        color.setAccent(colour);
+        refreshAccent();
+    }
+    void refreshControls(){bpm.setEnabled(!automatic.getToggleState());if(on.getToggleState()){if(!isTimerRunning())startTimer(300);}else{stopTimer();flash=false;}refreshAccent();repaint();}
     std::map<juce::String,double> controlValues()const{
         int mask=0;for(size_t i=0;i<assign.size();++i)if(assign[i].getToggleState())mask|=1<<i;
         return {{"fx.select",effect.getSelectedId()-1},{"fx.beats",beatValues[static_cast<size_t>(beats.getSelectedId()-1)]},{"fx.depth",depth.getValue()},{"fx.time",time.getValue()},{"fx.on",on.getToggleState()?1.:0.},{"fx.freqHi",frequency[0].getToggleState()?1.:0.},{"fx.freqMid",frequency[1].getToggleState()?1.:0.},{"fx.freqLow",frequency[2].getToggleState()?1.:0.},{"fx.bpm",manualBpm},{"fx.automatic",automatic.getToggleState()?1.:0.},{"fx.source",source.getSelectedId()-1},{"fx.assign",mask}};

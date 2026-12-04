@@ -8,7 +8,7 @@ struct BoothViewPreferences {
     static constexpr int compact=transport|tempo;
     static constexpr int controller=metadata|overviewOnTop;
     int deckCount=0;
-    int sections=full;
+    int sections=compact;
     int accent=0;
     int waveform=0;
 

@@ -129,9 +129,9 @@ public:
         g.fillAll(juce::Colour(0xff080a0c));
         const int width = getWidth();
         if ((bands.empty()&&rgb.empty()) || duration <= 0 || width <= 0) {
-            if (!overview && status.isNotEmpty()) {
+            if ((!overview && status.isNotEmpty()) || showOverviewHint) {
                 g.setColour(juce::Colour(0xff92989e));
-                g.drawFittedText(status, getLocalBounds().reduced(4, 0), juce::Justification::centred, 1);
+                g.drawFittedText(overview ? juce::String(dropHint) : status, getLocalBounds().reduced(4, 0), juce::Justification::centred, 1);
             }
             return;
         }
@@ -171,7 +171,7 @@ public:
     }
     void focusLost(FocusChangeType)override{endGesture();}
     bool keyPressed(const juce::KeyPress& key)override{if(key==juce::KeyPress::escapeKey&&gesturing){endGesture();return true;}return false;}
-    bool overview = false;
+    bool overview = false, showOverviewHint = false;
     std::function<void(double)> onSeek;
 private:
     bool reducedMotionDetail=false,moving=false;

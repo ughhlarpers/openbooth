@@ -1,19 +1,25 @@
 #pragma once
 #include "EngineFileHost.h"
 #include "../Engine/Crossfader.h"
-#include <tuple>
 #include <juce_gui_extra/juce_gui_extra.h>
 namespace syzygy {
-class LevelMeter final : public juce::Component {
+class MeterEnvelope {
     double level=0,last=0;
 public:
-    void update(double peak){const auto now=juce::Time::getMillisecondCounterHiRes();const auto dt=last>0?(now-last)/1000:1;last=now;
+    bool update(double peak){const auto now=juce::Time::getMillisecondCounterHiRes();const auto dt=last>0?(now-last)/1000:1;last=now;
         const auto next=juce::jlimit(0.0,2.0,std::max(std::isfinite(peak)?peak:0,level*std::exp(-dt*7)));
-        if(std::abs(next-level)>.0002){level=next;repaint();}}
-    void reset(){level=0;last=0;repaint();}
+        if(std::abs(next-level)<=.0002)return false;
+        level=next;return true;}
+    void reset(){level=0;last=0;}
     float normalized() const noexcept {
         return static_cast<float>(juce::jlimit(0.0,1.0,(20*std::log10(std::max(level,.001))+60)/60));
     }
+};
+class LevelMeter final : public juce::Component {
+    MeterEnvelope envelope;
+public:
+    void update(double peak){if(envelope.update(peak))repaint();}
+    void reset(){envelope.reset();repaint();}
     void paint(juce::Graphics& g)override{
         const auto lane=getLocalBounds().toFloat().reduced(1);
         if(lane.isEmpty())return;
@@ -26,17 +32,21 @@ public:
         gradient.addColour(.91,juce::Colour(0xffecc35d));
         g.setGradientFill(gradient);
         auto fill=lane;
-        if(horizontal)fill.setWidth(fill.getWidth()*normalized());
-        else fill.removeFromTop(fill.getHeight()*(1-normalized()));
+        if(horizontal)fill.setWidth(fill.getWidth()*envelope.normalized());
+        else fill.removeFromTop(fill.getHeight()*(1-envelope.normalized()));
         g.fillRoundedRectangle(fill,2);
     }
 };
-inline void applyKnobSignal(juce::Slider& knob,const LevelMeter& meter){
+inline void applyKnobSignal(juce::Slider& knob,const MeterEnvelope& meter){
     const int percent=juce::roundToInt(meter.normalized()*100);
     auto& properties=knob.getProperties();
     if(properties["signalLevel"]==juce::var(percent))return;
     properties.set("signalLevel",percent);
     knob.repaint();
+}
+inline juce::Colour mixerChannelColour(size_t channel) {
+    constexpr std::array<juce::uint32,4> colours{0xffe95049,0xffe6c94c,0xff58b6d2,0xffa788cf};
+    return juce::Colour(colours[channel]);
 }
 inline void rotary(juce::Slider& s,double neutral=.5){s.setSliderStyle(juce::Slider::RotaryVerticalDrag);s.setRange(0,1,.001);s.setValue(neutral,juce::dontSendNotification);
     s.setRotaryParameters(juce::MathConstants<float>::pi*1.25f,juce::MathConstants<float>::pi*2.75f,true);
@@ -62,15 +72,13 @@ public:
         trimLabel.setText("TRIM",juce::dontSendNotification);hiLabel.setText("HI",juce::dontSendNotification);midLabel.setText("MID",juce::dontSendNotification);lowLabel.setText("LOW",juce::dontSendNotification);filterLabel.setText("COLOR",juce::dontSendNotification);
         trim.setTooltip("Input trim; double-click for unity");filter.setTooltip("Selected Sound Color FX amount; double-click for centre bypass");fader.setTooltip("Channel level; double-click for full level");
         hi.setTooltip("High EQ; double-click for neutral");mid.setTooltip("Mid EQ; double-click for neutral");low.setTooltip("Low EQ; double-click for neutral");}
-    void identify(int index){const juce::Colour colors[]{juce::Colour(0xffe95049),juce::Colour(0xffe6c94c),juce::Colour(0xff58b6d2),juce::Colour(0xffa788cf)};
+    MeterEnvelope inputSignal;
+    void identify(int index){const auto tint=mixerChannelColour(static_cast<size_t>(index));
         name.setText("CHANNEL "+juce::String(index+1)+" / "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+index)),juce::dontSendNotification);
-        name.setColour(juce::Label::textColourId,colors[index]);for(auto* s:{&trim,&filter,&fader})s->setColour(juce::Slider::rotarySliderFillColourId,colors[index]);
-        cue.setColour(juce::TextButton::buttonOnColourId,colors[index].darker(.65f));
-        for(const auto& [band,label,color]:std::initializer_list<std::tuple<juce::Slider*,juce::Label*,juce::uint32>>{
-            {&hi,&hiLabel,0xff78caff},{&mid,&midLabel,0xffe7bf60},{&low,&lowLabel,0xffed826d}}){
-            band->setColour(juce::Slider::rotarySliderFillColourId,juce::Colour(color));
-            label->setColour(juce::Label::textColourId,juce::Colour(color));
-        }}
+        for(auto* label:{&name,&hiLabel,&midLabel,&lowLabel,&trimLabel,&filterLabel,&levelLabel})
+            label->setColour(juce::Label::textColourId,tint);
+        for(auto* s:{&trim,&filter,&fader,&hi,&mid,&low})s->setColour(juce::Slider::rotarySliderFillColourId,tint);
+        cue.setColour(juce::TextButton::buttonOnColourId,tint.darker(.65f));}
     void paint(juce::Graphics& g)override{
         g.fillAll(juce::Colour(0xff141516));
         const auto controls=getLocalBounds().withHeight(filter.getBottom()+5).toFloat().reduced(1);
@@ -79,9 +87,10 @@ public:
         g.setColour(name.findColour(juce::Label::textColourId).withAlpha(.9f));
         g.fillRect(mark);
     }
-    void resized()override{auto r=getLocalBounds().reduced(7);name.setBounds(r.removeFromTop(17));
+    void resized()override{auto r=getLocalBounds().reduced(7);
         const int cueHeight=getHeight()<200?20:22;
         cue.setBounds(r.removeFromTop(cueHeight));
+        name.setBounds(r.removeFromTop(17));
         const int beforeCue=r.getHeight();
         const int knobRow=juce::jlimit(26,64,beforeCue/4);
         auto level=r.removeFromTop(juce::jlimit(0,116,beforeCue-2*knobRow));
@@ -92,7 +101,7 @@ public:
         fader.setBounds(level.withSizeKeepingCentre(diameter,diameter));
         meter.setBounds(meterArea.withY(fader.getY()).withHeight(diameter));
         const auto pair=[](juce::Rectangle<int> area,juce::Label& label,juce::Slider& slider){label.setBounds(area.removeFromTop(11));slider.setBounds(area);};
-        auto eq=r.removeFromTop(knobRow);const auto third=eq.getWidth()/3;pair(eq.removeFromLeft(third),hiLabel,hi);pair(eq.removeFromLeft(third),midLabel,mid);pair(eq,lowLabel,low);
+        auto eq=r.removeFromTop(knobRow);const auto third=eq.getWidth()/3;pair(eq.removeFromLeft(third),lowLabel,low);pair(eq.removeFromLeft(third),midLabel,mid);pair(eq,hiLabel,hi);
         auto tone=r.removeFromTop(knobRow);pair(tone.removeFromLeft(tone.getWidth()/2),trimLabel,trim);pair(tone,filterLabel,filter);
     }
 };

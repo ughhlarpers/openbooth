@@ -28,7 +28,7 @@ public:
     ProgrammeRecorder recorder;
     ProgrammeOutput programmeOutput;
     struct Position {double pos=0;bool playing=false;juce::int64 hostNs=0;int trackId=0;};
-    struct State {EngineHealth health;bool ready=false;juce::String error,device;int channels=0;double rate=48000,peak=0,programmePeak=0,mainsPeak=0;juce::int64 programmeFrames=0;uint64_t positionReports=0;std::array<Position,4> decks;std::array<double,4> channelPeaks{};juce::var positionDiagnostic,deviceHello;std::array<NativeServoSample,4> servoLatest;uint64_t servoSamples=0,servoDropped=0,anchorSamples=0,anchorDropped=0;std::array<NativeAnchorSample,4> anchorLatest;};
+    struct State {EngineHealth health;bool ready=false;juce::String error,device;int channels=0;double rate=48000,peak=0,programmePeak=0,mainsPeak=0;juce::int64 programmeFrames=0;uint64_t positionReports=0;std::array<Position,4> decks;std::array<double,4> channelPeaks{},channelInputs{};juce::var positionDiagnostic,deviceHello;std::array<NativeServoSample,4> servoLatest;uint64_t servoSamples=0,servoDropped=0,anchorSamples=0,anchorDropped=0;std::array<NativeAnchorSample,4> anchorLatest;};
     static juce::int64 monoNs(){return static_cast<juce::int64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
     LiveEngine()=default;
     ~LiveEngine(){stop();}
@@ -660,6 +660,7 @@ private:
                 state.peak = state.programmePeak = report.programme;
                 state.mainsPeak = report.mains;
                 std::copy(report.channelPeaks.begin(),report.channelPeaks.end(),state.channelPeaks.begin());
+                std::copy(report.channelInputs.begin(),report.channelInputs.end(),state.channelInputs.begin());
                 phonesPeak = report.phones;
                 state.programmeFrames = static_cast<juce::int64>(report.frames);
                 sourceClock=report.clock;
