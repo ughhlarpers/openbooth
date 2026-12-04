@@ -84,9 +84,10 @@ void packedGrainSearch() {
                     scalar.startSeconds==result.startSeconds&&scalar.score==result.score,
                     "Packed grain search preserves scalar scores and candidate ordering");
     };
-    for(double input:{44100.,48000.,96000.,192000.})
+    for(double input:{22050.,24000.,44100.,48000.,96000.,192000.})
         for(double output:{44100.,48000.,96000.,192000.})
-            for(double target:{10999.,std::nextafter(11000.,0.),11000.25})
+            for(double target:{10999.,std::nextafter(11000.,0.),11000.25,
+                               std::nextafter(11000.5,0.),11000.5,std::nextafter(11000.5,12000.),11000.75})
                 compare({left,right,input,output,1900/input,target/input,
                          static_cast<int>(std::round(.0075*output))});
     StereoGrainSearch::Query query{left,right,48000,48000,1900./48000,11000./48000};

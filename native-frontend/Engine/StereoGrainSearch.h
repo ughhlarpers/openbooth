@@ -14,9 +14,8 @@
 
 namespace syzygy::experimental {
 
-// Experimental replacement for the grain-boundary search only. It never owns
-// samples, advances transport, changes a clock, or opens an output device.
-// Not linked into the application until per-deck integration is validated.
+// Grain-boundary search over the deck's prepared PCM, independent of transport
+// and output timing.
 class StereoGrainSearch {
 public:
 #if defined(SYZYGY_GRAIN_PROFILE)
@@ -81,7 +80,7 @@ public:
         // for every candidate. 15 ms at the numeric 192 kHz bound = 2880.
         constexpr int maximumWindow=2880;
         if(window>maximumWindow)return result;
-        std::array<std::array<double,maximumWindow>,2> referenceSamples;
+        std::array<std::array<double,2>,maximumWindow> referenceSamples;
         std::array<double, 2> referenceEnergy {}, referenceMean {};
         std::array<bool, 2> active {};
         for (int channel = 0; channel < 2; ++channel) {
@@ -91,14 +90,14 @@ public:
                 const double sample = channels[channel][static_cast<std::size_t>(reference + i * stride)];
                 if (!std::isfinite(sample)) return result;
                 if(dcInvariant){
-                    referenceSamples[channel][static_cast<std::size_t>(i)]=sample;
+                    referenceSamples[static_cast<std::size_t>(i)][channel]=sample;
                     const double delta=sample-referenceMean[channel];
                     referenceMean[channel]+=delta/(i+1);
                     energy+=delta*(sample-referenceMean[channel]);
                 }else energy += sample * sample;
             }
             referenceEnergy[channel] = energy;
-            if(dcInvariant)for(int i=0;i<window;++i)referenceSamples[channel][static_cast<std::size_t>(i)]-=referenceMean[channel];
+            if(dcInvariant)for(int i=0;i<window;++i)referenceSamples[static_cast<std::size_t>(i)][channel]-=referenceMean[channel];
             // Ignore references without AC activity in corrected mode; never collapse stereo to L+R, which
             // loses anti-phase material. Normalize each audible channel so a
             // quiet but valid right channel participates in the decision.
@@ -145,7 +144,7 @@ public:
                     auto sums=_mm_setzero_pd(),energies=_mm_setzero_pd(),dots=_mm_setzero_pd();
                     const auto accumulate=[&](int i,__m128d sample){
                         const auto value=_mm_sub_pd(sample,origin);
-                        const auto previous=_mm_set_pd(referenceSamples[1][static_cast<std::size_t>(i)],referenceSamples[0][static_cast<std::size_t>(i)]);
+                        const auto previous=_mm_loadu_pd(referenceSamples[static_cast<std::size_t>(i)].data());
                         sums=_mm_add_pd(sums,value);energies=_mm_add_pd(energies,_mm_mul_pd(value,value));dots=_mm_add_pd(dots,_mm_mul_pd(previous,value));
                     };
                     // With unit stride and room below the next integer, the
@@ -154,9 +153,14 @@ public:
                     const auto roundingBound=std::numeric_limits<double>::epsilon()*(start+window);
                     if(usePacked){
                         const auto* region=packed->data();
+                        const auto* firstPacked=region+(first-packStart);
                         if(stride==1 && fraction<1-roundingBound){
-                            const auto* firstPacked=region+(first-packStart);
                             for(int i=0;i<window;++i)accumulate(i,_mm_loadu_pd(firstPacked[i].data()));
+                        }else if(stride==.5&&(fraction<.5-roundingBound||(fraction>=.5&&fraction<1-roundingBound))){
+                            // Half-rate sources visit each index twice. Near a rounding boundary,
+                            // retain the floating-point lookup below.
+                            const int phase=fraction>=.5?1:0;
+                            for(int i=0;i<window;++i)accumulate(i,_mm_loadu_pd(firstPacked[(i+phase)/2].data()));
                         }else for(int i=0;i<window;++i){
                             const auto b=static_cast<std::size_t>(start+i*stride);
                             accumulate(i,_mm_loadu_pd(region[b-packStart].data()));
@@ -184,7 +188,7 @@ public:
                         // this variance is bounded by window, not DC magnitude.
                         const double value=sample-baseline[channel];
                         sum[channel]+=value;energy[channel]+=value*value;
-                        dot[channel]+=referenceSamples[channel][static_cast<std::size_t>(i)]*value;
+                        dot[channel]+=referenceSamples[static_cast<std::size_t>(i)][channel]*value;
                     }
                 }
                 for(int channel=0;channel<2;++channel)if(active[channel]){
