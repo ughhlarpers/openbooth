@@ -6,7 +6,23 @@
 namespace syzygy {
 // UI/state only. The preserved Rust graph renders every effect.
 class EffectChoice final : public juce::ComboBox {
+    double encoderRemainder=0;
 public:
+    void resetEncoder(){encoderRemainder=0;}
+    void setSelectedId(int id,juce::NotificationType notification=juce::sendNotificationAsync){
+        resetEncoder();
+        juce::ComboBox::setSelectedId(id,notification);
+    }
+    void stepEncoder(double delta){
+        if(!std::isfinite(delta))return;
+        const int current=getSelectedId();
+        const double travel=juce::jlimit(1.-current,static_cast<double>(getNumItems()-current),encoderRemainder+delta);
+        const auto steps=static_cast<int>(travel);
+        const int next=current+steps;
+        if(next!=current)setSelectedId(next,juce::sendNotificationSync);
+        // A room can reject the requested selection while applying its snapshot.
+        encoderRemainder=getSelectedId()==next?travel-steps:0.;
+    }
     void step(float delta){if(delta!=0)setSelectedId(juce::jlimit(1,17,getSelectedId()+(delta>0?1:-1)),juce::sendNotificationSync);}
     void mouseWheelMove(const juce::MouseEvent&,const juce::MouseWheelDetails& wheel) override {step(wheel.deltaY);}
 };
@@ -42,7 +58,8 @@ public:
         tap.onClick=[this,notify]{const auto now=juce::Time::getMillisecondCounterHiRes();const auto delta=now-lastTap;lastTap=now;
             if(delta<150||delta>3000){taps.clear();return;}taps.push_back(delta);if(taps.size()>7)taps.erase(taps.begin());
             auto sorted=taps;std::sort(sorted.begin(),sorted.end());automatic.setToggleState(false,juce::dontSendNotification);bpm.setEnabled(true);manualBpm=juce::jlimit(20.,400.,60000/sorted[sorted.size()/2]);bpm.setValue(manualBpm,juce::dontSendNotification);notify();};
-        effect.onChange=beats.onChange=source.onChange=notify;time.onValueChange=depth.onValueChange=notify;bpm.onValueChange=[this,notify]{if(!automatic.getToggleState())manualBpm=bpm.getValue();notify();};
+        effect.onChange=[this,notify]{effect.resetEncoder();notify();};
+        beats.onChange=source.onChange=notify;time.onValueChange=depth.onValueChange=notify;bpm.onValueChange=[this,notify]{if(!automatic.getToggleState())manualBpm=bpm.getValue();notify();};
         earlier.onClick=[this]{beats.setSelectedId(juce::jmax(1,beats.getSelectedId()-1),juce::sendNotificationSync);};
         later.onClick=[this]{beats.setSelectedId(juce::jmin(12,beats.getSelectedId()+1),juce::sendNotificationSync);};
         for(size_t i=0;i<assign.size();++i){auto& b=assign[i];addAndMakeVisible(b);b.setButtonText(i==4?"MASTER":juce::String::charToString(static_cast<juce::juce_wchar>('A'+i)));b.setClickingTogglesState(true);
