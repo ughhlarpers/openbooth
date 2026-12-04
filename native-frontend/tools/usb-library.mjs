@@ -47,7 +47,11 @@ if(!database){
  throw Error('No supported rekordbox USB export found on this drive');
 }
 if(operation==='catalog'){
- if(sourceKind===legacyKind)for(const track of database.tracks)track.contentId=legacySelector(track);
+ if(sourceKind===legacyKind){
+  for(const track of database.tracks)track.contentId=legacySelector(track);
+  for(const playlist of database.playlists.values())
+   playlist.contentId=`${legacyKind}:playlist:${playlist.id}:${playlist.parentId}:${playlist.name}`;
+ }
  await fs.writeFile(idOrOutput,JSON.stringify({tracks:database.tracks,playlists:[...database.playlists.values()],entries:database.playlistEntries,health:database.health,sourceKind}),{flag:'wx'});
 }else if(operation==='track'||operation==='track-file'){
  const relative=operation==='track-file'?path.relative(root,await fs.realpath(idOrOutput)).replaceAll('\\','/').toLowerCase():null;
