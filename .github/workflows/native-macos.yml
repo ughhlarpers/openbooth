@@ -69,15 +69,15 @@ jobs:
           test -f "$node_license" || node_license="$(dirname "$(command -v node)")/LICENSE"
           test -f "$node_license"
           python3 native-frontend/tools/build.py --source-only --juce ci-juce --node "$(command -v node)" --juce-license ci-juce/LICENSE.md --node-license "$node_license" --build ci-native
-          contents="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents"
-          test -x "$contents/MacOS/Syzygy Native Preview"
+          contents="ci-native/SyzygyNative_artefacts/Release/OpenBooth.app/Contents"
+          test -x "$contents/MacOS/OpenBooth"
           test -x "$contents/MacOS/node"
           test -f "$contents/Resources/Network/vendor/ws/wrapper.mjs"
           test -f "$contents/Resources/Network/vendor/rtc/node_modules/@node-datachannel/darwin-$NODE_ARCH/node_datachannel.node"
-          shasum -a 256 "$contents/MacOS/Syzygy Native Preview"
+          shasum -a 256 "$contents/MacOS/OpenBooth"
       - name: Measure native WAV and MP3 decoding
         run: |
-          exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
+          exe="ci-native/SyzygyNative_artefacts/Release/OpenBooth.app/Contents/MacOS/OpenBooth"
           python3 native-frontend/tools/mp3-decoder-acceptance.py --exe "$exe" --out ci-evidence/decoder
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
@@ -87,16 +87,16 @@ jobs:
           retention-days: 7
       - name: Verify isolated MIDI Learn, highlighting and profile reload
         run: |
-          exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
+          exe="ci-native/SyzygyNative_artefacts/Release/OpenBooth.app/Contents/MacOS/OpenBooth"
           python3 native-frontend/tools/profile-isolation-acceptance.py --exe "$exe" --out ci-evidence/midi --reload
       - name: Verify compact and standard mixer layouts
         run: |
-          exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
+          exe="ci-native/SyzygyNative_artefacts/Release/OpenBooth.app/Contents/MacOS/OpenBooth"
           mkdir -p ci-evidence/layout
           "$exe" --mixer-layout-test "$PWD/ci-evidence/layout/result.json"
       - name: Check Solo cue persistence across relaunches
         run: |
-          exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
+          exe="ci-native/SyzygyNative_artefacts/Release/OpenBooth.app/Contents/MacOS/OpenBooth"
           python3 native-frontend/tools/solo-cue-persistence-acceptance.py --exe "$exe" --out ci-evidence/solo-cues
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
@@ -116,11 +116,11 @@ jobs:
           retention-days: 7
       - name: Launch the app and check loopback rooms
         run: |
-          exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
+          exe="ci-native/SyzygyNative_artefacts/Release/OpenBooth.app/Contents/MacOS/OpenBooth"
           python3 native-frontend/tools/room-transport-acceptance.py --exe "$exe" --out ci-evidence/room
       - name: Check direct and relayed shared playback
         run: |
-          exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
+          exe="ci-native/SyzygyNative_artefacts/Release/OpenBooth.app/Contents/MacOS/OpenBooth"
           python3 native-frontend/tools/shared-track-playback-acceptance.py --exe "$exe" --out ci-evidence/direct --source-software --direct
           python3 native-frontend/tools/shared-track-playback-acceptance.py --exe "$exe" --out ci-evidence/relay --source-software
       - name: Check the source DSP independently of desktop timing
@@ -132,7 +132,7 @@ jobs:
           python-version: '3.12'
       - name: Load and render prepared tracks from both library formats
         run: |
-          exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
+          exe="ci-native/SyzygyNative_artefacts/Release/OpenBooth.app/Contents/MacOS/OpenBooth"
           tools="$RUNNER_TEMP/sqlcipher-fixture-tools"
           requirement="$RUNNER_TEMP/sqlcipher-fixture-requirement.txt"
           cat >"$requirement" <<'EOF'
@@ -153,7 +153,7 @@ jobs:
           retention-days: 7
       - name: Check software-only playback and recording
         run: |
-          exe="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app/Contents/MacOS/Syzygy Native Preview"
+          exe="ci-native/SyzygyNative_artefacts/Release/OpenBooth.app/Contents/MacOS/OpenBooth"
           python3 - "$exe" <<'PY'
           import json
           import pathlib
@@ -185,8 +185,8 @@ jobs:
         env:
           BUILD_ARCH: ${{ matrix.arch }}
         run: |
-          bundle="ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.app"
-          archive="syzygy-native-macos-$BUILD_ARCH.zip"
+          bundle="ci-native/SyzygyNative_artefacts/Release/OpenBooth.app"
+          archive="openbooth-native-macos-$BUILD_ARCH.zip"
           ditto -c -k --keepParent "$bundle" "$archive"
           shasum -a 256 "$archive" | tee "$archive.sha256"
       - name: Verify macOS archive runtime, architectures and licenses
@@ -194,17 +194,17 @@ jobs:
           BUILD_ARCH: ${{ matrix.arch }}
         run: |
           mkdir -p ci-evidence
-          python3 native-frontend/tools/verify-macos-archive.py --archive "syzygy-native-macos-$BUILD_ARCH.zip" --arch "$BUILD_ARCH" --expect-source-commit "$GITHUB_SHA" --report "ci-evidence/macos-archive-$BUILD_ARCH.json"
+          python3 native-frontend/tools/verify-macos-archive.py --archive "openbooth-native-macos-$BUILD_ARCH.zip" --arch "$BUILD_ARCH" --expect-source-commit "$GITHUB_SHA" --report "ci-evidence/macos-archive-$BUILD_ARCH.json"
       - name: Verify archive rejection fixtures
         env:
           BUILD_ARCH: ${{ matrix.arch }}
         run: |
-          python3 native-frontend/tools/test-verify-macos-archive.py --fixture "syzygy-native-macos-$BUILD_ARCH.zip" --arch "$BUILD_ARCH" --expect-source-commit "$GITHUB_SHA" --out "ci-evidence/macos-archive-negative-$BUILD_ARCH.json"
+          python3 native-frontend/tools/test-verify-macos-archive.py --fixture "openbooth-native-macos-$BUILD_ARCH.zip" --arch "$BUILD_ARCH" --expect-source-commit "$GITHUB_SHA" --out "ci-evidence/macos-archive-negative-$BUILD_ARCH.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: syzygy-native-macos-${{ matrix.arch }}
+          name: openbooth-native-macos-${{ matrix.arch }}
           path: |
-            syzygy-native-macos-${{ matrix.arch }}.zip*
+            openbooth-native-macos-${{ matrix.arch }}.zip*
             ci-evidence/macos-archive-${{ matrix.arch }}.json
             ci-evidence/macos-archive-negative-${{ matrix.arch }}.json
           if-no-files-found: error

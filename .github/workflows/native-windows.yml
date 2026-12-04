@@ -47,7 +47,7 @@ jobs:
             throw 'Expected a clean source-only build with no private policy input'
           }
           if (Test-Path "$app/syzygy-engine-x64.exe") { throw 'Found a legacy engine in the source build' }
-          Get-FileHash "$app/Syzygy Native Preview.exe"
+          Get-FileHash "$app/OpenBooth.exe"
       - name: Verify shared control snapshot capacity and compatibility
         run: |
           New-Item -ItemType Directory -Path ci-evidence/policy | Out-Null
@@ -56,21 +56,21 @@ jobs:
           exit $LASTEXITCODE
       - name: Check profile isolation, MIDI Learn and room supervision
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/profile-isolation-acceptance.py --exe "$exe" --out ci-evidence/profile --reload
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/room-transport-acceptance.py --exe "$exe" --out ci-evidence/room
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check Solo cue persistence across relaunches
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/solo-cue-persistence-acceptance.py --exe "$exe" --out ci-evidence/solo-cues
           exit $LASTEXITCODE
       - name: Verify MIDI, FX controls, library drag, loops and saved grids in software
         run: |
           New-Item -ItemType Directory -Path ci-evidence/midi | Out-Null
           $evidence = (Resolve-Path ci-evidence/midi).Path
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           foreach ($mode in @('--midi-router-test', '--midi-controls-test', '--midi-inputs-test', '--club-midi-test', '--midi-picker-test', '--library-drag-test', '--musical-loop-boundaries-test', '--deck-gestures-test', '--fx-controls-test')) {
             $name = $mode.TrimStart('-')
             $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path $evidence "$name-profile"
@@ -93,7 +93,7 @@ jobs:
       - name: Verify compact and standard mixer layouts
         run: |
           New-Item -ItemType Directory -Path ci-evidence/layout | Out-Null
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           $out = Join-Path (Resolve-Path ci-evidence/layout).Path 'result.json'
           $proc = Start-Process -FilePath $exe -ArgumentList @('--mixer-layout-test', ('"' + $out + '"')) -WindowStyle Hidden -Wait -PassThru
           exit $proc.ExitCode
@@ -108,7 +108,7 @@ jobs:
           New-Item -ItemType Directory -Path ci-evidence/audio-output | Out-Null
           $dir = (Resolve-Path ci-evidence/audio-output).Path
           $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path $dir 'profile'
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           $out = Join-Path $dir 'result.json'
           $proc = Start-Process -FilePath $exe -ArgumentList @('--audio-preferences-test', ('"' + $out + '"'), 'failure') -WindowStyle Hidden -PassThru
           if (-not $proc.WaitForExit(25000)) {
@@ -144,7 +144,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path ci-evidence/playback | Out-Null
           $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path (Resolve-Path ci-evidence/playback).Path 'profile'
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           $out = Join-Path (Resolve-Path ci-evidence/playback).Path 'result.json'
           $proc = Start-Process -FilePath $exe -ArgumentList @('--source-playback-test', ('"' + $out + '"')) -WindowStyle Hidden -PassThru
           if (-not $proc.WaitForExit(60000)) {
@@ -168,7 +168,7 @@ jobs:
           New-Item -ItemType Directory -Path ci-evidence/pcm-retirement | Out-Null
           $dir = (Resolve-Path ci-evidence/pcm-retirement).Path
           $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path $dir 'profile'
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           foreach ($mode in @('source-preparation-test', 'source-pcm-retirement-test')) {
             $out = Join-Path $dir "$mode.json"
             $proc = Start-Process -FilePath $exe -ArgumentList @("--$mode", ('"' + $out + '"')) -WindowStyle Hidden -PassThru
@@ -181,7 +181,7 @@ jobs:
           }
       - name: Verify recording folder recovery and saved WAV audio
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/recording-folder-acceptance.py --exe "$exe" --out ci-evidence/recording-folder
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path $PWD 'ci-evidence/recorder-profile'
@@ -198,12 +198,12 @@ jobs:
           exit $LASTEXITCODE
       - name: Recover WAV audio left after an interrupted process
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/interrupted-wav-recovery-acceptance.py --exe "$exe" --out ci-evidence/wav-recovery
           exit $LASTEXITCODE
       - name: Verify USB waveform reuse and read-only library fallback
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/onelibrary-acceptance.py --exe "$exe" --out ci-evidence/usb --plain-only
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/analysis-cache-acceptance.py --exe "$exe" --out ci-evidence/analysis-cache
@@ -212,46 +212,46 @@ jobs:
           exit $LASTEXITCODE
       - name: Verify two native booths over direct loopback
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/shared-track-playback-acceptance.py --exe "$exe" --out ci-evidence/shared-direct --source-software --direct --retry-transfer
           exit $LASTEXITCODE
       - name: Verify playback and recording through a delayed relay reconnect
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/test-mixed-room-evidence.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/mixed-room-acceptance.py delayed-relay --exe "$exe" --out ci-evidence/delayed-relay
           exit $LASTEXITCODE
       - name: Verify Performance panel counters during native room playback
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/performance-acceptance.py --exe "$exe" --out ci-evidence/performance-direct --source-software --direct
           exit $LASTEXITCODE
       - name: Verify quantized hot-cue timing over delayed relay
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/quantized-hot-acceptance.py --exe "$exe" --out ci-evidence/delayed-hot-cues --source-software --delayed-relay
           exit $LASTEXITCODE
       - name: Verify recorded shared mixer EQ, faders and Echo
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/shared-mixer-acceptance.py --exe "$exe" --out ci-evidence/shared-mixer --source-software
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/shared-mixer-acceptance.py --exe "$exe" --out ci-evidence/delayed-shared-mixer --source-software --delayed-relay
           exit $LASTEXITCODE
       - name: Verify shared cue holds, edit ordering and succession
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/shared-cue-acceptance.py --exe "$exe" --out ci-evidence/shared-cues --source-software
           exit $LASTEXITCODE
       - name: Verify shared SYNC, tempo master and track endings with software audio
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/sync-controls-acceptance.py --exe "$exe" --out ci-evidence/shared-sync-controls
           exit $LASTEXITCODE
       - name: Verify loaded decks survive failed room replacements
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/shared-track-replacement-acceptance.py --exe "$exe" --out ci-evidence/shared-replacement
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/receiver-memory-admission-acceptance.py --exe "$exe" --out ci-evidence/receiver-admission
@@ -260,7 +260,7 @@ jobs:
           exit $LASTEXITCODE
       - name: Verify room-code copy and peer compatibility feedback
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path $PWD 'ci-evidence/room-code-profile'
           $out = Join-Path $PWD 'ci-evidence/room-code.json'
           $proc = Start-Process -FilePath $exe -ArgumentList @('--room-code-copy-test', ('"' + $out + '"')) -WindowStyle Hidden -Wait -PassThru
@@ -271,7 +271,7 @@ jobs:
           exit $LASTEXITCODE
       - name: Verify room entry and exit with the native source engine
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/room-entry-acceptance.py --exe "$exe" --out ci-evidence/room-entry --source-software
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/room-exit-acceptance.py --exe "$exe" --out ci-evidence/room-exit --source-software
@@ -286,19 +286,19 @@ jobs:
           exit $LASTEXITCODE
       - name: Verify variable-grid FX, placement and remote track loading
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/mixed-analysis-playback-acceptance.py --exe "$exe" --out ci-evidence/room-analysis --expect-progress --verify-variable-fx --verify-variable-quantize
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/mixed-analysis-playback-acceptance.py --exe "$exe" --out ci-evidence/room-replacement-progress --expect-progress --replace-loaded-deck
           exit $LASTEXITCODE
       - name: Verify normal close while rendering and saving shared programme
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/shutdown-acceptance.py --exe "$exe" --out ci-evidence/shutdown-source --source-software
           exit $LASTEXITCODE
       - name: Verify keyboard and MIDI library loading
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/collection-ui-acceptance.py --exe "$exe" --out ci-evidence/library-input --source-software
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/library-missing-audio-acceptance.py --exe "$exe" --out ci-evidence/library-missing-audio
@@ -313,7 +313,7 @@ jobs:
           exit $LASTEXITCODE
       - name: Verify headphone isolation and succession in a four-DJ room
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/four-dj-acceptance.py --exe "$exe" --out ci-evidence/four-dj --source-software --relay --verify-private-cue
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python native-frontend/tools/four-dj-acceptance.py --exe "$exe" --out ci-evidence/four-dj-direct --source-software --verify-private-cue
@@ -324,7 +324,7 @@ jobs:
         run: node --test --test-concurrency=1 native-frontend/Network/native-peer.test.mjs native-frontend/Network/direct-room.test.mjs native-frontend/Network/direct-room-process.test.mjs
       - name: Measure native WAV and MP3 decoding
         run: |
-          $exe = 'ci-native/SyzygyNative_artefacts/Release/Syzygy Native Preview.exe'
+          $exe = 'ci-native/SyzygyNative_artefacts/Release/OpenBooth.exe'
           python native-frontend/tools/mp3-decoder-acceptance.py --exe "$exe" --out ci-evidence/decoder
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

@@ -13,7 +13,7 @@ p.add_argument('--source-policy',type=pathlib.Path,default=root/'provenance/prod
 a=p.parse_args()
 app=a.app.resolve()
 dest=a.output.resolve()
-if (app/'Syzygy Native Preview.exe').is_file():required_windows_crt(app)
+if (app/'OpenBooth.exe').is_file():required_windows_crt(app)
 digest=lambda f:hashlib.sha256(f.read_bytes()).hexdigest()
 if subprocess.check_output(['git','status','--porcelain','--untracked-files=all','--','native-frontend'],cwd=root,text=True).strip():raise SystemExit('Commit native sources before packaging')
 manifest=app/'build-evidence.json';data=json.loads(manifest.read_text(encoding='utf-8'))
@@ -45,7 +45,7 @@ documents=[
  ('JUCE-LICENSE.md',a.juce_license.resolve()),
  ('NODE-LICENSE.txt',a.node_license.resolve()),
 ]
-if mode=='source-only' and (app/'Syzygy Native Preview.exe').is_file():
+if mode=='source-only' and (app/'OpenBooth.exe').is_file():
  documents.append(('tools/mixed-room-acceptance.py',native/'tools/mixed-room-acceptance.py'))
 extras=dict(documents)
 documentation_names={name.casefold() for name in extras}

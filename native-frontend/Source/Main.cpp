@@ -1106,7 +1106,7 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
 };
 struct Job : ThreadPoolJob {
     std::function<void()> task;
-    explicit Job(std::function<void()> f):ThreadPoolJob("Syzygy native background job"),task(std::move(f)){}
+    explicit Job(std::function<void()> f):ThreadPoolJob("OpenBooth native background job"),task(std::move(f)){}
     JobStatus runJob() override { task(); return jobHasFinished; }
 };
 struct CallbackTimer : Timer {std::function<void()> action;void timerCallback()override{if(action)action();}};
@@ -1511,8 +1511,8 @@ public:
         };
         fx.changed=[this]{if(sharedTrackMode())publishSharedFx();else applyFx();};
         fx.color.changed=[this]{if(sharedTrackMode())publishSoundColorFx();else applySoundColorFx();};
-        addAndMakeVisible(heading);heading.setText("SYZYGY",dontSendNotification);
-        heading.setFont(FontOptions(21.f,Font::bold));heading.setColour(Label::textColourId,Colour(0xffeeeeee));
+        addAndMakeVisible(heading);heading.setText("OpenBooth",dontSendNotification);
+        heading.setFont(FontOptions(19.f,Font::bold));heading.setColour(Label::textColourId,Colour(0xffeeeeee));
         heading.setBorderSize({0,9,0,0});
         addAndMakeVisible(status);status.setText("Offline Solo | Load a track and press PLAY",dontSendNotification);
         addAndMakeVisible(libraryButton);addChildComponent(audioButton);addAndMakeVisible(audioSummary);addAndMakeVisible(layoutButton);addAndMakeVisible(library);
@@ -2430,7 +2430,7 @@ public:
         if(key=="scfx.param")return {&fx.color.parameter,"Color FX","parameter"};
         return {};
     }
-    void ensureMidiPanel(){if(!midiWindow){struct MidiWindow:DocumentWindow{MidiWindow():DocumentWindow("Syzygy / MIDI mappings",Colour(0xff101113),DocumentWindow::closeButton){setUsingNativeTitleBar(true);}void closeButtonPressed()override{
+    void ensureMidiPanel(){if(!midiWindow){struct MidiWindow:DocumentWindow{MidiWindow():DocumentWindow("OpenBooth / MIDI mappings",Colour(0xff101113),DocumentWindow::closeButton){setUsingNativeTitleBar(true);}void closeButtonPressed()override{
                 if(auto* panel=dynamic_cast<syzygy::MidiPanel*>(getContentComponent()))panel->stopMonitoring();
                 setVisible(false);
             }};
@@ -2802,7 +2802,7 @@ public:
             };
             recordingWindow->panel->resetFolder.onClick=[this]{setRecordingFolder({});};
             recordingWindow->panel->recover.onClick=[this]{
-                recordingRecoveryChooser=std::make_unique<FileChooser>("Select an interrupted Syzygy recording",recordingDestination(),"*.wav");
+                recordingRecoveryChooser=std::make_unique<FileChooser>("Select an interrupted OpenBooth recording",recordingDestination(),"*.wav");
                 recordingRecoveryChooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles,
                     [safe=Component::SafePointer<Booth>(this)](const FileChooser& picker){
                         if(safe&&!safe->closing->load()&&picker.getResult()!=File{})safe->recoverRecording(picker.getResult());
@@ -2885,7 +2885,7 @@ public:
         }),true);
     }
     void startRecording(File destination={}){if(!audioReady||recording||recordOpening||recordFinalizing||recordRecovering){status.setText("Start audio before recording; wait for any file to finish saving",dontSendNotification);return;}
-        const auto stem=destination==File{}?"Syzygy-"+Time::getCurrentTime().formatted("%Y-%m-%d_%H-%M-%S"):String{};
+        const auto stem=destination==File{}?"OpenBooth-"+Time::getCurrentTime().formatted("%Y-%m-%d_%H-%M-%S"):String{};
         recordOpening=true;recordStopRequested=false;recordingSourceInterrupted=false;
         recordingRate=engine.snapshot().rate;
         lastRecordingReport=var{};refreshRecordingStatus();
@@ -3281,7 +3281,7 @@ public:
         auto ribbon=area.removeFromTop(38).reduced(5,4);
         area.removeFromTop(4);
         const bool tiny=getWidth()<890;
-        heading.setBounds(ribbon.removeFromLeft(tiny?0:76));
+        heading.setBounds(ribbon.removeFromLeft(tiny?0:106));
         const auto action=[&ribbon](Component& control,int width){control.setBounds(ribbon.removeFromRight(width).reduced(2,1));};
         action(settingsButton,82);
         action(recordButton,tiny?67:70);
@@ -3410,7 +3410,7 @@ public:
 #include "Inpulse500Tests.h"
 class Window : public DocumentWindow {
 public:
-    Window(bool visible=true,bool normalLaunch=false):DocumentWindow("Syzygy Development "+String(SYZYGY_VERSION),Colour(0xff151719),DocumentWindow::allButtons){
+    Window(bool visible=true,bool normalLaunch=false):DocumentWindow("OpenBooth Development "+String(SYZYGY_VERSION),Colour(0xff151719),DocumentWindow::allButtons){
         setUsingNativeTitleBar(true);setContentOwned(new Booth(),true);setResizable(true,false);
         themeWindow(*this,static_cast<Booth*>(getContentComponent())->skin);
         const auto& desktop=Desktop::getInstance();
@@ -3468,7 +3468,7 @@ void prepareMidiLoopDeck(Deck& deck){
 
 class App : public JUCEApplication {
 public:
-    const String getApplicationName() override{return "Syzygy Native Preview";}
+    const String getApplicationName() override{return "OpenBooth";}
     const String getApplicationVersion() override{return SYZYGY_VERSION;}
     void initialise(const String& commandLine) override {
         textLookAndFeel=std::make_unique<AppTextLookAndFeel>();
@@ -6704,7 +6704,7 @@ private:
                         &&port.getIntValue()>0&&port.getIntValue()<=65535;
                     const bool publicRoom=config["sourcePublicRoom"]==var(true)&&service=="https://rooms.alexspi.nz";
                     if(!loopback&&!publicRoom)
-                        throw std::runtime_error("Source room acceptance requires loopback or the explicit public Syzygy service");
+                        throw std::runtime_error("Source room acceptance requires loopback or the explicit public OpenBooth service");
                     if(sourceMeasured&&!loopback)throw std::runtime_error("Measured callback acceptance requires loopback");
                     const bool direct=config["sourceDirect"]==var(true);
                     config.getDynamicObject()->setProperty("direct",direct);

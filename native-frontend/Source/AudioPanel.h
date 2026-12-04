@@ -55,7 +55,7 @@ class AudioWindow final : public juce::DocumentWindow {
 public:
     AudioPanel* panel=nullptr;
     AudioWindow(juce::ComboBox& output,juce::ComboBox& routing,juce::TextButton& scan,juce::TextButton& audio)
-        :DocumentWindow("Syzygy audio",juce::Colour(0xff17191b),DocumentWindow::closeButton){
+        :DocumentWindow("OpenBooth audio",juce::Colour(0xff17191b),DocumentWindow::closeButton){
         setUsingNativeTitleBar(true);panel=new AudioPanel(output,routing,scan,audio);setContentOwned(panel,true);setResizable(false,false);centreWithSize(520,410);
     }
     void closeButtonPressed()override{panel->end();setVisible(false);}

@@ -2,7 +2,7 @@
 import argparse, copy, hashlib, json, pathlib, struct, subprocess, sys, tempfile, warnings, zipfile
 
 VERIFY = pathlib.Path(__file__).with_name("verify-macos-archive.py")
-APP = "Syzygy Native Preview.app/"
+APP = "OpenBooth.app/"
 MANIFEST = APP + "Contents/Resources/build-evidence.json"
 
 
@@ -65,7 +65,7 @@ def main():
     args = parser.parse_args()
     arch = args.arch
     rtc = "darwin-arm64" if arch == "arm64" else "darwin-x64"
-    app_path = "Contents/MacOS/Syzygy Native Preview"
+    app_path = "Contents/MacOS/OpenBooth"
     license_path = "Contents/Resources/JUCE-LICENSE.md"
     binding_path = "Contents/Resources/Network/vendor/rtc/node_modules/@node-datachannel/" + rtc + "/package.json"
     result = {"status": "FAIL", "fixture": str(args.fixture), "arch": arch, "cases": {}}

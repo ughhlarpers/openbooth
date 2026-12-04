@@ -1,4 +1,4 @@
-# Syzygy coding agents
+# OpenBooth coding agents
 
 - Start with the latest `upstream/main` (fork) or `origin/main` (maintainer), [CONTRIBUTING.md](CONTRIBUTING.md), and the linked issue or PR. Check Git status and active PRs for overlap. Preserve existing changes. Use one issue, one topic branch, one focused PR.
 - Treat GitHub issues as the task record, commits as the source record, and draft PRs as the handoff. Put the current base SHA and scope in the draft. Update it after commits, at a blocker, or before handing off. Resume from the PR’s latest commit and handoff.

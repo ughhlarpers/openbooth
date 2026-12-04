@@ -107,7 +107,7 @@ class WaveWindowProfile final : private Timer {
             if(!sample.isObject())continue;
             if(!sample["privateCommittedBytes"].isVoid())privateCommit.push_back(valueOrZero(sample["privateCommittedBytes"]));
             if(auto* rows=sample["processes"].getArray())for(const auto& row:*rows){
-                if(row["image"].toString()!="Syzygy Native Preview.exe")continue;
+                if(row["image"].toString()!="OpenBooth.exe")continue;
                 if(!row["cpuPercentHostCapacity"].isVoid())guiCpu.push_back(valueOrZero(row["cpuPercentHostCapacity"]));
                 if(!row["privateCommittedBytes"].isVoid())guiPrivate.push_back(valueOrZero(row["privateCommittedBytes"]));
                 if(!row["workingSetBytes"].isVoid())workingSet.push_back(valueOrZero(row["workingSetBytes"]));

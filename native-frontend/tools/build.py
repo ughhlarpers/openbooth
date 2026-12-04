@@ -1,4 +1,4 @@
-"""Build the standalone Syzygy desktop."""
+"""Build the standalone OpenBooth desktop."""
 import argparse, hashlib, json, pathlib, shutil, subprocess, sys
 from network_runtime import prepare_macos_rtc, stage_network
 from windows_runtime import required_windows_crt
@@ -61,7 +61,7 @@ except (OSError,subprocess.SubprocessError):
 if node_version.split('.')[0]!='24':
  p.error(f'--node must use Node 24, found {node_version}')
 product_dir=build/'SyzygyNative_artefacts'/'Release'
-package=product_dir/'Syzygy Native Preview.app' if mac else product_dir
+package=product_dir/'OpenBooth.app' if mac else product_dir
 runtime_dir=package/'Contents'/'MacOS' if mac else package
 output=package/'Contents'/'Resources' if mac else package
 if not mac and source_only and (output/'syzygy-engine-x64.exe').exists():
@@ -104,7 +104,7 @@ subprocess.run([a.cmake,'-S',str(NATIVE),'-B',str(build),
  *generator,f'-DJUCE_SOURCE_DIR={a.juce.resolve()}',f'-DSYZYGY_SOURCE_ONLY={"ON" if source_only else "OFF"}'],check=True)
 subprocess.run([a.cmake,'--build',str(build),'--config','Release','--parallel','4','--target','SyzygyNative',*(['SyzygyPolicyTests'] if a.policy_tests else [])],check=True)
 if mac:
- executable=runtime_dir/'Syzygy Native Preview'
+ executable=runtime_dir/'OpenBooth'
  if not architectures(executable)<=node_architectures:
   raise SystemExit('Use a Node runtime that matches the app architecture')
  output.mkdir(exist_ok=True)

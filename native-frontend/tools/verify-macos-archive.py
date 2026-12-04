@@ -28,7 +28,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=pathlib.Path, required=True)
     parser.add_argument("--arch", choices=("arm64", "x86_64"), required=True)
-    parser.add_argument("--app", default="Syzygy Native Preview.app")
+    parser.add_argument("--app", default="OpenBooth.app")
     parser.add_argument("--report", type=pathlib.Path)
     parser.add_argument("--expect-source-commit", help="Full build checkout SHA from the producing workflow")
     args = parser.parse_args()
@@ -38,7 +38,7 @@ def main():
     prefix = args.app + "/Contents/"
     runtime = [
         prefix + "Info.plist",
-        prefix + "MacOS/Syzygy Native Preview",
+        prefix + "MacOS/OpenBooth",
         prefix + "MacOS/node",
         prefix + "Resources/Network/room-client.mjs",
         prefix + "Resources/Network/track-transfers.mjs",
@@ -77,7 +77,7 @@ def main():
             assert manifest.get("chromium") is False, "Chromium runtime must not be bundled"
             required_manifest = [
                 "Contents/Info.plist",
-                "Contents/MacOS/Syzygy Native Preview",
+                "Contents/MacOS/OpenBooth",
                 "Contents/MacOS/node",
                 "Contents/Resources/Network/vendor/rtc/node_modules/@node-datachannel/" + rtc_dir + "/node_datachannel.node",
                 "Contents/Resources/JUCE-LICENSE.md",
@@ -97,7 +97,7 @@ def main():
             assert not extra, "manifest references absent app file: " + extra[0]
             for name, expected in manifest["files"].items():
                 assert hashlib.sha256(archive.read(args.app + "/" + name)).hexdigest() == expected, name
-            for name in ("MacOS/Syzygy Native Preview", "MacOS/node"):
+            for name in ("MacOS/OpenBooth", "MacOS/node"):
                 mode = archive.getinfo(prefix + name).external_attr >> 16
                 assert mode & stat.S_IXUSR, "executable mode missing: " + name
             lock = json.loads(archive.read(prefix + "Resources/Network/vendor/rtc/macos-rtc-lock.json"))
@@ -113,7 +113,7 @@ def main():
             assert binding.get("version") == lock["version"], "selected native binding version differs from the lock"
             assert manifest.get("nodeVersion", "").split(".")[0] == "24", "unexpected Node version evidence"
             checks = {
-                "MacOS/Syzygy Native Preview": args.arch,
+                "MacOS/OpenBooth": args.arch,
                 "MacOS/node": args.arch,
                 "Resources/Network/vendor/rtc/node_modules/@node-datachannel/" + rtc_dir + "/node_datachannel.node": args.arch,
             }

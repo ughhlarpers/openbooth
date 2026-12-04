@@ -7,7 +7,7 @@ inline juce::var recorderTests(const juce::File& root){root.createDirectory();ju
     const auto check=[&](const char* name,const std::function<void()>& action){try{action();rows.add(object({{"case",name},{"status","PASS"}}));}catch(const std::exception& e){rows.add(object({{"case",name},{"status","FAIL"},{"error",e.what()}}));}};
     struct Stats{juce::int64 frames=0;bool ordered=true;};
     struct MemoryWriter:juce::AudioFormatWriter {std::shared_ptr<Stats> stats;bool reject=false,verify=false;
-        MemoryWriter(std::shared_ptr<Stats> s,bool fail=false,bool order=false,double rate=48000):AudioFormatWriter(nullptr,"Syzygy test",rate,2,32),stats(std::move(s)),reject(fail),verify(order){usesFloatingPointData=true;}
+        MemoryWriter(std::shared_ptr<Stats> s,bool fail=false,bool order=false,double rate=48000):AudioFormatWriter(nullptr,"OpenBooth test",rate,2,32),stats(std::move(s)),reject(fail),verify(order){usesFloatingPointData=true;}
         bool write(const int** channels,int n)override{if(reject)return false;const auto* l=reinterpret_cast<const float*>(channels[0]);const auto* r=reinterpret_cast<const float*>(channels[1]);
             if(verify)for(int i=0;i<n;++i){const auto expected=static_cast<float>((stats->frames+i)%997)/997.f;stats->ordered&=l[i]==expected&&r[i]==-expected;}stats->frames+=n;return true;}
         bool flush()override{return !reject;}};

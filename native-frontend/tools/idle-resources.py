@@ -34,7 +34,7 @@ try:
   pid=w.DWORD();u.GetWindowThreadProcessId(hwnd,c.byref(pid))
   if pid.value==proc.pid:
    title=c.create_unicode_buffer(512);u.GetWindowTextW(hwnd,title,512);windows.append(dict(title=title.value,visible=bool(u.IsWindowVisible(hwnd))))
-   if title.value.startswith('Syzygy Native Development') and u.IsWindowVisible(hwnd):u.PostMessageW(hwnd,0x0010,0,0)
+   if title.value.startswith('OpenBooth Native Development') and u.IsWindowVisible(hwnd):u.PostMessageW(hwnd,0x0010,0,0)
   return True
  u.EnumWindows(close,0);(out/'windows.json').write_text(json.dumps(windows,indent=2));assert proc.wait(timeout=20)==0
  def summary(start,end):

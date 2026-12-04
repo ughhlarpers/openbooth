@@ -6,9 +6,9 @@ if(NOT EXISTS "${JUCE_SOURCE_DIR}/modules/juce_core/juce_core.h")
   message(FATAL_ERROR "Set JUCE_SOURCE_DIR to a JUCE 8.0.12 checkout")
 endif()
 add_subdirectory("${JUCE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/juce" EXCLUDE_FROM_ALL)
-juce_add_gui_app(SyzygyNative PRODUCT_NAME "Syzygy Native Preview" COMPANY_NAME Syzygy
+juce_add_gui_app(SyzygyNative PRODUCT_NAME "OpenBooth" COMPANY_NAME OpenBooth
   BUNDLE_ID org.syzygy.nativepreview VERSION ${PROJECT_VERSION}
-  ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Resources/syzygy-512.png")
+  ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Resources/openbooth.png")
 juce_add_binary_data(SyzygyFontData NAMESPACE SyzygyFontData HEADER_NAME SyzygyFontData.h
   SOURCES Resources/Fonts/ChakraPetch-Regular.ttf Resources/Fonts/ChakraPetch-Bold.ttf
           Resources/Fonts/ChakraPetch-Italic.ttf Resources/Fonts/ChakraPetch-BoldItalic.ttf
@@ -19,7 +19,7 @@ target_compile_definitions(SyzygyNative PRIVATE SYZYGY_VERSION="${PROJECT_VERSIO
 target_sources(SyzygyNative PRIVATE Source/RoomBridge.h Source/SessionClock.h Source/ServoPolicy.h Source/ControlJournal.h Source/SharedSession.h Source/SessionTests.h)
 target_sources(SyzygyNative PRIVATE Source/SharedFollow.cpp Source/FollowJournal.cpp Source/SyncPolicy.cpp Source/GridJournal.cpp Source/JogJournal.cpp Source/CueJournal.cpp Source/ControlJournal.cpp Source/DeckTimeline.cpp Source/SharedAnalysis.cpp Source/SharedSession.cpp)
 target_sources(SyzygyNative PRIVATE Source/SessionClock.cpp Source/ServoPolicy.cpp)
-juce_add_console_app(SyzygyPolicyTests PRODUCT_NAME "Syzygy Policy Tests")
+juce_add_console_app(SyzygyPolicyTests PRODUCT_NAME "OpenBooth Policy Tests")
 target_sources(SyzygyPolicyTests PRIVATE Source/FollowJournalTests.cpp)
 target_sources(SyzygyPolicyTests PRIVATE Source/CursorPresenceTests.cpp)
 target_sources(SyzygyPolicyTests PRIVATE Source/LocalSyncTests.cpp)
@@ -55,7 +55,7 @@ if(SYZYGY_BUILD_SOURCE_RENDERER)
   if(MSVC)
     target_compile_options(SyzygySourcePlaybackTests PRIVATE /utf-8 /fp:precise)
   endif()
-  juce_add_console_app(SyzygySourceRenderer PRODUCT_NAME "Syzygy Source Renderer")
+  juce_add_console_app(SyzygySourceRenderer PRODUCT_NAME "OpenBooth Source Renderer")
   target_sources(SyzygySourceRenderer PRIVATE Engine/FiniteRenderer.cpp Engine/SourceRendererMain.cpp)
   target_compile_definitions(SyzygySourceRenderer PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
   target_link_libraries(SyzygySourceRenderer PRIVATE juce::juce_core juce::juce_cryptography juce::juce_recommended_config_flags)

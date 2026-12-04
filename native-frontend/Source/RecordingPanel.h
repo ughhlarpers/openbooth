@@ -54,7 +54,7 @@ public:
         folderLocation.setSelectAllWhenFocused(true);
         folderLocation.setTitle("Recording folder for new takes");
         reveal.onClick = [this] { if (hasFile && take.existsAsFile()) take.revealToUser(); };
-        recover.setTooltip("Save a separate copy of an interrupted Syzygy recording");
+        recover.setTooltip("Save a separate copy of an interrupted OpenBooth recording");
         setSize(552, 270);
     }
 
@@ -102,7 +102,7 @@ public:
 class RecordingWindow final : public juce::DocumentWindow {
 public:
     RecordingPanel* panel = nullptr;
-    RecordingWindow() : DocumentWindow("Syzygy / Recording", juce::Colour(0xff17191b), closeButton) {
+    RecordingWindow() : DocumentWindow("OpenBooth / Recording", juce::Colour(0xff17191b), closeButton) {
         setUsingNativeTitleBar(true);
         panel = new RecordingPanel;
         setContentOwned(panel, true);

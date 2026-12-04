@@ -44,7 +44,7 @@ class LibraryWindowProfile final : private Timer {
         if(report.isObject()){
             if(!report["privateCommittedBytes"].isVoid())wholePrivate.push_back(static_cast<double>(report["privateCommittedBytes"]));
             if(auto* rows=report["processes"].getArray())for(const auto& row:*rows){
-                if(row["image"].toString()!="Syzygy Native Preview.exe")continue;
+                if(row["image"].toString()!="OpenBooth.exe")continue;
                 if(!row["cpuPercentHostCapacity"].isVoid())guiCpu.push_back(static_cast<double>(row["cpuPercentHostCapacity"]));
                 if(!row["privateCommittedBytes"].isVoid())guiPrivate.push_back(static_cast<double>(row["privateCommittedBytes"]));
             }

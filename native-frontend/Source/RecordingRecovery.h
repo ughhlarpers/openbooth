@@ -43,7 +43,7 @@ inline void publish(const juce::File& staged,const juce::File& destination) {
 
 inline juce::var recover(const juce::File& file, const std::atomic_bool& cancelled) {
     if(!file.existsAsFile()||!file.hasFileExtension("wav"))
-        throw std::runtime_error("Select a Syzygy recording WAV");
+        throw std::runtime_error("Select an OpenBooth recording WAV");
    #if JUCE_WINDOWS
     // Refuse an actively opened writer, and keep new writers out while copying.
     struct ReadLease {
@@ -67,10 +67,10 @@ inline juce::var recover(const juce::File& file, const std::atomic_bool& cancell
     const auto bytes=rf64?juce::ByteOrder::littleEndianInt64(original.data()+28)
                          :static_cast<juce::uint64>(juce::ByteOrder::littleEndianInt(original.data()+100));
     if(rate<8000||rate>384000)
-        throw std::runtime_error("The file does not have a supported Syzygy recording header");
+        throw std::runtime_error("The file does not have a supported OpenBooth recording header");
     auto expected=header(rate,0,rf64);
     if(expected.getSize()!=original.size())
-        throw std::runtime_error("The file does not have a supported Syzygy recording header");
+        throw std::runtime_error("The file does not have a supported OpenBooth recording header");
     auto* shape=static_cast<unsigned char*>(expected.getData());
     // A stopped header rewrite may update only one length. Validate every
     // other byte, including RF64 sentinels and the Float32 stereo format.
@@ -80,7 +80,7 @@ inline juce::var recover(const juce::File& file, const std::atomic_bool& cancell
         std::memcpy(shape+100,original.data()+100,4);
     }
     if(std::memcmp(shape,original.data(),original.size())!=0)
-        throw std::runtime_error("The file does not have a supported Syzygy recording header");
+        throw std::runtime_error("The file does not have a supported OpenBooth recording header");
     const auto maxDeclaredBytes=rf64?static_cast<juce::uint64>(std::numeric_limits<juce::int64>::max()-headerBytes)
                                     :static_cast<juce::uint64>(recordingWave::maxRiffPayload);
     const bool checkpointKnown=bytes<=maxDeclaredBytes&&bytes%frameBytes==0&&riffBytes==bytes+riffOverhead;

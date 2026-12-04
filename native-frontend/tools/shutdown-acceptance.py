@@ -85,7 +85,7 @@ def main():
         return True
 
     def retained_children(name):
-        # A surviving orphan's parent PID may have been reused by Syzygy.
+        # A surviving orphan's parent PID may have been reused by OpenBooth.
         result = subprocess.run(['powershell.exe', '-NoProfile', '-Command',
                                  'Get-CimInstance Win32_Process | Where-Object CreationDate | '
                                  'Select-Object ProcessId,ParentProcessId,Name,'
