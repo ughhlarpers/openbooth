@@ -289,7 +289,7 @@ if args.collection:
     checks['native-collection-drag-render'] = native_render(encrypted, prepared['id'], 2, 'collection-render')
     assert stamp(database.parent) == collection_before and stamp(root) == before
 
-def write_legacy_export(file):
+def write_legacy_export(file, audio='/Contents/tone.wav', title='Legacy selection'):
     # A single generated legacy track uses ID 1. The OneLibrary export
     # assigns that row ID to a different track in this same fixture directory.
     page = 4096
@@ -304,8 +304,8 @@ def write_legacy_export(file):
     offset = 136
     for field in range(21):
         struct.pack_into('<H', pdb, row + 94 + 2 * field, offset)
-        value = {14: '/PIONEER/USBANLZ/track.DAT', 17: 'Legacy selection',
-                 19: 'tone.wav', 20: '/Contents/tone.wav'}.get(field, '').encode()
+        value = {14: '/PIONEER/USBANLZ/track.DAT', 17: title,
+                 19: audio.rsplit('/', 1)[-1], 20: audio}.get(field, '').encode()
         pdb[row + offset] = 2 * (len(value) + 1) + 1
         pdb[row + offset + 1:row + offset + 1 + len(value)] = value
         offset += 1 + len(value)
@@ -323,8 +323,31 @@ both_before = stamp(root)
 legacy_prepared = out / 'legacy-prepared.json'
 run([*adapter, 'track', root, legacy_selector, legacy_prepared])
 assert read(legacy_prepared.name)['prepared'] and read(legacy_prepared.name)['title'] == 'Legacy selection'
+run([*adapter, 'track', root, 'legacy-usb:1', out / 'short-legacy-selector.json'])
+assert read('short-legacy-selector.json')['audio'] == read(legacy_prepared.name)['audio']
 checks['native-legacy-drag-render'] = native_render(root, legacy_track['id'], 1, 'legacy', expected_tracks=1)
 assert stamp(root) == both_before
+
+# Re-exporting the same USB format can recycle a row ID for a different file.
+# A load carrying the original browser selector must never open that file.
+original_pdb = legacy.read_bytes()
+replacement = root / 'Contents/replacement.wav'
+shutil.copyfile(root / 'Contents/tone.wav', replacement)
+write_legacy_export(legacy, '/Contents/replacement.wav', 'Replacement selection')
+reused_before = stamp(root)
+run([*adapter, 'track', root, legacy_selector, out / 'reused-legacy-row.json'],
+    'USB export track changed. Refresh the library and choose the track again')
+assert not (out / 'reused-legacy-row.json').exists() and stamp(root) == reused_before
+[replacement_track] = catalogue(root, 'after-legacy-row-reuse')['tracks']
+assert replacement_track['id'] == legacy_track['id'] and replacement_track['contentId'] != legacy_selector
+run([*adapter, 'track', root, replacement_track['contentId'], out / 'fresh-legacy-selection.json'])
+assert read('fresh-legacy-selection.json')['title'] == 'Replacement selection'
+assert Path(read('fresh-legacy-selection.json')['audio']).resolve() == replacement.resolve()
+assert stamp(root) == reused_before
+legacy.write_bytes(original_pdb)
+replacement.unlink()
+both_before = stamp(root)
+checks['legacy-selector-rejects-reused-row'] = True
 
 legacy.rename(legacy.with_suffix('.disabled'))
 switched_catalogue = catalogue(root, 'after-legacy-removal')
@@ -335,7 +358,6 @@ switched_before = stamp(root)
 run([*adapter, 'track', root, legacy_selector, out / 'stale-legacy-load.json'],
     'USB export changed. Refresh the library and choose the track again')
 assert not (out / 'stale-legacy-load.json').exists() and stamp(root) == switched_before
-assert legacy_selector == 'legacy-usb:1'
 checks['legacy-selector-does-not-fall-through'] = True
 
 legacy.with_suffix('.disabled').rename(legacy)
