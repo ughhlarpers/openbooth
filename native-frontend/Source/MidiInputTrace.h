@@ -7,6 +7,7 @@ struct QueuedMidiPacket {
     std::array<unsigned char,3> bytes{};
     double receivedMs=0;
     unsigned capture=0;
+    unsigned profileRevision=0;
 };
 
 class MidiInputTrace {

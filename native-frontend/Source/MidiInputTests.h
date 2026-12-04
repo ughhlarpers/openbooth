@@ -350,6 +350,8 @@ struct MidiInputTests {
         const auto previousName=panel.name.getText();
         send("right",{0,1,0x01,127});
         const bool cueHeldBeforeImport=a.cueHeld&&a.playing;
+        auto* const importInput=panel.findPort("right");
+        if(importInput)importInput->enqueue({0,1,0x01,0});
         const auto import=[&]{
             try{panel.importProfile(importFile);return juce::String{};}
             catch(const std::exception& e){return juce::String(e.what());}
@@ -361,13 +363,14 @@ struct MidiInputTests {
               cueHeldBeforeImport&&saveError=="Could not create MIDI profile folder"&&a.cueHeld&&a.playing
               &&juce::JSON::toString(panel.router.save())==previous&&panel.name.getText()==previousName
               &&profile.loadFileAsString()==previousFile);
-        send("right",{0,1,0x01,0});
-        check("Original CUE still releases after failed import",!a.cueHeld&&!a.playing);
+        panel.drain();
+        check("A queued CUE release still applies after a failed import",importInput&&!a.cueHeld&&!a.playing);
 
         send("right",{0,1,0x01,127});
         const bool previousCueHeld=a.cueHeld&&a.playing;
         select(1);
         const bool learnArmed=panel.chooseTarget("d0@cdj-3000x:play");
+        if(importInput)importInput->enqueue({0,1,101,127});
         const auto retryError=import();
         check("Successful import commits and releases the old CUE",
               previousCueHeld&&retryError.isEmpty()&&!a.cueHeld&&!a.playing
@@ -375,6 +378,9 @@ struct MidiInputTests {
               &&juce::JSON::toString(panel.router.save())==juce::JSON::toString(replacement.save()));
         check("Successful import cancels the previous profile's Learn operation",learnArmed&&panel.learning==0);
         if(panel.learning)panel.cancel.onClick();
+        panel.drain();
+        check("A pre-import press cannot trigger a newly imported cue",importInput&&!a.cueHeld&&!a.playing);
+        send("right",{0,1,101,0});
         booth.master.setValue((booth.master.getMaximum()+booth.master.getMinimum())*.5,juce::dontSendNotification);
         const auto masterBeforePickup=booth.master.getValue();
         send("mixer",{1,0,59,127});
