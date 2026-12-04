@@ -84,3 +84,5 @@ The native desktop and audio engine build from source. A project-wide open-sourc
 ## Contribute
 
 See the [contribution guide](CONTRIBUTING.md) for build instructions, bug reports, sharing controller presets and themes, and the manual pull request review process.
+
+Join the [OpenBooth Discord](https://discord.gg/rf7XgaB2s) for setup help, controller presets, and development chat.
