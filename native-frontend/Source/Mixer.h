@@ -41,7 +41,17 @@ public:
     void identify(int index){const juce::Colour colors[]{juce::Colour(0xffe95049),juce::Colour(0xffe6c94c),juce::Colour(0xff58b6d2),juce::Colour(0xffa788cf)};
         name.setText("CHANNEL "+juce::String(index+1)+" / "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+index)),juce::dontSendNotification);
         name.setColour(juce::Label::textColourId,colors[index]);for(auto* s:{&trim,&hi,&mid,&low,&filter,&fader})s->setColour(juce::Slider::rotarySliderFillColourId,colors[index]);}
-    void paint(juce::Graphics& g)override{g.setColour(juce::Colour(0xff191b1e));g.fillRoundedRectangle(getLocalBounds().toFloat().reduced(1),5);}
+    void paint(juce::Graphics& g)override{
+        const auto panel=getLocalBounds().toFloat().reduced(2);
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff283b47),panel.getTopLeft(),
+                                             juce::Colour(0xff121d26),panel.getBottomLeft(),false));
+        g.fillRoundedRectangle(panel,8);
+        g.setColour(juce::Colour(0xff394f5d));
+        g.drawRoundedRectangle(panel.reduced(.5f),8,1);
+        const auto mark=panel.reduced(8.f,0.f).withHeight(2.f).translated(0,5.f);
+        g.setColour(name.findColour(juce::Label::textColourId).withAlpha(.9f));
+        g.fillRoundedRectangle(mark,1.f);
+    }
     void resized()override{auto r=getLocalBounds().reduced(7);name.setBounds(r.removeFromTop(22));
         const int cueHeight=getHeight()<200?20:26;
         const int beforeCue=r.getHeight()-cueHeight;

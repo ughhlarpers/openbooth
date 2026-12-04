@@ -1,12 +1,12 @@
 # Syzygy native Windows preview
 
-Extract the whole ZIP and launch **Syzygy Native Preview.exe**. Keep the other files beside it. Syzygy starts in **Offline Solo**. The preview uses a native JUCE interface and the audio engine listed in `build-evidence.json`.
+Extract the whole ZIP and launch **Syzygy Native Preview.exe**. Keep the other files beside it. Syzygy starts in **Offline Solo** and opens the saved audio output. A fresh profile uses the default stereo output. The preview uses a native JUCE interface and the audio engine listed in `build-evidence.json`.
 
 ## Start a set
 
-1. Load an audio file onto a paused deck, or open **LIBRARY** and drag a track onto it. Use the layout button to choose how many decks to show.
+1. Load an audio file onto a paused deck, or open **LIBRARY** and drag a track onto it. The deck-count button cycles four, two and one visible decks. Choose A/B or C/D in the two-deck view. Hidden decks keep playing.
 2. Open **AUDIO** to choose the output device and listening setup while audio is off. For ordinary speakers or a two-channel interface, choose **Stereo output**. For private headphone monitoring, choose **Speakers 1-2 / headphones 3-4** on an output that exposes at least four channels.
-3. Press **PLAY**. Syzygy opens the selected output automatically. Use the channel **LEVEL** knobs to mix and **MASTER** for local speaker level.
+3. Press **PLAY** when you’re ready. If you disabled audio, **PLAY** opens the selected output again. Use the channel **LEVEL** knobs to mix and **MASTER** for local speaker level.
 4. Use a deck's **CUE** for transport cueing. Use the mixer channel's **CUE** for private headphones, **CUE LEVEL** for headphone volume, and **CUE / MIX** to blend cue with the programme.
 
 **Default system output** tracks the operating system's default. If a device is missing, reconnect it and reopen **AUDIO** with audio off, or use **Refresh devices**. **Disable audio** stops local output and finalizes recording. A shared room can keep playing on the other booths. **Enable audio** lets you hear a running room without issuing a deck PLAY command.
