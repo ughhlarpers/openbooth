@@ -159,8 +159,19 @@ public:
                         }else if(stride==.5&&(fraction<.5-roundingBound||(fraction>=.5&&fraction<1-roundingBound))){
                             // Half-rate sources visit each index twice. Near a rounding boundary,
                             // retain the floating-point lookup below.
-                            const int phase=fraction>=.5?1:0;
-                            for(int i=0;i<window;++i)accumulate(i,_mm_loadu_pd(firstPacked[(i+phase)/2].data()));
+                            int i=0;
+                            if(fraction>=.5)accumulate(i++,_mm_loadu_pd((firstPacked++)->data()));
+                            for(;i+1<window;i+=2){
+                                const auto value=_mm_sub_pd(_mm_loadu_pd((firstPacked++)->data()),origin);
+                                const auto square=_mm_mul_pd(value,value);
+                                const auto previous=_mm_loadu_pd(referenceSamples[static_cast<std::size_t>(i)].data());
+                                const auto next=_mm_loadu_pd(referenceSamples[static_cast<std::size_t>(i+1)].data());
+                                // Reuse the candidate sample and square, retaining each addition in order.
+                                sums=_mm_add_pd(_mm_add_pd(sums,value),value);
+                                energies=_mm_add_pd(_mm_add_pd(energies,square),square);
+                                dots=_mm_add_pd(_mm_add_pd(dots,_mm_mul_pd(previous,value)),_mm_mul_pd(next,value));
+                            }
+                            if(i<window)accumulate(i,_mm_loadu_pd(firstPacked->data()));
                         }else for(int i=0;i<window;++i){
                             const auto b=static_cast<std::size_t>(start+i*stride);
                             accumulate(i,_mm_loadu_pd(region[b-packStart].data()));
