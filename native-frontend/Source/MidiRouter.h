@@ -7,8 +7,11 @@
 #include <optional>
 #include <array>
 namespace syzygy {
-struct MidiTarget {juce::String id,label;bool button=false,encoder=false,jog=false;};
+struct MidiTarget {juce::String id,label;bool button=false,encoder=false,jog=false,pickup=false;};
 inline std::vector<MidiTarget> midiTargets(){std::vector<MidiTarget> out;
+    const auto addPickup=[&out](juce::String id,juce::String label){
+        out.push_back({.id=std::move(id),.label=std::move(label),.pickup=true});
+    };
     for(int d=0;d<4;++d){const auto prefix="d"+juce::String(d)+"@cdj-3000x:";const auto label="Deck "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+d))+" / ";
         out.push_back({"midi:cdj-deck-"+juce::String(d),"CDJ player / Assign to deck "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+d)),true});
         for(auto* key:{"play","cue","sync","master","temporeset","temporange","mastertempo","quantize","reloop","loopin","loopout","nudgeback","nudgefwd","jog/touch","jogmode/toggle","beatloop4","beatloop8","beatjumpl","beatjumpr","screen/view=grid","screen/grid=back","screen/grid=forward","screen/grid=reset"})out.push_back({prefix+key,label+key,true});
@@ -17,9 +20,11 @@ inline std::vector<MidiTarget> midiTargets(){std::vector<MidiTarget> out;
             out.push_back({prefix+"screen/jump="+size.argument,label+"Jump forward "+size.label,true});
             out.push_back({prefix+"screen/jump=-"+size.argument,label+"Jump back "+size.label,true});
         }
-        out.push_back({prefix+"tempo",label+"Pitch"});out.push_back({prefix+"jog",label+"Jog side / bend",false,false,true});out.push_back({prefix+"jogtop",label+"Jog top / scratch",false,false,true});
+        addPickup(prefix+"tempo",label+"Pitch");out.push_back({prefix+"jog",label+"Jog side / bend",false,false,true});out.push_back({prefix+"jogtop",label+"Jog top / scratch",false,false,true});
         for(int h=0;h<8;++h)out.push_back({prefix+"hotcue"+juce::String(h),label+"Hot cue "+juce::String(h+1),true});
-        for(auto* key:{"trim","eqHi","eqMid","eqLo","color","fader","cue"})out.push_back({"mx@djm-a9:ch"+juce::String(d)+"."+key,label+key,juce::String(key)=="cue"});
+        const auto channel="mx@djm-a9:ch"+juce::String(d)+".";
+        for(auto* key:{"trim","eqHi","eqMid","eqLo","color","fader"})addPickup(channel+key,label+key);
+        out.push_back({channel+"cue",label+"cue",true});
         out.push_back({"midi:d"+juce::String(d)+".cue-set",label+"Set main cue at playhead",true});
         out.push_back({"midi:d"+juce::String(d)+".browse",label+"Browse library for this deck",true});
         out.push_back({"midi:d"+juce::String(d)+".jump-size",label+"Beat jump length",false,true});
@@ -27,14 +32,14 @@ inline std::vector<MidiTarget> midiTargets(){std::vector<MidiTarget> out;
     for(auto* key:{"left","right","pair"})out.push_back({"midi:deck-"+juce::String(key),"Deck bank / "+juce::String(key),true});
     out.push_back({"midi:library.step","Library / Select track",false,true});
     out.push_back({"midi:library.load","Library / Load selected track",true});
-    out.push_back({"control:master.gain","Master level"});
-    out.push_back({"mx@djm-a9:hpa.mix","Headphones / Cue mix"});
-    out.push_back({"mx@djm-a9:hpa.level","Headphones / Level"});
-    out.push_back({"mx@djm-a9:fx.depth","Beat FX / Depth"});
-    out.push_back({"mx@djm-a9:fx.time","Beat FX / Time"});
+    addPickup("control:master.gain","Master level");
+    addPickup("mx@djm-a9:hpa.mix","Headphones / Cue mix");
+    addPickup("mx@djm-a9:hpa.level","Headphones / Level");
+    addPickup("mx@djm-a9:fx.depth","Beat FX / Depth");
+    addPickup("mx@djm-a9:fx.time","Beat FX / Time");
     out.push_back({"mx@djm-a9:fx.select","Beat FX / Select effect"});
 #if defined(SYZYGY_SOURCE_ONLY)
-    out.push_back({"mx@djm-a9:xf.pos","Crossfader"});
+    addPickup("mx@djm-a9:xf.pos","Crossfader");
     out.push_back({"mx@djm-a9:xf.curve","Crossfader curve"});
     for(int d=0;d<4;++d)out.push_back({"mx@djm-a9:ch"+juce::String(d)+".xfassign","Channel "+juce::String(d+1)+" crossfader route"});
 #endif
@@ -43,7 +48,7 @@ inline std::vector<MidiTarget> midiTargets(){std::vector<MidiTarget> out;
         {"autotap","Auto tempo"},{"freqHi","High band"},{"freqMid","Mid band"},{"freqLow","Low band"},
         {"ch0","Channel A"},{"ch1","Channel B"},{"ch2","Channel C"},{"ch3","Channel D"},{"mst","Master"}})
         out.push_back({"mx@djm-a9:fx."+juce::String(key),"Beat FX / "+juce::String(label),true});
-    out.push_back({"mx@djm-a9:scfx.param","Color FX / Parameter"});
+    addPickup("mx@djm-a9:scfx.param","Color FX / Parameter");
     for(const auto& [key,label]:std::initializer_list<std::pair<const char*,const char*>>{
         {"space","Space"},{"dubecho","Dub Echo"},{"crush","Crush"},{"sweep","Sweep"},{"noise","Noise"},{"filter","Filter"}})
         out.push_back({"mx@djm-a9:scfx."+juce::String(key),"Color FX / "+juce::String(label),true});
@@ -111,11 +116,9 @@ class MidiRouter {
 
     bool armPickup(size_t index){
         const auto& b=bindings[index];
-        const bool pitch=b.target.endsWith("@cdj-3000x:tempo");
-        const bool channelKnob=b.target.startsWith("mx@djm-a9:ch")&&!b.target.endsWith(".xfassign");
-        const bool programmeLevel=b.target=="control:master.gain"||b.target=="mx@djm-a9:xf.pos";
-        if(!(pitch||channelKnob||programmeLevel)||
-           (b.mode!="absolute"&&b.mode!="cc14"&&b.mode!="center-7bit"))
+        if(b.mode!="absolute"&&b.mode!="cc14"&&b.mode!="center-7bit")return false;
+        const auto* control=target(b.target);
+        if(!control||!control->pickup)
             return false;
         positions[index]=-1;
         return true;
