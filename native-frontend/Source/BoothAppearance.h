@@ -96,16 +96,17 @@ inline BoothAppearance readBoothAppearance(const juce::File& file) {
     return appearance;
 }
 
+inline juce::var encodePalette(const BoothAppearance::Overrides& palette){
+    juce::Array<juce::var> colours;
+    for(auto value:palette)colours.add(value?juce::var(static_cast<int>(value&0xffffffu)):juce::var{});
+    return juce::var(colours);
+}
+
 inline void saveBoothAppearance(const juce::File& file,const BoothAppearance& appearance) {
     if(file.getParentDirectory().createDirectory().failed())throw std::runtime_error("Cannot create the Appearance settings folder");
-    const auto serialise=[](const BoothAppearance::Overrides& palette){
-        juce::Array<juce::var> colours;
-        for(auto value:palette)colours.add(value?juce::var(static_cast<int>(value&0xffffffu)):juce::var{});
-        return juce::var(colours);
-    };
     juce::TemporaryFile staged(file);
     writeJson(staged.getFile(),object({{"version",1},{"light",appearance.light},
-        {"darkColors",serialise(appearance.overrides[0])},{"lightColors",serialise(appearance.overrides[1])}}));
+        {"darkColors",encodePalette(appearance.overrides[0])},{"lightColors",encodePalette(appearance.overrides[1])}}));
     if(!staged.overwriteTargetFileWithTemporary())throw std::runtime_error("Cannot save Appearance settings");
 }
 }
