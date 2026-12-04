@@ -9,6 +9,10 @@ add_subdirectory("${JUCE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/juce" EXCLUDE_FROM_AL
 juce_add_gui_app(SyzygyNative PRODUCT_NAME "Syzygy Native Preview" COMPANY_NAME Syzygy
   BUNDLE_ID org.syzygy.nativepreview VERSION ${PROJECT_VERSION}
   ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Resources/syzygy-512.png")
+juce_add_binary_data(SyzygyFontData NAMESPACE SyzygyFontData HEADER_NAME SyzygyFontData.h
+  SOURCES Resources/Fonts/ChakraPetch-Regular.ttf Resources/Fonts/ChakraPetch-Bold.ttf
+          Resources/Fonts/ChakraPetch-Italic.ttf Resources/Fonts/ChakraPetch-BoldItalic.ttf
+          Resources/Fonts/MaterialSymbolsRounded-Regular.ttf)
 target_sources(SyzygyNative PRIVATE Source/Main.cpp Source/EngineFileHost.h Source/Waveform.h Source/GridEditor.h Source/UsbBrowser.h Source/LiveEngine.h Source/Mixer.h Source/OutputDevices.h Source/BeatFx.h Source/MidiRouter.h Source/MidiPanel.h Source/MidiTests.h Source/MappingOverlay.h Source/ProgrammeRecorder.h Source/RecorderTests.h Source/JogController.h Source/GestureTests.h)
 target_compile_definitions(SyzygyNative PRIVATE SYZYGY_VERSION="${PROJECT_VERSION}" JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
   JUCE_REPORT_APP_USAGE=0 JUCE_USE_MP3AUDIOFORMAT=0)
@@ -30,9 +34,32 @@ if(MSVC)
   # This translation unit is never linked into the production application.
   set_source_files_properties(Source/SessionTests.cpp PROPERTIES COMPILE_OPTIONS "/Od;/Ob0")
 endif()
-target_link_libraries(SyzygyNative PRIVATE juce::juce_gui_extra juce::juce_audio_formats juce::juce_audio_devices
+target_link_libraries(SyzygyNative PRIVATE SyzygyFontData juce::juce_gui_extra juce::juce_audio_formats juce::juce_audio_devices
   juce::juce_cryptography juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 if(MSVC)
-  target_link_libraries(SyzygyNative PRIVATE ole32 propsys uuid psapi)
+  target_link_libraries(SyzygyNative PRIVATE ole32 propsys uuid psapi pdh mfuuid)
   target_compile_options(SyzygyNative PRIVATE /utf-8)
+endif()
+
+option(SYZYGY_SOURCE_ONLY "Build the desktop with the source-built audio engine" ON)
+if(SYZYGY_SOURCE_ONLY)
+  target_sources(SyzygyNative PRIVATE Engine/FiniteRenderer.cpp)
+  target_compile_definitions(SyzygyNative PRIVATE SYZYGY_SOURCE_ONLY=1)
+endif()
+
+option(SYZYGY_BUILD_SOURCE_RENDERER "Build the independent finite file renderer" OFF)
+if(SYZYGY_BUILD_SOURCE_RENDERER)
+  add_executable(SyzygySourcePlaybackTests Engine/SourcePlaybackTests.cpp)
+  find_package(Threads REQUIRED)
+  target_link_libraries(SyzygySourcePlaybackTests PRIVATE Threads::Threads)
+  if(MSVC)
+    target_compile_options(SyzygySourcePlaybackTests PRIVATE /utf-8 /fp:precise)
+  endif()
+  juce_add_console_app(SyzygySourceRenderer PRODUCT_NAME "Syzygy Source Renderer")
+  target_sources(SyzygySourceRenderer PRIVATE Engine/FiniteRenderer.cpp Engine/SourceRendererMain.cpp)
+  target_compile_definitions(SyzygySourceRenderer PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+  target_link_libraries(SyzygySourceRenderer PRIVATE juce::juce_core juce::juce_cryptography juce::juce_recommended_config_flags)
+  if(MSVC)
+    target_compile_options(SyzygySourceRenderer PRIVATE /utf-8 /fp:precise)
+  endif()
 endif()

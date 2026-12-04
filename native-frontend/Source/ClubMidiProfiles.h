@@ -72,7 +72,14 @@ inline int addDjmA9Mappings(MidiRouter& candidate,const juce::String& inputId,in
             add(prefix+controls[control],1,stripCC[strip][control],control==5?"absolute":"center-7bit");
         add(prefix+"cue",0,0x0a+strip,"state");
         add("fx.route."+juce::String(strip),0,1+strip,"button");
+#if defined(SYZYGY_SOURCE_ONLY)
+        add(prefix+"xfassign",1,0x41+strip,"center-7bit");
+#endif
     }
+#if defined(SYZYGY_SOURCE_ONLY)
+    add("xf.pos",1,0x0b,"center-7bit");
+    add("xf.curve",1,0x5f,"center-7bit");
+#endif
     add("fx.route.4",0,0x08,"button");
     addUnassignedMidiBinding(candidate,inputId,"control:master.gain",1,channel,0x18,"absolute");
     add("hpa.level",1,0x1a,"absolute");

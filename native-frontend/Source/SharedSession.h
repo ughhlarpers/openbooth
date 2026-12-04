@@ -17,8 +17,10 @@ class SharedSession final : private juce::Timer {
     RoomBridge bridge;
     juce::String self,authority,room,phase="offline",transportPath="relay";
     juce::var memberNames;
+    juce::var transportEvidence;
+    juce::var directSetup;
     std::map<juce::String,juce::String> boots;
-    std::set<juce::String> peers,compatible,jogModePeers;
+    std::set<juce::String> peers,compatible,incompatible,jogModePeers,crossfaderPeers;
     bool enabled=false,connected=false,seeded=false;
     juce::int64 sequence=0;
     double lastSlew=0,nextPing=0,nextRepair=0,joinedAt=0;
@@ -75,6 +77,7 @@ public:
     double now()const;
     bool active()const;
     bool hasLegacyJogPeer()const{return connected&&jogModePeers.size()<compatible.size();}
+    bool crossfaderReady()const{return connected&&crossfaderPeers.size()==peers.size();}
     bool isAuthority()const{return connected&&authority==self;}
     bool hasPeer(const juce::String& peer)const{return peers.contains(peer);}
     juce::String peerId()const;
@@ -86,6 +89,8 @@ public:
     void stop();
     void disconnect();
     void reconnect();
+    void requestTransportEvidence();
+    juce::var readTransportEvidence()const{return transportEvidence;}
     void handoff(const juce::String& peer);
     void control(const juce::String& path,double value,std::optional<double> at={});
     bool loadTrack(int deck,const juce::String& identity,double duration,const juce::String& analysisHash={},std::optional<double> at={},std::optional<double> initialCuePoint={},juce::var initialLoop={});
@@ -107,8 +112,8 @@ public:
     bool retransmitCue(const juce::var&);
     bool editCue(int deck,int slot,const juce::var& cue,std::optional<double> at={});
     bool registerTrack(const juce::File& source,const juce::File& analysis,const juce::String& identity,const juce::String& analysisHash,const juce::String& requestId);
-    bool requestTrack(const juce::String& peer,const juce::String& identity,const juce::String& analysisHash);
-    bool retryTrack(const juce::String& peer,const juce::String& identity,const juce::String& analysisHash);
+    bool requestTrack(const juce::String& peer,const juce::String& identity,const juce::String& analysisHash,bool discover=false);
+    bool retryTrack(const juce::String& peer,const juce::String& identity,const juce::String& analysisHash,bool discover=false);
     bool releaseTrack(const juce::String& identity,const juce::String& analysisHash);
     bool transport(int deck,double pos,double rate,bool playing,bool launch,
                    bool seamless=false,bool ramp=false,std::optional<double> at={});

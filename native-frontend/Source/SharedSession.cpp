@@ -9,9 +9,19 @@ void SharedSession::observeAuthorSequence(const juce::var& fact){
 }
 void SharedSession::notify(){if(changed)changed();}
 void SharedSession::error(const juce::String& text){if(failed)failed(text);}
-void SharedSession::sendTo(const juce::String& peer,const juce::var& data){if(connected&&peers.contains(peer)&&!bridge.send(object({{"t","relay"},{"to",peer},{"data",data}})))error("Room control queue is full");}
-void SharedSession::hello(const juce::String& peer,bool acknowledgement){sendTo(peer,object({{"t","native-hello"},{"version",1},{"capability","mixer-clock-decks-cues-loops-jog-mt-fx-color-grid-syncui-18"},{"sharedJogMode",true},{"ack",acknowledgement}}));}
-void SharedSession::repair(const juce::String& peer,bool snapshot){sendTo(peer,object({{"t",snapshot?"native-snapshot":"native-facts"},{"version",1},{"facts",journal.snapshot(jogModePeers.contains(peer)?ControlJournal::SnapshotScope::all:ControlJournal::SnapshotScope::legacy)},{"deckFacts",timelines.snapshot()},{"cueFacts",cues.snapshot()},{"jogFacts",jogs.snapshot()},{"gridFacts",grids.snapshot()},{"followFacts",follows.snapshot()}}));}
+void SharedSession::sendTo(const juce::String& peer,const juce::var& data){
+    if(!connected||!peers.contains(peer)||!bridge.running())return;
+    if(!bridge.send(object({{"t","relay"},{"to",peer},{"data",data}}))&&bridge.running())
+        error("Room control queue is full");
+}
+void SharedSession::hello(const juce::String& peer,bool acknowledgement){
+    auto data=object({{"t","native-hello"},{"version",1},{"capability","mixer-clock-decks-cues-loops-jog-mt-fx-color-grid-syncui-18"},{"sharedJogMode",true},{"ack",acknowledgement}});
+#if defined(SYZYGY_SOURCE_ONLY)
+    data.getDynamicObject()->setProperty("sharedCrossfader",true);
+#endif
+    sendTo(peer,data);
+}
+void SharedSession::repair(const juce::String& peer,bool snapshot){sendTo(peer,object({{"t",snapshot?"native-snapshot":"native-facts"},{"version",1},{"facts",journal.snapshot(jogModePeers.contains(peer)?ControlJournal::SnapshotScope::all:ControlJournal::SnapshotScope::legacy,crossfaderPeers.contains(peer))},{"deckFacts",timelines.snapshot()},{"cueFacts",cues.snapshot()},{"jogFacts",jogs.snapshot()},{"gridFacts",grids.snapshot()},{"followFacts",follows.snapshot()}}));}
 void SharedSession::applyDeckFact(const juce::var& fact,bool local){
     if(!validDeckFact(fact))return;
     const auto type=fact["t"].toString();
@@ -61,8 +71,15 @@ void SharedSession::wire(const juce::String& from,const juce::var& data){
             const double rtt=local-static_cast<double>(data["t0"]);if(std::isfinite(rtt)&&rtt>=0&&rtt<=15000)roundTrips.add(rtt);
             clock.addSample(data["t0"],data["t1"],data["t2"],local,from==authority);}return;}
         if(type=="native-hello"){
-            if(static_cast<int>(data["version"])!=1||data["capability"].toString()!="mixer-clock-decks-cues-loops-jog-mt-fx-color-grid-syncui-18"){error("Incompatible native session capabilities");return;}
+            if(static_cast<int>(data["version"])!=1||data["capability"].toString()!="mixer-clock-decks-cues-loops-jog-mt-fx-color-grid-syncui-18"){
+                if(!compatible.contains(from)&&incompatible.insert(from).second)notify();
+                return;
+            }
+            incompatible.erase(from);
             if(data["sharedJogMode"].isBool()&&static_cast<bool>(data["sharedJogMode"]))jogModePeers.insert(from);else jogModePeers.erase(from);
+#if defined(SYZYGY_SOURCE_ONLY)
+            if(data["sharedCrossfader"].isBool()&&static_cast<bool>(data["sharedCrossfader"]))crossfaderPeers.insert(from);else crossfaderPeers.erase(from);
+#endif
             const bool fresh=compatible.insert(from).second;if(!static_cast<bool>(data["ack"]))hello(from,true);if(fresh){if(authority==self)repair(from,true);else if(from==authority)sendTo(from,object({{"t","native-resync"}}));}notify();return;
         }
         if(!compatible.contains(from))return;
@@ -82,6 +99,7 @@ void SharedSession::wire(const juce::String& from,const juce::var& data){
         if(type=="cue-edit"){applyCueFact(data);notify();return;}
         if(type=="control"){
             const auto path=data["path"].toString();const auto before=journal.winner(path);
+            if(crossfaderControlPath(path)&&!crossfaderPeers.contains(from))return;
             applyFact(data,false);
             const auto after=journal.winner(path);
             const auto same=[](const juce::var& a,const juce::var& b){return a.isObject()&&b.isObject()&&a["peer"]==b["peer"]&&a["seq"]==b["seq"]&&a["at"]==b["at"];};
@@ -91,22 +109,42 @@ void SharedSession::wire(const juce::String& from,const juce::var& data){
         if(type=="native-resync"){if(authority==self)repair(from,true);return;}
         if(type=="native-snapshot"||type=="native-facts"){
             if(type=="native-snapshot"&&from!=authority)return;if(type=="native-facts"&&authority!=self)return;
-            const auto* rows=data["facts"].getArray();const auto* deckRows=data["deckFacts"].getArray();const auto* cueRows=data["cueFacts"].getArray();const auto* jogRows=data["jogFacts"].getArray();const auto* gridRows=data["gridFacts"].getArray();const auto* followRows=data["followFacts"].getArray();if(!rows||rows->size()>sharedControlFactLimit||!deckRows||deckRows->size()>2048||!cueRows||cueRows->size()>1024||!jogRows||jogRows->size()>1024||!gridRows||gridRows->size()>1024||!followRows||followRows->size()>1024)return;for(const auto& fact:*rows)applyFact(fact,false,true);for(const auto& fact:*deckRows)applyDeckFact(fact,false);for(const auto& fact:*cueRows)applyCueFact(fact);for(const auto& fact:*jogRows)applyJogFact(fact);for(const auto& fact:*gridRows)applyGridFact(fact);for(const auto& fact:*followRows)applyFollowFact(fact);processFollow();notify();
+            const auto* rows=data["facts"].getArray();const auto* deckRows=data["deckFacts"].getArray();const auto* cueRows=data["cueFacts"].getArray();const auto* jogRows=data["jogFacts"].getArray();const auto* gridRows=data["gridFacts"].getArray();const auto* followRows=data["followFacts"].getArray();if(!rows||rows->size()>sharedControlFactLimit||!deckRows||deckRows->size()>2048||!cueRows||cueRows->size()>1024||!jogRows||jogRows->size()>1024||!gridRows||gridRows->size()>1024||!followRows||followRows->size()>1024)return;
+            for(const auto& fact:*rows)if(!crossfaderControlPath(fact["path"].toString())||crossfaderPeers.contains(from))applyFact(fact,false,true);
+            for(const auto& fact:*deckRows)applyDeckFact(fact,false);for(const auto& fact:*cueRows)applyCueFact(fact);for(const auto& fact:*jogRows)applyJogFact(fact);for(const auto& fact:*gridRows)applyGridFact(fact);for(const auto& fact:*followRows)applyFollowFact(fact);processFollow();notify();
         }
     }
 void SharedSession::message(const juce::var& event){
-        if(!enabled)return;const auto kind=event["t"].toString();if(kind=="ready"){helperProcessId=event["processId"];return;}if(kind=="error"){error(event["message"].toString());return;}
+        if(!enabled)return;
+        const auto kind=event["t"].toString();
+        if(kind=="ready"){helperProcessId=event["processId"];return;}
+        if(kind=="error"){
+            if(event["bridgeStopped"]==juce::var(true)){
+                // The bridge cannot reconnect after its worker exits. Keep the
+                // last clock and musical facts for playback and Back to Solo.
+                connected=false;
+                phase="failed";
+                directSetup=juce::var{};
+                memberNames=juce::var{};
+                cursors.clear();
+            }
+            error(event["message"].toString());
+            return;
+        }
+        if(kind=="transport-evidence"){transportEvidence=event;return;}
         if(kind=="binary"){++binaryFallbackMessages;return;}
         if(kind.startsWith("track-")){if(kind!="track-offer"||(connected&&compatible.contains(event["from"].toString())))if(trackEvent)trackEvent(event);return;}
         if(kind=="relay"){const auto from=event["from"].toString();if(connected&&peers.contains(from))wire(from,event["data"]);return;}
-        if(kind!="state")return;if(event["room"].toString().isNotEmpty())room=event["room"].toString();phase=event["phase"].toString();const auto path=event["path"].toString();transportPath=(path=="direct"||path=="mixed")?path:"relay";const bool wasConnected=connected;connected=phase=="joined";
+        if(kind!="state")return;if(event["room"].toString().isNotEmpty())room=event["room"].toString();phase=event["phase"].toString();const auto path=event["path"].toString();transportPath=(path=="direct"||path=="mixed")?path:"relay";const bool wasConnected=connected;connected=phase=="joined";directSetup=connected?event["directSetup"]:juce::var{};
         if(connected){memberNames=event["names"].clone();const auto host=event["host"].toString();if(host!=authority){authority=host;clock.referenceChanged(authority==self);fastPings=0;nextPing=0;lastClockStepPerf=localNow();}
             std::set<juce::String> members;if(auto* ids=event["peers"].getArray())for(const auto& id:*ids)members.insert(id.toString());
-            for(auto it=compatible.begin();it!=compatible.end();)if(!members.contains(*it)){jogModePeers.erase(*it);it=compatible.erase(it);}else ++it;
+            for(auto it=compatible.begin();it!=compatible.end();)if(!members.contains(*it)){jogModePeers.erase(*it);crossfaderPeers.erase(*it);it=compatible.erase(it);}else ++it;
+            std::erase_if(incompatible,[&members](const auto& peer){return !members.contains(peer);});
             peers=std::move(members);juce::StringArray cursorMembers;for(const auto& peer:peers)cursorMembers.add(peer);cursors.members(cursorMembers,event["names"],event["boots"]);clock.peerCount=static_cast<int>(peers.size());if(!seeded){seeded=true;if(authority==self&&seed)seed();}
             if(!wasConnected){joinedAt=localNow();nextRepair=0;fastPings=0;nextPing=0;}
-            for(const auto& peer:peers){const auto boot=event["boots"][juce::Identifier(peer)].toString();if(!wasConnected||!boots.contains(peer)||boots[peer]!=boot){compatible.erase(peer);jogModePeers.erase(peer);boots[peer]=boot;joinedAt=localNow();hello(peer);}}
-        }processFollow();notify();
+            for(const auto& peer:peers){const auto boot=event["boots"][juce::Identifier(peer)].toString();if(!wasConnected||!boots.contains(peer)||boots[peer]!=boot){compatible.erase(peer);incompatible.erase(peer);jogModePeers.erase(peer);crossfaderPeers.erase(peer);boots[peer]=boot;joinedAt=localNow();hello(peer);}}
+        }else if(wasConnected)cursors.clear();
+        processFollow();notify();
     }
 void SharedSession::timerCallback(){
         const auto local=localNow();if(local-lastSlew>=100){clock.slew(100);lastSlew=local;}
@@ -115,7 +153,7 @@ void SharedSession::timerCallback(){
         if(local>=nextRepair){for(const auto& peer:compatible){if(authority==self)repair(peer,true);else if(peer==authority)repair(peer,false);
             else if(compatible.contains(authority)&&!jogModePeers.contains(authority)&&jogModePeers.contains(peer))
                 sendTo(peer,object({{"t","native-jog-mode-facts"},{"facts",journal.snapshot(ControlJournal::SnapshotScope::jogModes)}}));}nextRepair=local+2500;}
-        if(local-joinedAt>5000&&compatible.size()<peers.size()){error("Peer did not complete the native session handshake; use matching native builds");joinedAt=local+60000;}
+        if(local-joinedAt>5000&&compatible.size()+incompatible.size()<peers.size()){error("Peer did not complete the native session handshake; use matching native builds");joinedAt=local+60000;}
     }
 double SharedSession::localNow(){return juce::Time::getMillisecondCounterHiRes();}
 double SharedSession::now()const{return clock.now(localNow());}
@@ -128,13 +166,17 @@ bool SharedSession::publishCursor(double x,double y,const juce::String& target,d
 }
 SharedSession::~SharedSession(){stop();}
 void SharedSession::start(const juce::File& node,const juce::File& script,const juce::var& config){stop();clock=SessionClock{};clock.onStep=[this](double){lastClockStepPerf=localNow();if(clockStepped)clockStepped();};self=config["peer"].toString();if(self.isEmpty())self=juce::Uuid().toString().removeCharacters("-").substring(0,8);if(!validPeer(self))throw std::runtime_error("Invalid native peer identity");enabled=true;lastSlew=localNow();bridge.onMessage=[this](const auto& value){message(value);};bridge.start(node,script);auto command=config.clone();command.getDynamicObject()->setProperty("t","start");command.getDynamicObject()->setProperty("peer",self);if(!bridge.send(command))throw std::runtime_error("Cannot queue native room request");startTimer(100);}
-void SharedSession::stop(){followTimer.stopTimer();stopTimer();enabled=false;connected=false;memberNames=juce::var{};cursors.clear();cursorSequence=0;bridge.stop();journal.clear();timelines.clear();cues.clear();jogs.clear();grids.clear();follows.clear();followAppliedCount=followDeferredCount=0;peers.clear();compatible.clear();jogModePeers.clear();boots.clear();authority.clear();seeded=false;sequence=0;phase="offline";receivedControls=lateControls=farFutureDrops=binaryFallbackMessages=0;lateControlMaxMs=0;roundTrips.clear();freshControlLateness.clear();}
-void SharedSession::disconnect(){followTimer.stopTimer();connected=false;enabled=false;cursors.clear();stopTimer();phase="offline";peers.clear();compatible.clear();jogModePeers.clear();clock.peerCount=0;bridge.send(object({{"t","quit"}}));notify();}
+void SharedSession::stop(){followTimer.stopTimer();stopTimer();enabled=false;connected=false;memberNames=juce::var{};cursors.clear();cursorSequence=0;bridge.stop();journal.clear();timelines.clear();cues.clear();jogs.clear();grids.clear();follows.clear();followAppliedCount=followDeferredCount=0;peers.clear();compatible.clear();incompatible.clear();jogModePeers.clear();crossfaderPeers.clear();boots.clear();authority.clear();seeded=false;sequence=0;phase="offline";receivedControls=lateControls=farFutureDrops=binaryFallbackMessages=0;lateControlMaxMs=0;roundTrips.clear();freshControlLateness.clear();}
+void SharedSession::disconnect(){followTimer.stopTimer();connected=false;enabled=false;cursors.clear();stopTimer();phase="offline";peers.clear();compatible.clear();incompatible.clear();jogModePeers.clear();crossfaderPeers.clear();clock.peerCount=0;bridge.send(object({{"t","quit"}}));notify();}
 void SharedSession::reconnect(){bridge.send(object({{"t","reconnect"}}));}
+void SharedSession::requestTransportEvidence(){transportEvidence=juce::var{};bridge.send(object({{"t","transport-evidence"}}));}
 void SharedSession::handoff(const juce::String& peer){bridge.send(object({{"t","handoff"},{"peer",peer}}));}
 void SharedSession::control(const juce::String& path,double value,std::optional<double> at){
         if(!enabled||!validSharedControlValue(path,value))return;
-        const auto fact=object({{"t","control"},{"scope","shared"},{"path",path},{"value",value},{"ramp",instantControlPath(path)?0:12},{"at",at.value_or(now()+(masterTempoPath(path)?clock.horizon():0.))},{"seq",++sequence},{"peer",self}});applyFact(fact,true);for(const auto& peer:(jogModePath(path)?jogModePeers:compatible))sendTo(peer,fact);notify();
+        const auto fact=object({{"t","control"},{"scope","shared"},{"path",path},{"value",value},{"ramp",instantControlPath(path)?0:12},{"at",at.value_or(now()+(masterTempoPath(path)?clock.horizon():0.))},{"seq",++sequence},{"peer",self}});
+        applyFact(fact,true);
+        for(const auto& peer:(crossfaderControlPath(path)?crossfaderPeers:jogModePath(path)?jogModePeers:compatible))sendTo(peer,fact);
+        notify();
     }
 bool SharedSession::loadTrack(int deck,const juce::String& identity,double duration,const juce::String& analysisHash,std::optional<double> at,std::optional<double> initialCuePoint,juce::var initialLoop){
     if(!enabled)return false;
@@ -225,12 +267,12 @@ bool SharedSession::editCue(int deck,int slot,const juce::var& cue,std::optional
     ++sequence;if(cuesApplied)cuesApplied(deck);for(const auto& peer:compatible)sendTo(peer,fact);notify();return true;
 }
 bool SharedSession::registerTrack(const juce::File& source,const juce::File& analysis,const juce::String& identity,const juce::String& analysisHash,const juce::String& requestId){return enabled&&bridge.send(object({{"t","track-register"},{"source",source.getFullPathName()},{"analysis",analysis.getFullPathName()},{"identity",identity},{"analysisHash",analysisHash},{"requestId",requestId}}));}
-bool SharedSession::requestTrack(const juce::String& peer,const juce::String& identity,const juce::String& analysisHash){return enabled&&connected&&compatible.contains(peer)&&bridge.send(object({{"t","track-request"},{"peer",peer},{"identity",identity},{"analysisHash",analysisHash}}));}
-bool SharedSession::retryTrack(const juce::String& peer,const juce::String& identity,const juce::String& analysisHash){return enabled&&connected&&compatible.contains(peer)&&bridge.send(object({{"t","track-retry"},{"peer",peer},{"identity",identity},{"analysisHash",analysisHash}}));}
+bool SharedSession::requestTrack(const juce::String& peer,const juce::String& identity,const juce::String& analysisHash,bool discover){return enabled&&connected&&compatible.contains(peer)&&bridge.send(object({{"t","track-request"},{"peer",peer},{"identity",identity},{"analysisHash",analysisHash},{"discover",discover}}));}
+bool SharedSession::retryTrack(const juce::String& peer,const juce::String& identity,const juce::String& analysisHash,bool discover){return enabled&&connected&&compatible.contains(peer)&&bridge.send(object({{"t","track-retry"},{"peer",peer},{"identity",identity},{"analysisHash",analysisHash},{"discover",discover}}));}
 bool SharedSession::releaseTrack(const juce::String& identity,const juce::String& analysisHash){return enabled&&bridge.send(object({{"t","track-release"},{"identity",identity},{"analysisHash",analysisHash}}));}
 double SharedSession::controlLocalAt(double at){const auto local=localNow();const auto scheduled=clock.toLocal(at);if(local-scheduled>30){++lateControls;lateControlMaxMs=std::max(lateControlMaxMs,local-scheduled);}return std::min(std::max(scheduled,local),local+clock.horizon()+50);}
 // Ordinary status views never clone musical histories or diagnostic snapshots.
-juce::var SharedSession::connectionStatus()const{return object({{"phase",phase},{"room",room},{"peer",self},{"authority",authority},{"transportPath",connected?transportPath:"offline"},{"names",memberNames},{"peers",static_cast<int>(peers.size())},{"compatiblePeers",static_cast<int>(compatible.size())},{"legacyJogMode",hasLegacyJogPeer()}});}
-juce::var SharedSession::performanceStatus()const{return object({{"phase",phase},{"peers",static_cast<int>(peers.size())},{"compatiblePeers",static_cast<int>(compatible.size())},{"transport",connected?(transportPath=="direct"?"Native direct peer":transportPath=="mixed"?"Mixed direct / application relay":"WebSocket application relay"):"offline"},{"clockSynced",connected&&clock.synced()},{"clockRole",connected?(authority==self?"authority":"follower"):"offline"},{"clockOffsetMs",connected&&clock.synced()?diagnosticNumber(clock.offset):juce::var{}},{"clockJitterMs",connected&&!clock.isHost&&clock.samples.size()>=2?diagnosticNumber(clock.jitter()):juce::var{}},{"roundTripMs",roundTrips.report()},{"roundTripScope","Recent ping/pong round trips across connected peers; includes remote processing"},{"freshControlLatenessMs",freshControlLateness.report()},{"latenessScope","Accepted new direct control winners only; excludes snapshot/repair age. Arrival after scheduled session timestamp, estimated by session clock."}});}
+juce::var SharedSession::connectionStatus()const{return object({{"phase",phase},{"room",room},{"peer",self},{"authority",authority},{"transportPath",connected?transportPath:"offline"},{"names",memberNames},{"peers",static_cast<int>(peers.size())},{"compatiblePeers",static_cast<int>(compatible.size())},{"incompatiblePeers",static_cast<int>(incompatible.size())},{"legacyJogMode",hasLegacyJogPeer()}});}
+juce::var SharedSession::performanceStatus()const{return object({{"phase",phase},{"peers",static_cast<int>(peers.size())},{"compatiblePeers",static_cast<int>(compatible.size())},{"directSetup",connected?directSetup:juce::var{}},{"transport",connected?(transportPath=="direct"?"Native direct peer":transportPath=="mixed"?"Mixed direct / application relay":"WebSocket application relay"):"offline"},{"clockSynced",connected&&clock.synced()},{"clockRole",connected?(authority==self?"authority":"follower"):"offline"},{"clockOffsetMs",connected&&clock.synced()?diagnosticNumber(clock.offset):juce::var{}},{"clockJitterMs",connected&&!clock.isHost&&clock.samples.size()>=2?diagnosticNumber(clock.jitter()):juce::var{}},{"roundTripMs",roundTrips.report()},{"roundTripScope","Recent ping/pong round trips across connected peers; includes remote processing"},{"freshControlLatenessMs",freshControlLateness.report()},{"latenessScope","Accepted new direct control winners only; excludes snapshot/repair age. Arrival after scheduled session timestamp, estimated by session clock."}});}
 juce::var SharedSession::diagnostics()const{return object({{"followApplied",static_cast<juce::int64>(followAppliedCount)},{"followDeferred",static_cast<juce::int64>(followDeferredCount)},{"followTimer",followTimer.isTimerRunning()},{"nextAuthorSequence",sequence+1},{"networkProcessId",helperProcessId},{"networkWorkerRunning",bridge.running()},{"transportPath",connected?transportPath:"offline"},{"phase",phase},{"names",memberNames},{"room",room},{"peer",self},{"authority",authority},{"peers",static_cast<int>(peers.size())},{"compatiblePeers",static_cast<int>(compatible.size())},{"clockSynced",clock.synced()},{"clockSettled",clock.settled()},{"offsetMs",clock.offset},{"sessionNow",now()},{"rttMs",clockNumber(clock.rtt())},{"jitterMs",clock.jitter()},{"pendingMs",clock.pendingCorrectionMs()},{"controls",journal.current()},{"facts",journal.snapshot()},{"deckFacts",timelines.snapshot()},{"cueFacts",cues.snapshot()},{"jogFacts",jogs.snapshot()},{"gridFacts",grids.snapshot()},{"followFacts",follows.snapshot()},{"binaryFallbackMessages",static_cast<juce::int64>(binaryFallbackMessages)},{"receivedControls",static_cast<juce::int64>(receivedControls)},{"lateControls",static_cast<juce::int64>(lateControls)},{"lateControlMaxMs",lateControlMaxMs},{"farFutureDrops",static_cast<juce::int64>(farFutureDrops)}});}
 }

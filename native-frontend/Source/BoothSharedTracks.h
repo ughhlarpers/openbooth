@@ -3,37 +3,127 @@
 String Booth::assetKey(const var& load){const auto id=load["identity"].toString(),analysis=load["analysisHash"].toString();return id.length()==64&&analysis.length()==64?id+":"+analysis:String{};}
 String Booth::loadStamp(const var& load){return load.isObject()?load["peer"].toString()+":"+String(static_cast<int64>(load["seq"])):String{};}
 void Booth::publishSharedTrack(size_t i){
-    if(!sharedTrackMode()||!decks[i].track)return;const auto track=decks[i].track;const auto token=decks[i].generation,epoch=sharedEpoch;const auto grid=decks[i].grid.value;const auto point=decks[i].cuePoint,pos=decks[i].currentPosition(),speed=decks[i].playbackRate;const auto loop=decks[i].loopRecord();Array<var> cues;
-    for(size_t slot=0;slot<8;++slot)if(decks[i].wave.hotCues[slot]){const auto color=decks[i].hotColors[slot];auto cue=syzygy::object({{"hotCue",static_cast<int>(slot+1)},{"timeSec",*decks[i].wave.hotCues[slot]},{"comment",decks[i].hotLabels[slot]},{"color",syzygy::object({{"r",static_cast<int>(color.getRed())},{"g",static_cast<int>(color.getGreen())},{"b",static_cast<int>(color.getBlue())}})}});if(decks[i].hotLoopEnds[slot])cue.getDynamicObject()->setProperty("loopTimeSec",*decks[i].hotLoopEnds[slot]);cues.add(cue);}
+    if(!sharedTrackMode()||!decks[i].track)return;
+    const auto& d=decks[i];Array<var> cues;
+    for(size_t slot=0;slot<d.hot.size();++slot)if(auto cue=d.hotRecord(slot);cue.isObject()){
+        cue.getDynamicObject()->setProperty("hotCue",static_cast<int>(slot+1));cues.add(cue);
+    }
+    registerRoomTrack(d.track,d.grid.value,std::move(cues),
+        {i,d.generation,{},localLoadAt[i],d.cuePoint,d.currentPosition(),d.playbackRate,d.loopRecord(),{}});
+}
+void Booth::publishStagedRoomTrack(size_t i,const std::shared_ptr<Track>& track,double at,std::function<bool()> staged){
+    auto& d=decks[i];const auto active=shared->timelines.load(static_cast<int>(i));
+    if(active["identity"].toString()==track->identity){
+        d.stagingReplacement=false;d.loadSource=File{};d.loadError.clear();d.metadata.setTooltip({});
+        d.wave.status.clear();d.refreshMetadata();d.wave.repaint();
+        status.setText("Track already loaded in this room",dontSendNotification);
+        return;
+    }
+    auto slots=Deck::preparedHotSlots(track->hotCues);
+    const auto overrides=soloCueOverrides(*track);Array<var> cues;
+    for(size_t iSlot=0;iSlot<slots.size();++iSlot){
+        const auto& selected=overrides[iSlot]?overrides[iSlot]:slots[iSlot];
+        if(!selected||!selected->isObject())continue;
+        auto cue=selected->clone();cue.getDynamicObject()->setProperty("hotCue",static_cast<int>(iSlot+1));cues.add(cue);
+    }
+    const double origin=track->grid.origin;
+    const double cuePoint=origin>=0&&origin<track->duration?origin:0.;
+    registerRoomTrack(track,savedGrid(*track).value_or(track->grid),std::move(cues),
+        {i,d.generation,{},at,cuePoint,0.,d.playbackRate,syzygy::defaultLoopState(d.loopBeats),std::move(staged)});
+}
+void Booth::roomPublicationFailed(const Publication& p,const String& error){
+    if(decks[p.deck].generation!=p.generation)return;
+    if(p.staged){
+        if(!p.staged())return;
+        decks[p.deck].stagingReplacement=false;
+        reportDeckLoadError(p.deck,error);
+    }else failedPreparation(p.deck,error);
+}
+void Booth::registerRoomTrack(const std::shared_ptr<Track>& track,syzygy::Grid grid,Array<var> cues,Publication p){
+    ++deckPublishCalls[p.deck];
+    const auto epoch=sharedEpoch;
     const auto root=tempRoot;status.setText("Sharing track analysis...",dontSendNotification);
-    preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),i,track,token,epoch,grid,cues,point,pos,speed,loop,root]{
-        File file;String hash,error;
+    preparationJobs.addJob(new Job([safe=Component::SafePointer<Booth>(this),track,epoch,grid=std::move(grid),cues=std::move(cues),p=std::move(p),root]{
+        File file;String error;
+        std::shared_ptr<Track> publication;
         try{syzygy::SharedAnalysis a;a.identity=track->identity;a.title=track->title.isEmpty()?track->source.getFileNameWithoutExtension():track->title;a.artist=track->artist;a.key=track->key;a.frames=track->frames;a.sampleRate=track->sampleRate;a.channels=track->channels;a.prepared=track->prepared;a.bpm=grid.bpm;a.origin=grid.origin;a.beats=grid.variable?grid.beats:std::vector<double>{};a.variable=grid.variable;a.hotCues=cues;a.bands=track->bands;a.rgb=track->rgb;
-            const auto record=a.record();syzygy::SharedAnalysis::parse(record,a.identity);file=root.getNonexistentChildFile("shared-analysis",".json");syzygy::writeJson(file,record);if(file.getSize()>16*1024*1024)throw std::runtime_error("Shared analysis exceeds transfer limit");hash=syzygy::fileHash(file);
-        }catch(const std::exception& e){error=e.what();}
-        MessageManager::callAsync([safe,i,track,token,epoch,grid,cues,point,pos,speed,loop,file,hash,error]{
-            if(!safe||!safe->sharedTrackMode()||safe->sharedEpoch!=epoch||safe->decks[i].generation!=token){if(file.existsAsFile())file.deleteFile();return;}
-            if(!error.isEmpty()){safe->failedPreparation(i,"Cannot share analysis: "+error);if(file.existsAsFile())file.deleteFile();return;}
-            if(track->title.isEmpty())track->title=track->source.getFileNameWithoutExtension();track->grid=grid;track->bpm=grid.bpm;track->firstBeat=grid.origin;track->hotCues=cues;track->analysisHash=hash;track->sharedRecordFile=file;
-            const auto key=track->identity+":"+hash;auto& asset=safe->sharedAssets[key];if(!asset.owner){asset.source=track->source;asset.analysis=file;asset.owner=track;}
-            safe->publications.push_back({i,token,key,safe->localLoadAt[i],point,pos,speed,loop});
-            if(asset.registered||asset.received){safe->sharedTrackEvent(syzygy::object({{"t","track-registered"},{"identity",track->identity},{"analysisHash",hash}}));return;}
+            const auto record=a.record();syzygy::SharedAnalysis::parse(record,a.identity);file=root.getNonexistentChildFile("shared-analysis",".json");syzygy::writeJson(file,record);if(file.getSize()>16*1024*1024)throw std::runtime_error("Shared analysis exceeds transfer limit");
+            const auto hash=syzygy::fileHash(file);
+            // Decks can share the decoded track after a transfer. Each published
+            // revision owns its manifest and keeps the original audio alive.
+            auto published=std::make_shared<Track>(*track);
+            published->pcmOwner=track->pcmOwner?track->pcmOwner:track;
+            published->sharedRecordFile=file;
+            published->title=a.title;
+            published->grid=grid;
+            published->bpm=grid.bpm;
+            published->firstBeat=grid.origin;
+            published->hotCues=cues;
+            published->analysisHash=hash;
+            publication=std::move(published);
+        }catch(const std::exception& e){error=e.what();if(file.existsAsFile())file.deleteFile();}
+        MessageManager::callAsync([safe,publication=std::move(publication),epoch,p,error]()mutable{
+            if(!safe||!safe->sharedTrackMode()||safe->sharedEpoch!=epoch||safe->decks[p.deck].generation!=p.generation||
+               (p.staged&&!p.staged()))return;
+            if(!publication){safe->roomPublicationFailed(p,"Cannot share analysis: "+error);return;}
+            const auto& hash=publication->analysisHash;
+            const auto key=publication->identity+":"+hash;auto& asset=safe->sharedAssets[key];if(!asset.owner){asset.source=publication->source;asset.analysis=publication->sharedRecordFile;asset.owner=publication;}
+            const auto deck=p.deck;
+            p.key=key;safe->publications.push_back(std::move(p));
+            if(asset.registered||asset.received){safe->sharedTrackEvent(syzygy::object({{"t","track-registered"},{"identity",publication->identity},{"analysisHash",hash}}));return;}
             if(asset.registrationId.isNotEmpty())return;
             asset.registrationId=Uuid().toString();asset.registrationFailed=false;
-            if(safe->registrationSourceForTest)safe->registrationSourceForTest(i,asset.source);
-            if(!safe->shared->registerTrack(asset.source,asset.analysis,track->identity,hash,asset.registrationId))safe->sharedTrackEvent(syzygy::object({{"t","track-error"},{"operation","register"},{"identity",track->identity},{"analysisHash",hash},{"requestId",asset.registrationId},{"message","Cannot queue track registration"}}));
+            if(safe->registrationSourceForTest)safe->registrationSourceForTest(deck,asset.source);
+            if(!safe->shared->registerTrack(asset.source,asset.analysis,publication->identity,hash,asset.registrationId))safe->sharedTrackEvent(syzygy::object({{"t","track-error"},{"operation","register"},{"identity",publication->identity},{"analysisHash",hash},{"requestId",asset.registrationId},{"message","Cannot queue track registration"}}));
         });
     }),true);
 }
 void Booth::sharedTrackEvent(const var& event){
-    if(observeSharedTrack)observeSharedTrack(event);
     const auto type=event["t"].toString(),key=event["identity"].toString()+":"+event["analysisHash"].toString();
+    const auto requestPeer=event.hasProperty("requestedFrom")?event["requestedFrom"].toString():event["from"].toString();
+    if(type=="track-progress"){
+        if(!sharedTrackMode()||sharedAssets.find(key)!=sharedAssets.end())return;
+        const auto request=requestedAssets.find(key);
+        const auto percent=event["percent"];
+        if(request==requestedAssets.end()||request->second!=requestPeer
+            ||!percent.isInt()||static_cast<int>(percent)<1||static_cast<int>(percent)>99)return;
+        const auto label="Receiving shared track "+percent.toString()+"%";
+        for(size_t i=0;i<decks.size();++i){
+            const auto load=shared->timelines.load(static_cast<int>(i));
+            auto& deck=decks[i];
+            if(localPreparing[i]||assetKey(load)!=key||loadStamp(load)!=desiredLoad[i])continue;
+            deck.wave.status=label;
+            deck.metadata.setText(label,dontSendNotification);
+            if(!deck.wave.bandBytes()&&!deck.wave.rgbBytes())deck.wave.repaint();
+        }
+        return;
+    }
+    if(observeSharedTrack)observeSharedTrack(event);
     if(type=="track-registered"){
+        if(holdRegistrationForTest&&event["requestId"].toString().isNotEmpty()){
+            holdRegistrationForTest=false;
+            heldRegistrationForTest=event;
+            return;
+        }
         const auto it=sharedAssets.find(key);if(it==sharedAssets.end())return;auto& asset=it->second;const auto request=event["requestId"].toString();
         if(request.isNotEmpty()){if(request!=asset.registrationId)return;}else if(!asset.registered&&!asset.received)return;
         asset.registered=true;asset.registrationFailed=false;asset.registrationId.clear();const auto owner=asset.owner;
         auto pending=std::move(publications);publications.clear();
-        for(const auto& p:pending){if(p.key!=key){publications.push_back(p);continue;}if(owner&&decks[p.deck].generation==p.generation){localPreparing[p.deck]=false;shared->loadTrack(static_cast<int>(p.deck),owner->identity,owner->duration,owner->analysisHash,p.at,p.cuePoint,p.loop);const auto active=shared->timelines.load(static_cast<int>(p.deck));if(active["peer"].toString()==shared->peerId()&&assetKey(active)==p.key&&static_cast<double>(active["at"])==p.at)shared->transport(static_cast<int>(p.deck),p.position,p.rate,false,false);}}
+        for(auto& p:pending){
+            if(p.key!=key){publications.push_back(std::move(p));continue;}
+            if(!owner||decks[p.deck].generation!=p.generation)continue;
+            if(p.staged){
+                if(!p.staged()||!canCommitStagedReplacement(p.deck)||!admitDecodedTrack(p.deck,*owner))continue;
+            }else localPreparing[p.deck]=false;
+            const auto deck=static_cast<int>(p.deck);
+            if(!shared->loadTrack(deck,owner->identity,owner->duration,owner->analysisHash,p.at,p.cuePoint,p.loop)){
+                roomPublicationFailed(p,"Cannot publish replacement in the room");continue;
+            }
+            if(p.staged){decks[p.deck].stagingReplacement=false;decks[p.deck].loadSource=File{};}
+            const auto active=shared->timelines.load(deck);
+            if(active["peer"].toString()==shared->peerId()&&assetKey(active)==p.key&&static_cast<double>(active["at"])==p.at)
+                shared->transport(deck,p.position,p.rate,false,false);
+        }
     }else if(type=="track-ready"){
         bool wanted=false;for(int i=0;i<4;++i)wanted|=assetKey(shared->timelines.load(i))==key;
         if(!wanted){requestedAssets.erase(key);shared->releaseTrack(event["identity"].toString(),event["analysisHash"].toString());return;}
@@ -45,9 +135,9 @@ void Booth::sharedTrackEvent(const var& event){
             it->second.registrationId.clear();it->second.registrationFailed=true;
             auto pending=std::move(publications);publications.clear();std::vector<Publication> failed;
             for(const auto& p:pending){if(p.key!=key)publications.push_back(p);else failed.push_back(p);}
-            for(const auto& p:failed)if(decks[p.deck].generation==p.generation)failedPreparation(p.deck,"Cannot share track: "+event["message"].toString());
+            for(const auto& p:failed)roomPublicationFailed(p,"Cannot share track: "+event["message"].toString());
         }else if(event["operation"].toString()=="receive"){
-            const auto request=requestedAssets.find(key);if(request==requestedAssets.end()||request->second!=event["from"].toString())return;
+            const auto request=requestedAssets.find(key);if(request==requestedAssets.end()||request->second!=requestPeer)return;
             auto& asset=sharedAssets[key];if(asset.owner||asset.loading)return;asset.failure="Transfer failed: "+event["message"].toString();
         }else {status.setText("Shared track: "+event["message"].toString(),dontSendNotification);return;}
     }
@@ -60,22 +150,67 @@ void Booth::reconcileSharedDeck(size_t i){
         if(load["peer"].toString()!=shared->peerId()&&static_cast<double>(load["at"])>localLoadAt[i])localPreparing[i]=false;else return;
     }
     if(desiredLoad[i]!=stamp){
-        desiredLoad[i]=stamp;cueProjection[i].clear();gridProjection[i].clear();pendingSharedGrids[i].reset();resetSharedServo(i);installedAsset[i].clear();appliedTransport[i].clear();submittedTransports[i].clear();submittedLoops[i].clear();loopProjection[i].clear();if(cancelled[i])cancelled[i]->store(true);
-        decks[i].jog.end(Time::getMillisecondCounterHiRes(),true);ScopedValueSetter<bool> applying(applyingShared,true);decks[i].unload.onClick();displayAnchors[i].valid=false;
-        if(!key.isEmpty()){decks[i].wave.status="Receiving shared track...";decks[i].metadata.setText("Shared track preparing",dontSendNotification);decks[i].repaint();}
+        desiredLoad[i]=stamp;sharedAdmissionBlocked[i].clear();cueProjection[i].clear();gridProjection[i].clear();pendingSharedGrids[i].reset();resetSharedServo(i);installedAsset[i].clear();appliedTransport[i].clear();submittedTransports[i].clear();submittedLoops[i].clear();loopProjection[i].clear();if(cancelled[i])cancelled[i]->store(true);
+        decks[i].jog.end(Time::getMillisecondCounterHiRes(),true);
+        if(load["identity"].toString().isEmpty()){
+            ScopedValueSetter<bool> applying(applyingShared,true);decks[i].unload.onClick();
+        }else{
+            // Keep the current decoded deck in place while the room's chosen
+            // replacement is received and admitted. Pause it without unloading
+            // the native track; the deck is replaced only after admission.
+            cancelAudioPlay(i);++decks[i].generation;decks[i].playing=false;
+            if(engine.running()){
+                const auto now=engine.nowNs();
+                engine.command(syzygy::object({{"t","transport"},{"deck",static_cast<int>(i)},
+                    {"pos",decks[i].currentPosition()},{"rate",decks[i].playbackRate},{"playing",false},
+                    {"immediate",true},{"seamless",false},{"ramp",false},{"at_ns",now}}));
+            }
+            decks[i].wave.status="Receiving shared track...";
+            decks[i].metadata.setText("Shared track preparing",dontSendNotification);
+            decks[i].repaint();
+        }
+        displayAnchors[i].valid=false;
     }
-    if(load["identity"].toString().isEmpty()){releaseUnusedSharedAssets();return;}
+    if(load["identity"].toString().isEmpty()){sharedAdmissionBlocked[i].clear();releaseUnusedSharedAssets();return;}
     if(key.isEmpty()){status.setText("Shared track has no usable analysis revision",dontSendNotification);return;}
     const auto found=sharedAssets.find(key);
     if(found==sharedAssets.end()){
         const auto peers=shared->compatiblePeerIds();if(peers.isEmpty())return;
         const auto previous=requestedAssets.find(key);if(previous!=requestedAssets.end()&&peers.contains(previous->second))return;
-        const auto origin=load["peer"].toString();const auto provider=peers.contains(origin)?origin:peers[0];if(shared->requestTrack(provider,load["identity"].toString(),load["analysisHash"].toString())){requestedAssets[key]=provider;if(receiveRequestForTest)receiveRequestForTest(syzygy::object({{"deck",static_cast<int>(i)},{"peer",provider},{"identity",load["identity"]},{"analysisHash",load["analysisHash"]}}));}return;
+        const auto origin=load["peer"].toString();
+        const bool discover=!peers.contains(origin);
+        const auto provider=discover?peers[0]:origin;
+        if(shared->requestTrack(provider,load["identity"].toString(),load["analysisHash"].toString(),discover)){
+            requestedAssets[key]=provider;
+            if(receiveRequestForTest)receiveRequestForTest(syzygy::object({{"deck",static_cast<int>(i)},{"peer",provider},{"identity",load["identity"]},{"analysisHash",load["analysisHash"]}}));
+        }
+        return;
     }
-    auto& asset=found->second;if(!asset.failure.isEmpty()){auto& d=decks[i];d.wave.status=asset.failure;d.metadata.setText("Shared track unavailable | retry transfer",dontSendNotification);d.metadata.setTooltip(asset.failure);d.retryTransfer.setVisible(true);d.repaint();return;}
+    auto& asset=found->second;if(!asset.failure.isEmpty()){auto& d=decks[i];d.wave.status=asset.failure;d.metadata.setText("Shared track unavailable",dontSendNotification);d.metadata.setTooltip(asset.failure);d.retryTransfer.setButtonText("RETRY TRANSFER");d.retryTransfer.setTooltip("Try downloading this shared track again");d.showTransferRetry(true);d.repaint();return;}
     if(asset.owner){
-        if(installedAsset[i]!=key||decks[i].track!=asset.owner){installedAsset[i]=key;appliedTransport[i].clear();submittedTransports[i].clear();submittedLoops[i].clear();loopProjection[i].clear();decks[i].show(asset.owner);cueProjection[i].clear();gridProjection[i].clear();decks[i].engineReady=false;if(audioReady)upload(i);}
+        const bool needsInstall=installedAsset[i]!=key||decks[i].track!=asset.owner;
+        if(needsInstall){
+            if(!admitDecodedTrack(i,*asset.owner,true)){sharedAdmissionBlocked[i]=key;return;}
+            // The winning load has decoded and passed admission. Release the
+            // outgoing native track now; the load path waits for its retiring
+            // leases before installing the replacement PCM.
+            if(decks[i].track){
+                if(engine.running()){++deckUnloadCalls[i];engine.unload(static_cast<int>(i));}
+                decks[i].engineReady=false;
+            }
+            installedAsset[i]=key;appliedTransport[i].clear();submittedTransports[i].clear();submittedLoops[i].clear();loopProjection[i].clear();decks[i].show(asset.owner);cueProjection[i].clear();gridProjection[i].clear();decks[i].engineReady=false;
+            sharedAdmissionBlocked[i].clear();
+            if(audioReady)upload(i);
+        }
+        sharedAdmissionBlocked[i].clear();
         applySharedCues(i);applySharedGrid(i);applySharedTransport(i);return;
+    }
+    auto& deck=decks[i];
+    const String label="Preparing shared track...";
+    if(deck.wave.status!=label){
+        deck.wave.status=label;
+        deck.metadata.setText(label,dontSendNotification);
+        if(!deck.wave.bandBytes()&&!deck.wave.rgbBytes())deck.wave.repaint();
     }
     if(asset.loading)return;asset.loading=true;asset.cancel=std::make_shared<std::atomic_bool>(false);
     const auto cancel=asset.cancel;auto source=asset.source;const auto analysis=asset.analysis,root=tempRoot;const auto epoch=sharedEpoch;std::shared_ptr<std::atomic_bool> preparationGate;
@@ -98,12 +233,15 @@ void Booth::reconcileSharedDeck(size_t i){
 }
 bool Booth::retrySharedTrack(size_t i){
     if(i>=4||!sharedTrackMode()||localPreparing[i])return false;const auto load=shared->timelines.load(static_cast<int>(i));const auto key=assetKey(load);auto found=sharedAssets.find(key);
+    if(found!=sharedAssets.end()&&found->second.owner&&sharedAdmissionBlocked[i]==key){reconcileSharedDeck(i);return true;}
     if(key.isEmpty()||found==sharedAssets.end()||found->second.failure.isEmpty()||found->second.owner||found->second.loading)return false;
     const auto peers=shared->compatiblePeerIds();if(peers.isEmpty()){status.setText("Waiting for a DJ who has this track",dontSendNotification);return false;}
-    const auto previous=requestedAssets.find(key);const auto origin=load["peer"].toString();const auto provider=previous!=requestedAssets.end()&&peers.contains(previous->second)?previous->second:peers.contains(origin)?origin:peers[0];
+    const auto origin=load["peer"].toString();
+    const bool discover=!peers.contains(origin);
+    const auto provider=discover?peers[0]:origin;
     if(found->second.cancel)found->second.cancel->store(true);sharedAssets.erase(found);requestedAssets[key]=provider;
-    if(!shared->retryTrack(provider,load["identity"].toString(),load["analysisHash"].toString())){sharedAssets[key].failure="Cannot queue transfer retry";for(size_t d=0;d<4;++d)reconcileSharedDeck(d);return false;}
-    for(size_t d=0;d<4;++d)if(assetKey(shared->timelines.load(static_cast<int>(d)))==key){decks[d].retryTransfer.setVisible(false);decks[d].wave.status="Retrying shared track...";decks[d].metadata.setText("Receiving shared track",dontSendNotification);decks[d].metadata.setTooltip({});decks[d].repaint();}
+    if(!shared->retryTrack(provider,load["identity"].toString(),load["analysisHash"].toString(),discover)){sharedAssets[key].failure="Cannot queue transfer retry";for(size_t d=0;d<4;++d)reconcileSharedDeck(d);return false;}
+    for(size_t d=0;d<4;++d)if(assetKey(shared->timelines.load(static_cast<int>(d)))==key){decks[d].showTransferRetry(false);decks[d].wave.status="Retrying shared track...";decks[d].metadata.setText("Receiving shared track",dontSendNotification);decks[d].metadata.setTooltip({});decks[d].repaint();}
     return true;
 }
 void Booth::publishSharedLoop(size_t i,const String& kind){
@@ -116,7 +254,7 @@ void Booth::publishSharedLoop(size_t i,const String& kind){
     double raw=transport.isObject()?static_cast<double>(transport["pos"]):d.currentPosition();if(running&&transport.isObject())raw+=std::max(0.,at-static_cast<double>(transport["at"]))*1e-3*speed;
     if((kind=="auto"||kind=="beat")&&static_cast<bool>(state["active"])){
         const double projected=sharedJogBusy(i)?d.currentPosition()+(running?(at-shared->now())*1e-3*speed:0.):syzygy::foldLoopPosition(raw,speed,old);const double start=d.beatLoopStartAt(projected,d.loopBeats,kind=="beat");const auto end=d.loopEndAt(start,d.loopBeats);
-        if(!end){restore();return;}
+        if(!end){restore();if(d.onLoopTooLong)d.onLoopTooLong();return;}
         state.getDynamicObject()->setProperty("start",start);state.getDynamicObject()->setProperty("end",*end);
     }
     const bool wasActive=old.isObject()&&static_cast<bool>(old["active"]);
@@ -133,7 +271,7 @@ bool Booth::triggerSharedHot(size_t i,size_t slot){
     if(slot>=8||!d.wave.hotCues[slot])return true;
     if(!audioReady||!d.engineReady||!engine.renderClockReady()||!shared->clock.synced()||localPreparing[i]||installedAsset[i]!=assetKey(load)){status.setText("Wait for shared track and clock readiness",dontSendNotification);return true;}
     const auto policy=shared->syncState();if(!policy)return true;
-    const bool quantized=d.quantize.getToggleState();const auto at=quantized?policy->scheduleAt(d.quantization().mode()):std::optional<double>(policy->launchAt);if(!at)return true;
+    const bool quantized=d.quantize.getToggleState();const auto at=quantized?quantizedPlacementAt(*policy,d.quantization().mode()):std::optional<double>(policy->launchAt);if(!at)return true;
     // Journal views share var storage. Edit a detached value, never a retained
     // winning fact: doing so would change the current loop before the deadline.
     auto state=shared->timelines.loopAt(static_cast<int>(i),policy->now).clone();if(!state.isObject())state=syzygy::defaultLoopState(d.loopBeats);
@@ -176,7 +314,9 @@ void Booth::applySharedTransport(size_t i,bool repair){
         // still advances the same musical line.
         if(current&&coldHand){postedTransports.add(fact);continue;}
         if(!current&&sharedJogBusy(i))continue;
-        if(!fresh)o->setProperty("immediate",false);
+        // A shared source launch starts on the first available render quantum.
+        // Advance its playhead by any elapsed time on the session timeline.
+        if(!fresh||syzygy::EngineFileHost::sourceOnly)o->setProperty("immediate",false);
         bool alreadySubmitted=false;for(const auto& prior:submittedTransports[i])alreadySubmitted|=loadStamp(prior)==loadStamp(fact);
         if(current&&alreadySubmitted&&sharedJogBusy(i)&&loadStamp(fact)==appliedTransport[i]&&!repair){postedTransports.add(fact);continue;}
         if(current&&!cold&&!fresh&&alreadySubmitted){o->setProperty("seamless",true);o->setProperty("ramp",false);}
@@ -196,8 +336,16 @@ void Booth::applySharedTransport(size_t i,bool repair){
     if(cold&&postLoop){for(auto it=pending.begin();it!=pending.end();)if(it->priority==0&&it->at<=nativeNow){engine.command(it->command);it=pending.erase(it);}else ++it;}
     for(const auto& p:pending){engine.command(p.command);if(p.priority==1)++transportCommands;}
     if(postTransport)submittedTransports[i]=postedTransports;submittedLoops[i]=loops;
-    if(active.isObject()&&(appliedTransport[i]!=loadStamp(active)||repair)){
-        appliedTransport[i]=loadStamp(active);const double speed=active["rate"];const bool playing=active["playing"];double raw=active["pos"];if(playing)raw+=std::max(0.,session-static_cast<double>(active["at"]))*1e-3*speed;
+    const auto activeStamp=loadStamp(active);
+    if(active.isObject()&&(appliedTransport[i]!=activeStamp||repair)){
+        const bool playing=active["playing"];
+        // A peer's winning stop ends our audition. The physical CUE release
+        // must not send a second stop or keep the paused deck locked.
+        if(appliedTransport[i]!=activeStamp&&!playing&&active["peer"].toString()!=shared->peerId()){
+            decks[i].cueHeld=false;
+            decks[i].cueWasPlaying=false;
+        }
+        appliedTransport[i]=activeStamp;const double speed=active["rate"];double raw=active["pos"];if(playing)raw+=std::max(0.,session-static_cast<double>(active["at"]))*1e-3*speed;
         const auto at=std::max<int64>(0,nativeNow+static_cast<int64>((shared->clock.toLocal(active["at"])-local)*1e6));sharedServo[i].notBeforeHostNs=std::max(static_cast<double>(at),static_cast<double>(nativeNow));
         {ScopedValueSetter<bool> suppress(applyingShared,true);decks[i].jog.end(Time::getMillisecondCounterHiRes(),true);}decks[i].playbackRate=speed;const double visible=syzygy::foldLoopPosition(raw,speed,activeLoop);decks[i].applyTransportState(visible,playing);refreshSyncControls();decks[i].refreshMetadata();
         displayAnchors[i]={true,raw,playing?speed:0,nativeNow,engine.snapshot().positionReports};if(playing&&getTimerInterval()!=16)startTimerHz(60);if(deck==fx.source.getSelectedId()-1)sendFxGrid(visible);

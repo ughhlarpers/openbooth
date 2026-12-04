@@ -17,7 +17,8 @@ def wait(test,seconds=8):
  end=time.monotonic()+seconds
  while time.monotonic()<end:
   try:
-   if test():return
+   value=test()
+   if value:return value
   except (OSError,ValueError,KeyError,TypeError):pass
   time.sleep(.02)
  raise AssertionError('Timed out')
@@ -36,16 +37,25 @@ def change(n,rate,old):
  transport(n,0,10.,rate,True);wait(lambda:all(abs(deck(x,0)['transportAtNow']['rate']-rate)<1e-9 for x in clients if clients[x].poll() is None))
  cmd(n,dict(t='follow-tempo',deck=0,at=deck(n,0)['transportAtNow']['at'],**{'from':old,'to':rate}))
 def capture(label):evidence[label]={n:report(n) for n in clients if clients[n].poll() is None}
-def cursor(n,peer):return next(c for c in report(n)['cursors'] if c['peer']==peer)
+def cursor(n,peer):return next((c for c in report(n)['cursors'] if c['peer']==peer),{})
+def fader(s):return next((row['value'] for row in s['controls'] if row['path']=='ch0.fader'),None)
 try:
  url=json.loads(service.stdout.readline())['url'];launch('a','host');code=state('a')['room'];launch('b','join',code);wait(lambda:state('b')['clockSynced'] and state('a')['compatiblePeers']==1)
  sequence={n:state(n)['nextAuthorSequence'] for n in ('a','b')}
  cmd('a',dict(t='cursor',x=.2,y=.3,target='mx@djm-a9:ch0.eqHi',u=.5,v=.5,pressed=False));wait(lambda:cursor('b','aaaa')['visible']);capture('receiveHover')
  time.sleep(.06);cmd('a',dict(t='cursor',x=.3,y=.4,target='mx@djm-a9:ch0.eqHi',u=.7,v=.2,pressed=True));wait(lambda:cursor('b','aaaa')['pressed'] and cursor('b','aaaa')['x']==.3);capture('pressed')
  time.sleep(1.2);assert cursor('b','aaaa')['visible'] and cursor('b','aaaa')['x']==.3;assert all(state(n)['nextAuthorSequence']==sequence[n] and not state(n)['deckFacts'] and not state(n)['facts'] and not state(n)['followFacts'] for n in ('a','b'));capture('stationaryAndMusicalIsolation')
- cmd('a',dict(t='reconnect'));wait(lambda:state('a')['phase']=='reconnecting');wait(lambda:state('a')['phase']=='joined' and state('a')['compatiblePeers']==1)
+ cmd('b',dict(t='cursor',x=.8,y=.2,target='',u=0.,v=0.,pressed=True));wait(lambda:cursor('a','bbbb')['pressed'])
+ cmd('b',dict(t='control',path='ch0.fader',value=.65));wait(lambda:fader(state('a'))==.65)
+ cmd('a',dict(t='reconnect'))
+ reconnecting=wait(lambda:r if (r:=report('a'))['session']['phase']=='reconnecting' else None)
+ assert not reconnecting['cursors'], 'Incoming pointer retained during reconnect'
+ assert fader(reconnecting['session'])==.65
+ evidence['reconnectingClearsPresenceOnly']=reconnecting
+ wait(lambda:state('a')['phase']=='joined' and state('a')['compatiblePeers']==1)
+ assert all(not c['visible'] for c in report('a')['cursors']), 'Old pointer returned without a fresh update'
  cmd('a',dict(t='cursor',x=.4,y=.5,target='',u=0.,v=0.,pressed=False));wait(lambda:cursor('b','aaaa')['x']==.4 and not cursor('b','aaaa')['pressed']);capture('reconnect')
- cmd('b',dict(t='cursor',x=.8,y=.2,target='',u=0.,v=0.,pressed=False));wait(lambda:cursor('a','bbbb')['visible']);capture('bothDirections')
+ cmd('b',dict(t='cursor',x=.8,y=.2,target='',u=0.,v=0.,pressed=False));wait(lambda:cursor('a','bbbb')['visible'] and not cursor('a','bbbb')['pressed']);capture('bothDirections')
  cmd('a',dict(t='handoff',peer='bbbb'));wait(lambda:state('b')['authority']=='bbbb');cmd('a',dict(t='finish'));assert clients['a'].wait(timeout=5)==0;wait(lambda:not report('b')['cursors']);capture('departureRemovesPointer')
  launch('c','join',code);wait(lambda:state('c')['clockSynced']);assert all(not c['visible'] for c in report('c')['cursors']);capture('noStaleSnapshot')
  cmd('b',dict(t='cursor',x=.7,y=.2,target='',u=0.,v=0.,pressed=False));wait(lambda:cursor('c','bbbb')['visible']);capture('successorPublishes')

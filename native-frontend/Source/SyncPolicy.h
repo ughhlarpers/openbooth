@@ -5,6 +5,8 @@
 #include <string>
 #include <cstdint>
 namespace syzygy {
+struct Grid;
+struct SyncLoopBounds { double start=0,end=0; };
 enum class LaunchQuantization { off, eighth, quarter, half, beat, bar, fourBars };
 // Musical projections supplied by the booth, never recording-buffer time.
 // position is the current unfolded timeline (or held display position).
@@ -47,7 +49,8 @@ public:
     double now=0,horizon=0,launchAt=0;
     // Session milliseconds; capture buffers and device latency are not inputs.
     static double quantizedAt(double candidate,double origin,double beatMs,LaunchQuantization);
-    std::optional<double> scheduleAt(LaunchQuantization)const;
+    std::optional<double> scheduleAt(LaunchQuantization,const Grid* grid=nullptr,
+                                     std::optional<SyncLoopBounds> loop={})const;
     static double retime(double eventAt,double changeAt,double from,double to,double currentTime);
     static std::optional<double> rateFor(const SyncDeck& leader,const SyncDeck& follower);
     int target(int deck,bool allowStoppedMaster=false)const;

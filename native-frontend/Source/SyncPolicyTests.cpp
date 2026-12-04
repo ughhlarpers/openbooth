@@ -50,7 +50,35 @@ juce::var launchQuantizationTests(){
     p.now=nan;require(!p.scheduleAt(LaunchQuantization::off));p.now=1100;
     p.horizon=std::numeric_limits<double>::infinity();require(!p.scheduleAt(LaunchQuantization::beat));
     require(SyncPolicy::quantizedAt(123,0,nan,LaunchQuantization::beat)==123);
-    return object({{"status","PASS"},{"checks",61},{"scope","Pure scheduling boundaries and invalid-input guards; no UI or audio binding"}});
+    const Grid variable{120,0,{0,.5,1.25,2.,2.75,3.5},true};
+    p.now=1525;p.horizon=100;d.playing=true;d.origin=0;d.anchorPosition=.5;d.rate=1;
+    require(p.scheduleAt(LaunchQuantization::beat,&variable)==1750);
+    require(p.scheduleAt(LaunchQuantization::off,&variable)==1625);
+    require(p.scheduleAt(LaunchQuantization::bar,&variable)==3250);
+    p.now=1350;require(p.scheduleAt(LaunchQuantization::quarter,&variable)==1562.5);
+    p.now=1650;require(p.scheduleAt(LaunchQuantization::beat,&variable)==1750);
+    p.now=1200;d.anchorPosition=2.;d.rate=-2;require(p.scheduleAt(LaunchQuantization::beat,&variable)==1375);
+    d.playing=false;require(p.scheduleAt(LaunchQuantization::beat,&variable)==p.scheduleAt(LaunchQuantization::beat));
+    d.playing=true;const Grid constant{120,0,{},false};
+    require(p.scheduleAt(LaunchQuantization::beat,&constant)==p.scheduleAt(LaunchQuantization::beat));
+    const SyncLoopBounds regularLoop{.5,1.75};
+    const auto nearDeadline=[&](double time,const SyncLoopBounds& loop){
+        const auto placed=p.scheduleAt(LaunchQuantization::beat,&variable,loop);
+        require(placed&&std::abs(*placed-time)<1e-8);
+    };
+    d.rate=1;d.anchorPosition=.5;
+    p.now=2200;nearDeadline(3000,regularLoop); // Horizon is already in the next pass.
+    p.now=1900;nearDeadline(2250,regularLoop); // Wait for the next pass downbeat.
+    nearDeadline(2900,{.6,1.75}); // Wait past the unaligned entry to a real beat.
+    p.now=2150;nearDeadline(2250,regularLoop);
+    p.now=2130;nearDeadline(2500,{.5,2.0}); // Forward end is exclusive.
+    p.now=1525;nearDeadline(1625,{.6,1.25}); // No beat inside the loop.
+    d.rate=-1;d.anchorPosition=1.25;
+    p.now=1900;nearDeadline(2250,regularLoop);
+    d.anchorPosition=.9;p.now=1100;nearDeadline(2050,{.6,2.0}); // Reverse entry is exclusive.
+    d.anchorPosition=2.3;nearDeadline(1200,regularLoop); // Reverse lead-in outside repeating span.
+    require(!p.scheduleAt(LaunchQuantization::beat,&variable,SyncLoopBounds{2.,1.}));
+    return object({{"status","PASS"},{"checks",79},{"scope","Pure scheduling boundaries, imported beat spacing, variable loop wraps and invalid-input guards; no UI or audio binding"}});
 }
 juce::var syncFixture(const juce::var& fixture){
     juce::Array<juce::var> rows;const auto* input=fixture.getArray();if(!input)throw std::runtime_error("Expected sync cases");

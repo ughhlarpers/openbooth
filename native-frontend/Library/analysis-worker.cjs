@@ -355,14 +355,24 @@ function wt(t, n = {}) {
       }
     }
   }
-  const D = .0313 + (n.mp3 ? .0084 : 0);
+  // The spectral window is fixed in samples. Scale its calibrated onset
+  // offset to the effective analysis rate, including low-rate input.
+  const codecOffset = n.mp3 ? .0084 : 0;
+  const D = .0313 * 22050 / s + codecOffset;
+  const sections = tempoChangeSections(u, e);
+  if (sections) {
+    const grid = fitTempoStep(u, M, m, e, sections, D);
+    if (grid) return {...grid, coarseBpm: Y(p)};
+  }
   for (y += D, _ = _.map(w => w + D); 60 / k < Z;) k /= 2;
   for (; 60 / k > Q;) k *= 2;
   const A = 60 / k;
   {
+    // Keep the established bar-scoring window on the detector's timebase.
+    const barScoringOrigin = y - D + .0313 + codecOffset;
     const {
       k: w
-    } = Ot(u, M, m, e, y, k), x = Math.max(1, Math.round(s * .01));
+    } = Ot(u, M, m, e, barScoringOrigin, k), x = Math.max(1, Math.round(s * .01));
     let I = 0;
     for (let S = 0; S < c.length; S += 7) {
       const $ = Math.abs(c[S]);
@@ -383,7 +393,7 @@ function wt(t, n = {}) {
     const J = U - k / 2;
     V += Math.max(0, Math.ceil((J - V) / j)) * j, y = V
   }
-  const C = Ft(u, e, k, y) > .005 || E == null && N.rmsMs > 35,
+  const C = sections !== null || E == null && N.rmsMs > 35,
     F = a.reduce((w, x) => w + x, 0) / a.length > 0 ? Math.min(1, N.matched / _.length) : 0,
     T = Math.max(0, 1 - N.rmsMs / 40);
   return {
@@ -452,15 +462,105 @@ function H(t, n, i, o, s = [
 }
 
 
-function Ft(t, n, i, o) {
-  const s = Math.floor(t.length * .4);
-  if (s < n * 30) return 0;
-  const c = t.subarray(0, s),
-    f = t.subarray(t.length - s),
-    r = H(c, n, i, o),
-    e = (t.length - s) / n,
-    a = H(f, n, i, o - e);
-  return !r || !a ? 0 : Math.abs(r.period - a.period) / i
+function tempoChangeSections(flux, framesPerSecond) {
+  const span = Math.floor(flux.length * .4);
+  if (span < framesPerSecond * 30) return null;
+  function stableSection(section) {
+    // Fit each section without constraining it to the whole-track estimate.
+    // Sparse intros or breakdowns cannot establish a change by themselves.
+    const {lag} = It(section, framesPerSecond);
+    const beats = Bt(section, framesPerSecond, lag, kt(section, section, lag));
+    if (beats.length < Math.max(16, section.length / lag * .5)) return null;
+    const fit = Nt(beats);
+    return fit.rmsMs <= 12 && fit.matched >= .8 * beats.length && fit.period > 0
+      ? fit : null;
+  }
+  const first = stableSection(flux.subarray(0, span));
+  const last = stableSection(flux.subarray(flux.length - span));
+  if (!first || !last) return null;
+  // Analysis can choose half or double time in different arrangements.
+  const change = Math.min(...[.5, 1, 2].map(factor => Math.abs(first.period / (last.period * factor) - 1)));
+  return change > .01 ? {first, last: {...last, origin: last.origin + (flux.length - span) / framesPerSecond}} : null;
+}
+
+
+function fitTempoStep(flux, mid, bands, fps, {first, last}, onsetOffset) {
+  // Accept a single change between two nearby tempos. Half-time ambiguity,
+  // unsupported transitions and ramps stay in manual grid mode.
+  if ([first, last].some(fit => 60 / fit.period < Z || 60 / fit.period > Q)
+      || Math.max(first.period, last.period) / Math.min(first.period, last.period) > 1.2) return null;
+  let peak = 0;
+  for (const value of flux) peak = Math.max(peak, value);
+  const minimum = Math.max(1e-6, peak * .035);
+  const project = ({origin, period}) => {
+    const radius = Math.max(2, Math.round(Math.min(.026, period * .06) * fps));
+    const times = [], strength = [], hits = [0];
+    for (let beat = Math.ceil(-origin / period); ; ++beat) {
+      const time = origin + beat * period, center = Math.round(time * fps);
+      if (center >= flux.length) break;
+      let maximum = 0;
+      for (let i = Math.max(0, center - radius); i <= Math.min(flux.length - 1, center + radius); ++i)
+        maximum = Math.max(maximum, flux[i]);
+      times.push(time);
+      strength.push(maximum);
+      hits.push(hits.at(-1) + Number(maximum >= minimum));
+    }
+    return {times, strength, hits, matched: index => hits[index + 1] > hits[index]};
+  };
+  const early = project(first), late = project(last);
+  const start = early.times.findIndex((_, i) => early.matched(i));
+  const end = late.times.findLastIndex((_, i) => late.matched(i));
+  if (start < 0 || end < 0) return null;
+  const minimumPeriod = Math.min(first.period, last.period);
+  const maximumPeriod = Math.max(first.period, last.period);
+  const transitionTolerance = .03;
+  let best = null, next = 0;
+  for (let i = start + 15; i < early.times.length; ++i) {
+    const left = early.times[i];
+    while (next <= end && late.times[next] - left < minimumPeriod - transitionTolerance) ++next;
+    if (!early.matched(i) || early.hits[i + 1] - early.hits[i - 7] < 7) continue;
+    for (let j = next; j + 15 <= end && late.times[j] - left <= maximumPeriod + transitionTolerance; ++j) {
+      const gap = late.times[j] - left;
+      const error = Math.min(Math.abs(gap - first.period), Math.abs(gap - last.period));
+      if (error > transitionTolerance || !late.matched(j) || late.hits[j + 8] - late.hits[j] < 7) continue;
+      const before = i - start + 1, after = end - j + 1;
+      const matchedBefore = early.hits[i + 1] - early.hits[start];
+      const matchedAfter = late.hits[end + 1] - late.hits[j];
+      if (matchedBefore / before < .88 || matchedAfter / after < .88) continue;
+      const score = 2 * (matchedBefore + matchedAfter) - before - after - error / transitionTolerance;
+      if (!best || score > best.score) best = {i, j, score, coverage: (matchedBefore + matchedAfter) / (before + after)};
+    }
+  }
+  if (!best) return null;
+
+  // A long unsupported interval can hide another tempo or a phase reset.
+  // Leave the entire track manual in that case.
+  const hasUnsupportedRun = (side, from, through) => {
+    let missing = 0;
+    for (let i = from; i <= through; ++i) {
+      missing = side.matched(i) ? 0 : missing + 1;
+      if (missing > 4) return true;
+    }
+    return false;
+  };
+  if (hasUnsupportedRun(early, start, best.i) || hasUnsupportedRun(late, best.j, end)) return null;
+  const split = Math.round(early.times[best.i] * fps);
+  const barScores = Array.from({length: 4}, () => []);
+  for (let i = start; i <= best.i; ++i) barScores[(i - start) % 4].push(early.strength[i]);
+  const medians = barScores.map((values, index) => {
+    values.sort((a, b) => a - b);
+    return {index, strength: values[Math.floor(values.length / 2)]};
+  }).sort((a, b) => b.strength - a.strength);
+  // Repeated strong four-beat accents anchor the opening when available.
+  // Otherwise use the same bar scoring as the fixed-grid analyzer.
+  const bar = barScores.every(values => values.length >= 8) && medians[0].strength > 1.35 * medians[1].strength
+    ? medians[0].index
+    : Ot(flux.subarray(0, split), mid.subarray(0, split), bands.subarray(0, split * R),
+         fps, early.times[start], first.period).k;
+  const beats = [...early.times.slice(start + bar, best.i + 1), ...late.times.slice(best.j, end + 1)]
+    .map(time => time + onsetOffset);
+  return {bpm: Y(60 / first.period), firstBeatSec: beats[0], beats, variable: true, qualifiedGrid: true,
+          gridErrorMs: Math.max(first.rmsMs, last.rmsMs), confidence: best.coverage};
 }
 
 

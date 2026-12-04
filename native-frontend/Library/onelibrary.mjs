@@ -43,7 +43,8 @@ export async function readOneLibrary(file,walFile){
     for(const item of list){
       const id=playlistIds.get(item.playlist_id);
       const parentId=playlistIds.get(item.playlist_id_parent)??0;
-      playlists.set(id,{id,parentId,name:item.name??'',isFolder:item.attribute===1n||parentIds.has(item.playlist_id)});
+      playlists.set(id,{id,parentId,contentId:'onelibrary:playlist:'+item.playlist_id,
+        name:item.name??'',isFolder:item.attribute===1n||parentIds.has(item.playlist_id)});
     }
     const playlistEntries=[];
     for(const item of sql.prepare('SELECT playlist_id, content_id, sequenceNo FROM playlist_content ORDER BY sequenceNo').iterate()){

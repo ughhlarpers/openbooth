@@ -17,9 +17,12 @@ worker.on('message',async message=>{
  if(message.t==='syzygy-error'){clearTimeout(timeout);process.exitCode=1;await worker.terminate();return;}
  if(message.t!=='syzygy-result')return;
  clearTimeout(timeout);const r=message.result;
- fs.writeFileSync(destination,JSON.stringify({version:1,revision:4,identity,rate,frames,channels,
-  bpm:r.tempo?.bpm??0,firstBeatSec:r.tempo?.firstBeatSec??0,confidence:r.tempo?.confidence??0,
-  key:r.key?.camelot??r.key?.name??'',threeBand:Buffer.from(r.peaks.threeBand).toString('base64')}),{flag:'wx'});
+ // Only emit variable timing if the detector validated the whole beat map.
+ const tempo=r.tempo?.variable&&!r.tempo.qualifiedGrid?null:r.tempo;
+ fs.writeFileSync(destination,JSON.stringify({version:1,revision:6,identity,rate,frames,channels,
+  bpm:tempo?.bpm??0,firstBeatSec:tempo?.firstBeatSec??0,confidence:tempo?.confidence??0,
+  variable:!!tempo?.qualifiedGrid,beats:tempo?.qualifiedGrid?tempo.beats:[],
+  key:r.key?.camelot??r.key?.name??'',threeBand:r.peaks?Buffer.from(r.peaks.threeBand).toString('base64'):''}),{flag:'wx'});
  await worker.terminate();
 });
 (async()=>{
@@ -34,6 +37,6 @@ worker.on('message',async message=>{
    worker.postMessage({t:'syzygy-chunk',id:1,serial:sequence,channel,offset,samples},[samples.buffer]);
    await acknowledged;
   }
-  worker.postMessage({t:'syzygy-run',id:1,identity,wave:true,tempo:mode!=='wave-only',key:mode!=='wave-only'});
+  worker.postMessage({t:'syzygy-run',id:1,identity,wave:mode!=='timing-only',tempo:mode!=='wave-only',key:mode!=='wave-only'});
  }finally{fs.closeSync(file);}
 })().catch(async()=>{clearTimeout(timeout);process.exitCode=1;await worker.terminate();});

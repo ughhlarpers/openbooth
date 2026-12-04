@@ -34,13 +34,32 @@ struct MidiInputTests {
         own.inputId="left";
         own.source={0,0,100,0};
         panel.router.bind(own);
-        panel.persist();
+        panel.saveProfile(panel.router.save());
         preset(1,1,1);
         check("Deck A maps while preserving manual quantize",panel.router.bindings.size()==64&&panel.router.bindings[0].source.number==100);
         preset(2,2,2);
         check("Second CDJ adds mappings to deck B on channel 2",panel.router.bindings.size()==128);
+        check("Selected connected CDJ shows its assigned deck",panel.inputRoute.getText()=="Connected  |  CDJ deck B");
+        send("left",{0,0,0x01,127});
+        send("right",{0,1,0x17,127});
+        send("right",{1,1,0x10,82});
+        const bool heldBeforePreset=a.cueHeld&&a.playing&&b.jog.active()&&b.jog.scratch();
+        const auto profile=panel.profileFile;
+        const auto beforeFailedSave=juce::JSON::toString(panel.router.save());
+        panel.profileFile=profile.getChildFile("cannot-write-beneath-profile.json");
         preset(3,5,1);
-        check("A9 strip, cue, FX and master mappings",panel.router.bindings.size()==193);
+        check("Failed preset save keeps current mappings and held controls",
+              heldBeforePreset&&a.cueHeld&&a.playing&&b.jog.active()&&b.jog.scratch()
+              &&juce::JSON::toString(panel.router.save())==beforeFailedSave);
+        panel.profileFile=profile;
+        preset(3,5,1);
+        check("Adding the mixer preset preserves both players' active gestures",
+              heldBeforePreset&&a.cueHeld&&a.playing&&b.jog.active()&&b.jog.scratch());
+        send("left",{0,0,0x01,0});
+        send("right",{0,1,0x17,0});
+        check("Existing controls still release after adding a preset",!a.cueHeld&&!a.playing&&!b.jog.active());
+        constexpr auto expectedMappings=EngineFileHost::sourceOnly?199u:193u;
+        check("A9 strip, cue, FX and master mappings",panel.router.bindings.size()==expectedMappings);
         const auto saved=juce::JSON::toString(panel.router.save());
         preset(3,5,1);
         check("Repeat preset installation is idempotent",juce::JSON::toString(panel.router.save())==saved);
@@ -51,7 +70,11 @@ struct MidiInputTests {
         check("Other MIDI channel does not match",!b.playing);
         note("left",0,0);note("right",1,0);
         check("Fixed booth controls ignore deck bank switches",a.playing&&b.playing&&!booth.decks[2].playing&&!booth.decks[3].playing);
+        const auto tempoBeforePickup=booth.rate[1].getValue();
+        send("right",{1,1,0x1d,127});
+        check("Added CDJ preset waits for tempo pickup",booth.rate[1].getValue()==tempoBeforePickup);
         send("left",{1,0,0x1d,64});
+        send("right",{1,1,0x1d,64});
         send("right",{1,1,0x1d,127});
         check("CDJ pitch centre and positive direction",std::abs(booth.rate[0].getValue()-1.)<.0001&&std::abs(booth.rate[1].getValue()-1.1)<.0001);
         auto& pitch=booth.rate[1];
@@ -162,11 +185,53 @@ struct MidiInputTests {
         send("right",{0,1,0x17,127});
         send("right",{1,1,0x10,82});
         check("Old deck jog is held before assigning the player away",b.jog.active());
+        send("left",{0,0,0x01,127});
+        const auto beforeAssignment=panel.router.save();
+        const auto savedBeforeAssignment=profile.loadFileAsString();
+        panel.profileFile=profile.getChildFile("blocked-assignment.json");
+        send("right",{0,1,0x14,127});
+        send("right",{0,1,0x1b,127});
+        panel.profileFile=profile;
+        const bool assignmentKeptBothPlayers=playsDeck("left",0)&&playsDeck("right",1);
+        check("Failed CDJ reassignment preserves both live and saved routes",
+              assignmentKeptBothPlayers
+              &&juce::JSON::toString(panel.router.save())==juce::JSON::toString(beforeAssignment)
+              &&profile.loadFileAsString()==savedBeforeAssignment
+              &&panel.status.getText().contains("Could not create MIDI profile folder"));
+        check("Failed CDJ reassignment preserves held CUE and scratch",
+              a.cueHeld&&a.playing&&b.jog.active()&&b.jog.scratch()&&!a.jog.active());
+        send("right",{0,1,0x14,0});
+        send("right",{0,1,0x1b,127});
+        check("A rejected assignment consumes the pad until physical release",
+              !b.wave.hotCues[0]);
+        send("right",{0,1,0x1b,0});
+        send("left",{0,0,0x01,0});
+        check("Original CUE still releases after failed CDJ reassignment",!a.cueHeld&&!a.playing);
+        if(!assignmentKeptBothPlayers){
+            panel.router.load(beforeAssignment);
+            send("right",{0,1,0x17,127});
+            send("right",{1,1,0x10,82});
+        }
         send("right",{0,1,0x14,127});
         send("right",{0,1,0x1b,127});
         check("Occupied assignment swaps CDJ players",playsDeck("left",1)&&playsDeck("right",0));
+        const auto previousInput=panel.device.getSelectedId();
+        select(1);panel.device.onChange();
+        check("Selected player shows its reassigned deck",panel.inputRoute.getText()=="Connected  |  CDJ deck B");
+        select(2);panel.device.onChange();
+        check("Other player shows the reciprocal assignment",panel.inputRoute.getText()=="Connected  |  CDJ deck A");
+        select(previousInput);panel.device.onChange();
         check("Assignment releases the old jog without starting one on the new deck",
               !a.jog.active()&&!b.jog.active());
+        const auto destinationRate=booth.rate[0].getValue();
+        send("right",{1,1,0x1d,127});
+        send("right",{1,1,0x1d,96});
+        check("Reassigned pitch fader waits for the deck tempo",
+              booth.rate[0].getValue()==destinationRate);
+        send("right",{1,1,0x1d,64});
+        send("right",{1,1,0x1d,32});
+        check("Pitch fader controls the destination after matching its position",
+              booth.rate[0].getValue()<destinationRate&&booth.rate[0].getValue()>.94);
         send("right",{0,1,0x14,0});
         send("right",{0,1,0x1b,127});
         send("right",{0,1,0x1b,0});
@@ -216,10 +281,34 @@ struct MidiInputTests {
 
         auto& channel=booth.channels[1];
         const double otherFader=booth.channels[3].fader.getValue();
+        channel.fader.setValue(63./127,juce::dontSendNotification);
+        const auto levelBeforePickup=channel.fader.getValue();
+        send("mixer",{1,0,0x12,127});
+        check("Added A9 preset waits for fader pickup",channel.fader.getValue()==levelBeforePickup);
+        send("mixer",{1,0,0x12,63});
         send("mixer",{1,0,0x12,70});
         check("A9 channel two fader stays on channel two",std::abs(channel.fader.getValue()-70./127)<.001&&booth.channels[3].fader.getValue()==otherFader);
         send("mixer",{1,0,0x08,65});
         check("A9 EQ detent is centred",std::abs(channel.mid.getValue()-(channel.mid.getMinimum()+channel.mid.getMaximum())*.5)<.001);
+#if defined(SYZYGY_SOURCE_ONLY)
+        send("mixer",{1,0,0x0b,65});
+        check("A9 crossfader detent is centred",booth.crossfader.position.getValue()==.5);
+        send("mixer",{1,0,0x0b,127});
+        send("mixer",{1,0,0x5f,127});
+        send("mixer",{1,0,0x42,0});
+        send("mixer",{1,0,0x44,127});
+        check("A9 crossfader routes are independent and the curve follows the selector",
+              booth.crossfader.position.getValue()==1&&booth.crossfader.curve.getSelectedId()==3&&
+              booth.crossfader.routes[0].getSelectedId()==2&&booth.crossfader.routes[1].getSelectedId()==1&&
+              booth.crossfader.routes[2].getSelectedId()==2&&booth.crossfader.routes[3].getSelectedId()==3);
+        booth.beginMidiPick(false);
+        check("Crossfader and assignment appear in the on-screen MIDI picker",
+              std::any_of(booth.midiPicker.entries.begin(),booth.midiPicker.entries.end(),[](const auto& e){
+                  return e.target=="mx@djm-a9:xf.pos";
+              })&&std::any_of(booth.midiPicker.entries.begin(),booth.midiPicker.entries.end(),[](const auto& e){
+                  return e.target=="mx@djm-a9:ch1.xfassign";
+              }));
+#endif
         send("mixer",{0,0,0x0b,127});send("mixer",{0,0,0x0b,127});
         check("Repeated CUE ON keeps the private channel selected",channel.cue.getToggleState()&&!booth.channels[3].cue.getToggleState());
         send("mixer",{0,0,0x0b,0});
@@ -240,6 +329,74 @@ struct MidiInputTests {
         check("Physical FX channel selector replaces previous assignment",!booth.fx.assign[1].getToggleState()&&booth.fx.assign[2].getToggleState()&&!booth.fx.assign[4].getToggleState());
         note("mixer",0,8);
         check("Physical FX selector can switch to master",!booth.fx.assign[2].getToggleState()&&booth.fx.assign[4].getToggleState());
+
+        MidiRouter replacement;
+        replacement.name="Imported test controller";
+        auto newCue=own;
+        newCue.source={0,1,101,0};
+        newCue.target="d0@cdj-3000x:cue";
+        newCue.inputId="right";
+        replacement.bind(newCue);
+        MidiBinding newMaster;
+        newMaster.target="control:master.gain";
+        newMaster.inputId="mixer";
+        newMaster.source={1,0,59,0};
+        newMaster.mode="absolute";
+        replacement.bind(newMaster);
+        const auto importFile=profile.getSiblingFile("test-import.json");
+        writeJson(importFile,replacement.save());
+        const auto previous=juce::JSON::toString(panel.router.save());
+        const auto previousFile=profile.loadFileAsString();
+        const auto previousName=panel.name.getText();
+        send("right",{0,1,0x01,127});
+        const bool cueHeldBeforeImport=a.cueHeld&&a.playing;
+        auto* const importInput=panel.findPort("right");
+        if(importInput)importInput->enqueue({0,1,0x01,0});
+        const auto import=[&]{
+            try{panel.importProfile(importFile);return juce::String{};}
+            catch(const std::exception& e){return juce::String(e.what());}
+        };
+        panel.profileFile=profile.getChildFile("cannot-write-beneath-profile.json");
+        const auto saveError=import();
+        panel.profileFile=profile;
+        check("Failed import reports the save error and preserves active mappings and held CUE",
+              cueHeldBeforeImport&&saveError=="Could not create MIDI profile folder"&&a.cueHeld&&a.playing
+              &&juce::JSON::toString(panel.router.save())==previous&&panel.name.getText()==previousName
+              &&profile.loadFileAsString()==previousFile);
+        panel.drain();
+        check("A queued CUE release still applies after a failed import",importInput&&!a.cueHeld&&!a.playing);
+
+        send("right",{0,1,0x01,127});
+        const bool previousCueHeld=a.cueHeld&&a.playing;
+        select(1);
+        const bool learnArmed=panel.chooseTarget("d0@cdj-3000x:play");
+        if(importInput)importInput->enqueue({0,1,101,127});
+        const auto retryError=import();
+        check("Successful import commits and releases the old CUE",
+              previousCueHeld&&retryError.isEmpty()&&!a.cueHeld&&!a.playing
+              &&panel.name.getText()==replacement.name
+              &&juce::JSON::toString(panel.router.save())==juce::JSON::toString(replacement.save()));
+        check("Successful import cancels the previous profile's Learn operation",learnArmed&&panel.learning==0);
+        if(panel.learning)panel.cancel.onClick();
+        panel.drain();
+        check("A pre-import press cannot trigger a newly imported cue",importInput&&!a.cueHeld&&!a.playing);
+        send("right",{0,1,101,0});
+        booth.master.setValue((booth.master.getMaximum()+booth.master.getMinimum())*.5,juce::dontSendNotification);
+        const auto masterBeforePickup=booth.master.getValue();
+        send("mixer",{1,0,59,127});
+        const bool firstMasterHeld=booth.master.getValue()==masterBeforePickup;
+        send("mixer",{1,0,59,32});
+        check("Imported master mapping holds the live value through the pickup crossing",
+              firstMasterHeld&&booth.master.getValue()==masterBeforePickup);
+        send("mixer",{1,0,59,24});
+        const auto masterAfterPickup=booth.master.getMinimum()
+            +(24./127)*(booth.master.getMaximum()-booth.master.getMinimum());
+        check("Imported master mapping follows the next hardware value",std::abs(booth.master.getValue()-masterAfterPickup)<.001);
+        {MidiPanel reloaded;check("Imported profile survives reopening the panel",
+                                 juce::JSON::toString(reloaded.router.save())==juce::JSON::toString(replacement.save()));}
+        send("right",{0,1,101,127});
+        check("Imported binding works on the same connected MIDI input",a.cueHeld&&a.playing);
+        send("right",{0,1,101,0});
     }
 
     template<class Booth>
@@ -251,6 +408,46 @@ struct MidiInputTests {
             passed&=ok;
             checks.add(object({{"case",label},{"status",ok?"PASS":"FAIL"}}));
         };
+        juce::Array<juce::MidiDeviceInfo> noInputs;
+        panel.setDeviceChoices(noInputs);
+        check("Empty MIDI input list explains no devices",
+              panel.device.getNumItems()==0
+              &&panel.device.getTextWhenNothingSelected()=="No MIDI inputs detected"
+              &&panel.device.getTextWhenNoChoicesAvailable()=="No MIDI inputs detected"
+              &&!panel.connect.isEnabled());
+        juce::Array<juce::MidiDeviceInfo> available;
+        available.add({"CDJ-3000","left"});
+        available.add({"DJM-A9","mixer"});
+        panel.setDeviceChoices(available);
+        check("Available MIDI inputs wait for an explicit selection",
+              panel.device.getNumItems()==2
+              &&panel.device.getSelectedId()==0
+              &&panel.device.getTextWhenNothingSelected()=="Select MIDI input"
+              &&!panel.connect.isEnabled());
+        panel.device.setSelectedId(2,juce::dontSendNotification);
+        panel.device.onChange();
+        check("Selected MIDI input enables CONNECT",
+              panel.device.getSelectedId()==2&&panel.connect.isEnabled());
+        auto rescanned=available;
+        rescanned.add({"CDJ-3000","right"});
+        panel.setDeviceChoices(rescanned);
+        check("Rescan retains the selected MIDI input",
+              panel.device.getSelectedId()==2&&panel.selectedPort()=="mixer");
+        panel.device.clear(juce::dontSendNotification);
+        panel.devices.clear();
+        panel.reconnectInputs.clear();
+        panel.reconnectInputs.add({"Remembered controller","remembered-port"});
+        juce::Array<juce::MidiDeviceInfo> pending;
+        pending.add({"Remembered controller (waiting for reconnect)","remembered-port"});
+        panel.setDeviceChoices(pending);
+        check("Pending reconnect selects a remembered input",
+              panel.device.getSelectedId()==1
+              &&panel.connect.getButtonText()=="CANCEL RECONNECT"
+              &&panel.connect.isEnabled());
+        panel.device.clear(juce::dontSendNotification);
+        panel.devices.clear();
+        panel.reconnectInputs.clear();
+        panel.device.onChange();
         const auto simulatedPort=[&](const juce::String& id,const juce::String& name){
             panel.devices.add({name,id});
             const int index=panel.devices.size();
@@ -270,6 +467,55 @@ struct MidiInputTests {
         if(club){
             exercisePresets(booth,check,select,send);
             return object({{"status",passed?"PASS":"FAIL"},{"checks",checks},{"audioDeviceOpened",false},{"midiDeviceOpened",false}});
+        }
+        {
+            std::vector<MidiRouter::Event> events;
+            MidiPanel race;
+            race.profileFile=MidiPanel::profileDirectory().getChildFile("learn-selection-race.json");
+            race.router.bindings.clear();
+            juce::Array<juce::MidiDeviceInfo> raceDevices;
+            raceDevices.add({"Player A","race-left"});
+            raceDevices.add({"Player B","race-right"});
+            race.setDeviceChoices(raceDevices);
+            for(const auto& id:{"race-left","race-right"})
+                race.ports.push_back(std::make_unique<MidiPanel::InputPort>(race,id));
+            MidiBinding assigned;
+            assigned.inputId="race-right";
+            assigned.target="d1@cdj-3000x:play";
+            assigned.source={0,0,47,0};
+            race.router.bind(assigned);
+            const auto savedRace=race.router.save();
+            race.saveProfile(savedRace);
+            const auto savedBytes=race.profileFile.loadFileAsString();
+            race.router.emit=[&](const auto& event){events.push_back(event);};
+            const auto deliver=[&](const char* port,int note){
+                race.findPort(port)->enqueue({0,0,note,127});
+                race.drain();
+            };
+            race.device.setSelectedId(1,juce::dontSendNotification);
+            race.chooseTarget("d0@cdj-3000x:cue");
+            race.device.setSelectedId(2,juce::dontSendNotification);
+            deliver("race-right",47);
+            check("Input change before the selection callback cancels Learn and routes the packet normally",
+                  race.learning==0&&race.router.bindings.size()==1&&race.profileFile.loadFileAsString()==savedBytes
+                  &&events.size()==1&&events[0].target=="d1@cdj-3000x:play"
+                  &&race.status.getText().contains("Learn cancelled"));
+            race.router.load(savedRace);
+            race.saveProfile(savedRace);
+            race.device.setSelectedId(1,juce::dontSendNotification);
+            race.chooseTarget("d0@cdj-3000x:cue");
+            const auto oldTarget=race.target.getSelectedId();
+            race.target.setSelectedId(oldTarget==1?2:1,juce::dontSendNotification);
+            deliver("race-left",48);
+            check("Target change before the selection callback cannot save a different mapping",
+                  race.learning==0&&race.router.bindings.size()==1&&race.profileFile.loadFileAsString()==savedBytes
+                  &&race.status.getText().contains("Learn cancelled"));
+            race.device.setSelectedId(1,juce::dontSendNotification);
+            race.learnModifier.onClick();
+            race.device.setSelectedId(2,juce::dontSendNotification);
+            deliver("race-right",49);
+            check("Changing input cancels modifier Learn without entering a modifier",
+                  race.learning==0&&!race.modifier&&race.status.getText().contains("Learn cancelled"));
         }
         const auto learn=[&](int selection,const char* port,const char* target,int type,int number){
             select(selection);
@@ -291,6 +537,7 @@ struct MidiInputTests {
         check("Learning waits for the selected input",panel.router.bindings.size()==1);
         check("Left CDJ learns PLAY",learn(1,"left","d0@cdj-3000x:play",0,7));
         check("Identical right CDJ bytes learn independent PLAY",learn(2,"right","d1@cdj-3000x:play",0,7));
+        booth.channels[0].fader.setValue(1,juce::sendNotificationSync);
         check("Mixer learns CC on a third port",learn(3,"mixer","mx@djm-a9:ch0.fader",1,7));
         check("Left CUE learns",learn(1,"left","d0@cdj-3000x:cue",0,6));
         check("Right CUE learns",learn(2,"right","d1@cdj-3000x:cue",0,6));
@@ -311,7 +558,8 @@ struct MidiInputTests {
         click("left");
         check("Scoped PLAY overrides the legacy mapping on the same input",a.playing&&b.playing&&a.quantize.getToggleState()==originalQ);
         send("mixer",{1,0,7,48});
-        check("Mixer fader changes while both decks play",std::abs(booth.channels[0].fader.getValue()-48./127)<.001&&a.playing&&b.playing);
+        check("A fader already aligned at learn time responds while both decks play",
+              std::abs(booth.channels[0].fader.getValue()-48./127)<.001&&a.playing&&b.playing);
         click("left");click("right");
         send("right",{0,0,8,127});
         send("right",{1,0,10,2});
@@ -325,6 +573,64 @@ struct MidiInputTests {
         send("left",{0,0,6,0});
         check("Remaining input still receives release",!a.cueHeld&&!a.playing);
         simulatedPort("replacement-right-port","CDJ-3000");
+
+        send("left",{0,0,6,127});
+        select(3);
+        panel.chooseTarget("mx@djm-a9:ch0.fader");
+        check("Arming MIDI Learn preserves a different input's held CUE",a.cueHeld&&a.playing);
+        const auto levelBeforeLearn=booth.channels[0].fader.getValue();
+        send("mixer",{1,0,7,5});
+        check("Learning a mixer mapping preserves the other input and does not move the fader",
+              a.cueHeld&&a.playing&&booth.channels[0].fader.getValue()==levelBeforeLearn);
+        send("mixer",{1,0,7,42});
+        check("Relearning waits for pickup on a live fader",
+              a.cueHeld&&a.playing&&booth.channels[0].fader.getValue()==levelBeforeLearn);
+        send("mixer",{1,0,7,65});
+        check("Crossing the live fader level takes over without applying the crossing sample",
+              a.cueHeld&&a.playing&&booth.channels[0].fader.getValue()==levelBeforeLearn);
+        send("left",{0,0,6,0});
+        check("Original input releases its CUE after learning",!a.cueHeld&&!a.playing);
+
+        const auto savedProfile=panel.profileFile;
+        const auto originalMappings=juce::JSON::toString(panel.router.save());
+        const auto savedBytes=savedProfile.loadFileAsString();
+        const auto eqBefore=booth.channels[0].hi.getValue();
+        send("left",{0,0,6,127});
+        panel.chooseTarget("mx@djm-a9:ch0.eqHi");
+        panel.profileFile=savedProfile.getChildFile("cannot-write-beneath-profile.json");
+        send("mixer",{1,0,7,127});
+        panel.profileFile=savedProfile;
+        check("MIDI Learn shows the save failure and keeps the old mapping",
+              panel.learning==0&&panel.status.getText().contains("Could not create MIDI profile folder")
+              &&juce::JSON::toString(panel.router.save())==originalMappings
+              &&savedProfile.loadFileAsString()==savedBytes);
+        send("mixer",{1,0,7,42});
+        check("A failed learn leaves the old control live and the other player's CUE held",
+              a.cueHeld&&a.playing&&std::abs(booth.channels[0].fader.getValue()-42./127)<.001
+              &&booth.channels[0].hi.getValue()==eqBefore);
+        panel.chooseTarget("mx@djm-a9:ch0.eqHi");
+        send("mixer",{1,0,7,127});
+        check("Successful retry reports the mapping without moving the knob",
+              panel.status.getText().startsWith("Mapped:")&&booth.status.getText().contains("Match the hardware")
+              &&booth.channels[0].hi.getValue()==eqBefore);
+        send("mixer",{1,0,7,32});
+        check("Crossing after a successful retry leaves EQ and the held CUE unchanged",
+              a.cueHeld&&a.playing&&booth.channels[0].hi.getValue()==eqBefore);
+        send("mixer",{1,0,7,127});
+        check("The retried binding now drives EQ while CUE remains held",
+              a.cueHeld&&a.playing&&booth.channels[0].hi.getValue()==1);
+        {MidiPanel reloaded;check("The retried binding persists across opening a new panel",
+                                 juce::JSON::toString(reloaded.router.save())==juce::JSON::toString(panel.router.save()));}
+        check("Restore channel fader mapping for the remaining tests",learn(3,"mixer","mx@djm-a9:ch0.fader",1,7));
+        send("mixer",{1,0,7,32});
+        send("left",{0,0,6,0});
+        select(1);
+        send("left",{0,0,6,127});
+        panel.pick.onClick();
+        check("Picking an on-screen control leaves live MIDI active",a.cueHeld&&a.playing);
+        send("left",{0,0,6,0});
+        check("MIDI release still reaches the booth while the picker is open",!a.cueHeld&&!a.playing);
+        booth.midiPicker.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
 
         auto& left=*panel.findPort("left");
         auto& mixer=*panel.findPort("mixer");
@@ -383,6 +689,326 @@ struct MidiInputTests {
         const auto* closed=closedReport["packets"].getArray();
         check("Closing MIDI stops and flushes capture",
               !booth.midiWindow->isVisible()&&panel.captureTicket.load()==0&&closed&&closed->size()==1);
+       #if JUCE_WINDOWS || JUCE_MAC
+        panel.disconnect();
+        panel.router.bindings.clear();
+       #if JUCE_WINDOWS
+        const juce::MidiDeviceInfo controller{"Controller",R"(\\?\usb#controller\global)"};
+        const juce::MidiDeviceInfo sameName{"Controller",R"(\\?\usb#other\global)"};
+        check("Numbered driver IDs require explicit reconnection",
+              !panel.stableInputId(controller.withIdentifier(controller.identifier+"-2")));
+       #else
+        const juce::MidiDeviceInfo controller{"Controller","7913"};
+        const juce::MidiDeviceInfo sameName{"Controller","7914"};
+       #endif
+        check("Only stable operating-system IDs qualify for reconnection",
+              panel.stableInputId(controller)&&!panel.stableInputId({"Controller","Controller"}));
+        {
+            MidiPanel manual;
+            manual.router.bindings.clear();
+            const juce::MidiDeviceInfo device{"Unstable controller","Unstable controller"};
+            MidiBinding savedLevel;
+            savedLevel.target="control:master.gain";
+            savedLevel.source={1,0,20,0};
+            savedLevel.inputId=device.identifier;
+            savedLevel.mode="absolute";
+            manual.router.bind(savedLevel);
+            MidiBinding savedTempo;
+            savedTempo.target="d0@cdj-3000x:tempo";
+            savedTempo.source={2,0,0,0};
+            savedTempo.mode="absolute";
+            manual.router.bind(savedTempo);
+            std::vector<MidiRouter::Event> events;
+            manual.router.pickupPosition=[](const auto&){return .5;};
+            manual.router.emit=[&](const auto& event){events.push_back(event);};
+            manual.setDeviceChoices({device});
+            manual.device.setSelectedId(1,juce::dontSendNotification);
+            manual.connectSelectedInput([&](const auto& info){
+                manual.legacyPort=info.identifier;
+                auto port=std::make_unique<MidiPanel::InputPort>(manual,info.identifier);
+                port->enqueue({1,0,20,127});
+                port->enqueue({2,0,0,16383});
+                manual.ports.push_back(std::move(port));
+                return true;
+            });
+            manual.drain();
+            check("Manual CONNECT queues pickup for saved master and legacy tempo before the first packet",
+                  !manual.wantsReconnect(device.identifier)&&events.size()==2
+                  &&events[0].kind=="pickup"&&events[1].kind=="pickup");
+            if(auto* input=manual.findPort(device.identifier)){
+                input->enqueue({1,0,20,40});
+                input->enqueue({2,0,0,4000});
+                input->enqueue({1,0,20,32});
+                input->enqueue({2,0,0,3000});
+                manual.drain();
+            }
+            check("Manual pickup leaves live values alone at the crossing, then follows both axes",
+                  events.size()==6&&events[2].kind=="pickup-complete"&&events[3].kind=="pickup-complete"
+                  &&events[4].kind=="abs"&&std::abs(events[4].value-32./127)<.001
+                  &&events[5].kind=="abs"&&std::abs(events[5].value-3000./16383)<.001);
+            manual.router.emit={};
+        }
+        MidiBinding cue;
+        cue.target="d0@cdj-3000x:cue";
+        cue.source={0,0,6,0};
+        cue.inputId=controller.identifier;
+        cue.fixedDeck=true;
+        panel.router.bind(cue);
+        MidiBinding level;
+        level.target="mx@djm-a9:ch0.fader";
+        level.source={1,0,20,0};
+        level.inputId=controller.identifier;
+        level.mode="absolute";
+        panel.router.bind(level);
+        auto master=level;
+        master.target="control:master.gain";
+        master.source.number=21;
+        panel.router.bind(master);
+#if defined(SYZYGY_SOURCE_ONLY)
+        auto crossfader=level;
+        crossfader.target="mx@djm-a9:xf.pos";
+        crossfader.source.number=22;
+        panel.router.bind(crossfader);
+#endif
+        panel.router.layered=true;
+        panel.router.layers={0,1};
+        panel.router.switchBank("left");
+        auto& bankedLevel=booth.channels[2].fader;
+        bankedLevel.setValue(.5,juce::dontSendNotification);
+        int openAttempts=0;
+        bool availableToOpen=true;
+        const auto open=[&](const juce::MidiDeviceInfo& info){
+            ++openAttempts;
+            if(!availableToOpen)return false;
+            panel.ports.push_back(std::make_unique<MidiPanel::InputPort>(panel,info.identifier));
+            return true;
+        };
+        panel.reconnectInputs.add(controller);
+        panel.reconcileInputs({controller},open);
+        panel.reconcileInputs({controller},open);
+        auto* port=panel.findPort(controller.identifier);
+        check("Polling a connected input never opens another handle",port&&openAttempts==1);
+        MidiBinding savedCdj;
+        savedCdj.target="d3@cdj-3000x:play";
+        savedCdj.source={0,0,99,0};
+        savedCdj.inputId=controller.identifier;
+        savedCdj.fixedDeck=true;
+        panel.router.bind(savedCdj);
+        panel.refreshTable();
+        check("Connected input shows all fixed decks for its selected port",
+              panel.inputRoute.getText()=="Connected  |  CDJ decks A, D");
+        if(port){port->enqueue({1,0,20,110});panel.drain();}
+        check("Banked level waits for pickup before unplug",bankedLevel.getValue()==.5);
+        if(port){port->enqueue({0,0,6,127});panel.drain();}
+        const bool wasHeld=a.cueHeld;
+        panel.reconcileInputs({},open);
+        check("Unplug releases held CUE and leaves a cancelable reconnect",
+              wasHeld&&!a.cueHeld&&!a.playing&&panel.isTimerRunning()&&panel.ports.empty()
+              &&panel.wantsReconnect(controller.identifier)&&panel.connect.getButtonText()=="CANCEL RECONNECT");
+        check("Missing input shows its deck as saved while waiting to reconnect",
+              panel.inputRoute.getText()=="Waiting to reconnect  |  Saved CDJ decks A, D");
+        panel.reconcileInputs({sameName},open);
+        panel.device.setSelectedId(1,juce::dontSendNotification);
+        panel.device.onChange();
+        check("Identically named input shows its own disconnected state",panel.inputRoute.getText()=="Disconnected");
+        panel.device.setSelectedId(2,juce::dontSendNotification);
+        panel.device.onChange();
+        check("Another device with the same name cannot receive the mappings",
+              panel.ports.empty()&&openAttempts==1);
+        panel.status.setText("Mapping another input",juce::dontSendNotification);
+        panel.reconcileInputs({sameName},open);
+        check("Unchanged reconnect status leaves another input's feedback visible",
+              panel.status.getText()=="Mapping another input");
+        availableToOpen=false;
+        panel.reconcileInputs({controller},open);
+        check("Temporarily busy input remains pending",panel.ports.empty()&&openAttempts==2);
+        availableToOpen=true;
+        panel.reconcileInputs({controller},open);
+        port=panel.findPort(controller.identifier);
+        check("Returning input reopens exactly once with clean held state",
+              port&&openAttempts==3&&!a.cueHeld&&!a.playing);
+        check("Returning input shows the active saved CDJ route",
+              panel.inputRoute.getText()=="Connected  |  CDJ decks A, D");
+        if(port){port->enqueue({1,0,20,15});panel.drain();}
+        check("Reconnected input keeps pending pickup without using its old position",bankedLevel.getValue()==.5);
+        if(port){port->enqueue({1,0,20,90});panel.drain();}
+        check("Crossing the level after reconnect takes ownership without a jump",bankedLevel.getValue()==.5);
+        if(port){port->enqueue({1,0,20,100});panel.drain();}
+        check("Reconnected input controls the level after pickup",std::abs(bankedLevel.getValue()-100./127)<.001);
+        if(port){port->enqueue({0,0,6,127});panel.drain();}
+        check("The saved mapping works on the reconnected port",a.cueHeld&&a.playing);
+        panel.reconcileInputs({},open);
+        bankedLevel.setValue(.6,juce::dontSendNotification);
+        const auto masterAtHalf=booth.master.getMinimum()
+            + .5*(booth.master.getMaximum()-booth.master.getMinimum());
+        booth.master.setValue(masterAtHalf,juce::dontSendNotification);
+        const auto liveMaster=booth.master.getValue();
+#if defined(SYZYGY_SOURCE_ONLY)
+        booth.crossfader.position.setValue(.5,juce::dontSendNotification);
+#endif
+        panel.reconcileInputs({controller},open);
+        const auto sendReturning=[&](int number,int value){
+            if(auto* input=panel.findPort(controller.identifier)){
+                input->enqueue({1,0,number,value});
+                panel.drain();
+            }
+        };
+        sendReturning(20,127);
+        check("Reconnecting an acquired channel fader keeps the live level",
+              std::abs(bankedLevel.getValue()-.6)<.001);
+        sendReturning(20,64);
+        check("Reacquiring an established channel fader does not jump at the crossing",
+              std::abs(bankedLevel.getValue()-.6)<.001);
+        sendReturning(20,57);
+        check("Acquired channel fader follows the next hardware value",
+              std::abs(bankedLevel.getValue()-57./127)<.001);
+        sendReturning(21,127);
+        check("First returning master level leaves the live setting alone",
+              booth.master.getValue()==liveMaster);
+        sendReturning(21,20);
+        check("Master level holds through the pickup crossing",booth.master.getValue()==liveMaster);
+        sendReturning(21,10);
+        const auto expectedMaster=booth.master.getMinimum()
+            + (10./127)*(booth.master.getMaximum()-booth.master.getMinimum());
+        check("Master level follows hardware after pickup",
+              std::abs(booth.master.getValue()-expectedMaster)<.001);
+#if defined(SYZYGY_SOURCE_ONLY)
+        sendReturning(22,127);
+        check("First returning crossfader value leaves the live setting alone",
+              booth.crossfader.position.getValue()==.5);
+        sendReturning(22,20);
+        check("Crossfader holds through the pickup crossing",booth.crossfader.position.getValue()==.5);
+        sendReturning(22,10);
+        check("Crossfader follows hardware after pickup",
+              std::abs(booth.crossfader.position.getValue()-10./127)<.001);
+#endif
+        panel.reconcileInputs({},open);
+        panel.forgetInput(controller.identifier);
+        panel.reconcileInputs({controller},open);
+        check("Cancel stops polling and prevents the returning input from reopening",
+              !panel.isTimerRunning()&&panel.ports.empty()&&openAttempts==4&&!a.cueHeld);
+
+        panel.legacyPort=controller.identifier;
+        panel.reconnectInputs={controller,sameName,controller,{"Unstable","Unstable"}};
+        panel.rememberInputs.setToggleState(true,juce::dontSendNotification);
+        panel.saveRememberedInputs();
+        {
+            MidiPanel restarted;
+            juce::StringArray reopened;
+            const auto reopen=[&](const juce::MidiDeviceInfo& info){
+                reopened.add(info.identifier);
+                restarted.ports.push_back(std::make_unique<MidiPanel::InputPort>(restarted,info.identifier));
+                return true;
+            };
+            check("A fresh panel restores only distinct stable inputs and the legacy route",
+                  restarted.rememberInputs.getToggleState()&&restarted.reconnectInputs.size()==2
+                  &&restarted.legacyPort==controller.identifier&&restarted.ports.empty());
+            restarted.reconcileInputs({sameName},reopen);
+            check("Opening the second player first leaves legacy mappings with the missing first player",
+                  reopened.size()==1&&reopened[0]==sameName.identifier&&restarted.legacyPort==controller.identifier);
+            restarted.reconcileInputs({sameName,controller},reopen);
+            check("Both players reopen once even when the driver lists them in reverse",
+                  reopened.size()==2&&reopened[1]==controller.identifier);
+            restarted.forgetInput(controller.identifier);
+            restarted.persistRememberedInputs();
+        }
+        {
+            MidiPanel restarted;
+            check("Disconnect removes just that device from the next launch",
+                  restarted.reconnectInputs.size()==1&&restarted.wantsReconnect(sameName.identifier)
+                  &&!restarted.wantsReconnect(controller.identifier));
+            restarted.rememberInputs.setToggleState(false,juce::dontSendNotification);
+            restarted.saveRememberedInputs();
+        }
+        {
+            MidiPanel restarted;
+            check("Disabling startup reconnect clears the saved devices and keeps polling off",
+                  !restarted.rememberInputs.getToggleState()&&restarted.reconnectInputs.isEmpty()
+                  &&restarted.legacyPort.isEmpty()&&!restarted.isTimerRunning());
+        }
+       #endif
+        {
+            std::vector<MidiRouter::Event> events;
+            MidiPanel edits;
+            edits.router.load(object({{"schemaVersion",1},{"profile",object({
+                {"name","Profile edit fixture"},{"deckRouting","fixed"},{"bindings",juce::Array<juce::var>{}}
+            })}}));
+            edits.name.setText(edits.router.name,false);
+            edits.layered.setToggleState(false,juce::dontSendNotification);
+            const auto editFile=MidiPanel::profileDirectory().getChildFile("profile-edit-test.json");
+            edits.profileFile=editFile;
+            const auto addCue=[&](const char* input,const char* target){
+                MidiBinding cue;
+                cue.inputId=input;
+                cue.target=target;
+                cue.source={0,0,6,0};
+                edits.router.bind(cue);
+            };
+            addCue("edit-left","d0@cdj-3000x:cue");
+            addCue("edit-right","d1@cdj-3000x:cue");
+            auto baseline=edits.router.save();
+            edits.saveProfile(baseline);
+            const auto bytesBeforeEdits=editFile.loadFileAsString();
+            const auto failPath=editFile.getChildFile("blocked.json");
+            edits.router.emit=[&](const auto& event){events.push_back(event);};
+            const auto holdBoth=[&]{
+                edits.router.accept({0,0,6,127},"edit-left",false);
+                edits.router.accept({0,0,6,127},"edit-right",false);
+                events.clear();
+            };
+            holdBoth();
+            edits.refreshTable();
+            edits.table.selectRow(0);
+            edits.profileFile=failPath;
+            edits.remove.onClick();
+            const bool removeKeptLive=edits.router.bindings.size()==2&&events.empty();
+            check("A failed mapping removal preserves both held actions and the saved profile",
+                  removeKeptLive&&editFile.loadFileAsString()==bytesBeforeEdits
+                  &&edits.status.getText().contains("Could not create MIDI profile folder"));
+            if(!removeKeptLive){
+                edits.router.load(baseline);
+                holdBoth();
+                edits.refreshTable();
+                edits.table.selectRow(0);
+            }
+            edits.profileFile=editFile;
+            edits.remove.onClick();
+            MidiRouter reloaded;
+            reloaded.load(readJson(editFile));
+            check("A saved removal releases only its own CUE",
+                  edits.router.bindings.size()==1&&reloaded.bindings.size()==1
+                  &&reloaded.bindings[0].inputId=="edit-right"&&events.size()==1
+                  &&events[0].target=="d0@cdj-3000x:cue"&&events[0].kind=="up");
+
+            const auto bytesAfterRemoval=editFile.loadFileAsString();
+            edits.profileFile=failPath;
+            edits.name.setText("Unwritable rename",false);
+            edits.name.onReturnKey();
+            check("A failed rename restores the saved profile name",
+                  edits.router.name=="Profile edit fixture"&&edits.name.getText()==edits.router.name
+                  &&editFile.loadFileAsString()==bytesAfterRemoval
+                  &&edits.status.getText().contains("Could not create MIDI profile folder"));
+            events.clear();
+            edits.layered.setToggleState(true,juce::dontSendNotification);
+            edits.layered.onClick();
+            check("A failed bank setting preserves the active route and held CUE",
+                  !edits.router.layered&&!edits.layered.getToggleState()&&events.empty()
+                  &&editFile.loadFileAsString()==bytesAfterRemoval
+                  &&edits.status.getText().contains("Could not create MIDI profile folder"));
+            events.clear();
+            edits.router.accept({0,0,6,0},"edit-right",false);
+            check("The remaining CUE receives its physical release after a failed edit",
+                  events.size()==1&&events[0].target=="d1@cdj-3000x:cue"&&events[0].kind=="up");
+            edits.profileFile=editFile;
+            edits.name.setText("Saved rename",false);
+            edits.name.onReturnKey();
+            edits.layered.setToggleState(true,juce::dontSendNotification);
+            edits.layered.onClick();
+            reloaded.load(readJson(editFile));
+            check("Retrying profile name and bank setting persists both changes",
+                  reloaded.name=="Saved rename"&&reloaded.layered&&reloaded.bindings.size()==1
+                  &&edits.router.name==reloaded.name&&edits.router.layered);
+        }
         return object({{"status",passed?"PASS":"FAIL"},{"checks",checks},{"capture",report},{"audioDeviceOpened",false},{"midiDeviceOpened",false}});
     }
 };

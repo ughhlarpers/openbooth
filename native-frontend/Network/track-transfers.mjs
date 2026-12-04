@@ -6,6 +6,7 @@ import {createHash,randomBytes} from 'node:crypto';
 const HASH=/^[a-f0-9]{64}$/,PEER=/^[a-z0-9]{4,16}$/;
 const EXT=new Set(['.wav','.mp3','.flac','.aif','.aiff','.ogg']);
 const CHUNK=65536,WINDOW=4*CHUNK,MAX_AUDIO=512*1024*1024,MAX_ANALYSIS=16*1024*1024;
+const PROGRESS_INTERVAL_MS=250;
 const MAGIC=Buffer.from('SYT1');
 const keyOf=m=>`${m.identity}:${m.analysisHash}`;
 const validKey=m=>HASH.test(m?.identity)&&HASH.test(m?.analysisHash);
@@ -51,26 +52,36 @@ export class TrackTransfers {
     for(const [id,s]of this.sending)if(!next.has(s.peer))this.task(this.stopSend(id));
     for(const [key,d]of this.downloads)if(!next.has(d.peer))this.task(this.failDownload(key,'Peer disconnected',false));
     for(const key of this.offers.keys())if(!next.has(key.split(':')[0]))this.offers.delete(key);
-    for(const peer of added){for(const item of this.registered.values())this.offer(peer,item);for(const item of this.completed.values())this.offer(peer,item);for(const wanted of this.wanted.values())if(wanted.peer===peer)this.control(peer,{t:'track-query',identity:wanted.identity,analysisHash:wanted.analysisHash});}
+    for(const peer of added){for(const item of this.registered.values())this.offer(peer,item);for(const item of this.completed.values())this.offer(peer,item);for(const wanted of this.wanted.values())if(wanted.peer===peer||wanted.discover)this.query(peer,wanted);}
+    for(const [key,wanted] of this.wanted)if(wanted.discover)this.task(this.begin(key));
   }
-  request({peer,identity,analysisHash}){
+  query(peer,{identity,analysisHash}){this.control(peer,{t:'track-query',identity,analysisHash});}
+  request({peer,identity,analysisHash,discover=false}){
     if(this.closed||!PEER.test(peer)||!validKey({identity,analysisHash}))throw Error('Invalid track request');
     const key=keyOf({identity,analysisHash});if(this.wanted.size>=16&&!this.wanted.has(key))throw Error('Too many requested tracks');
-    this.wanted.set(key,{peer,identity,analysisHash});
+    const wanted={peer,identity,analysisHash,discover:discover===true};
+    this.wanted.set(key,wanted);
     if(this.completed.has(key)){this.ready(this.completed.get(key),true);return;}
-    this.control(peer,{t:'track-query',identity,analysisHash});this.task(this.begin(key));
+    const active=this.downloads.get(key);
+    if(active&&wanted.discover)active.requestedFrom=peer;
+    for(const source of wanted.discover?this.peers:[peer])this.query(source,wanted);
+    this.task(this.begin(key));
   }
-  async retry({peer,identity,analysisHash}){
+  async retry({peer,identity,analysisHash,discover=false}){
     if(this.closed||!PEER.test(peer)||!validKey({identity,analysisHash}))throw Error('Invalid track retry');
     // Release must finish before request can observe completed/cache state.
     await this.release({identity,analysisHash});if(this.closed)return;
-    this.request({peer,identity,analysisHash});
+    this.request({peer,identity,analysisHash,discover});
   }
   async begin(key){
     if(this.closed||this.downloads.has(key)||this.completed.has(key))return;
-    const wanted=this.wanted.get(key);if(!wanted)return;const offer=this.offers.get(`${wanted.peer}:${key}`);if(!offer)return;
+    const wanted=this.wanted.get(key);if(!wanted)return;
+    const hasOffer=peer=>this.peers.has(peer)&&this.offers.has(`${peer}:${key}`);
+    const peer=hasOffer(wanted.peer)?wanted.peer:wanted.discover?[...this.peers].find(hasOffer):undefined;
+    if(!peer)return;
+    const offer=this.offers.get(`${peer}:${key}`);
     if(this.downloads.size>=4){this.emit({t:'track-error',operation:'receive',from:wanted.peer,identity:wanted.identity,analysisHash:wanted.analysisHash,message:'Too many simultaneous track downloads'});return;}
-    const d={peer:wanted.peer,manifest:offer,parts:new Map(),directory:'',closed:false,started:performance.now()};this.downloads.set(key,d);
+    const d={peer,requestedFrom:wanted.peer,manifest:offer,parts:new Map(),directory:'',closed:false,started:performance.now(),progressAt:-Infinity,percent:0};this.downloads.set(key,d);
     try{
       d.directory=await fs.mkdtemp(path.join(this.directory,'bundle-'));
       if(d.closed||this.closed){await fs.rm(d.directory,{recursive:true,force:true});return;}
@@ -88,7 +99,7 @@ export class TrackTransfers {
         if(d.closed||this.closed){await s.handle.close();await fs.rm(s.partial,{force:true});return;}
         this.receiving.set(id,s);d.parts.set(kind,s);this.control(d.peer,{t:'track-read',v:1,id,kind,identity:offer.identity,analysisHash:offer.analysisHash});
       }this.arm();
-    }catch(e){await this.failDownload(key,e.message);}
+    }catch(e){if(this.downloads.get(key)===d)await this.failDownload(key,e.message);}
   }
   message(peer,m){
     if(typeof m?.t!=='string'||!m.t.startsWith('track-'))return false;
@@ -98,7 +109,8 @@ export class TrackTransfers {
       const manifest={identity:m.identity,analysisHash:m.analysisHash,size:m.size,analysisSize:m.analysisSize,extension:m.extension},key=keyOf(manifest),offerKey=`${peer}:${key}`;
       if(!this.offers.has(offerKey)&&this.offers.size>=128)return true;
       const previous=this.offers.get(offerKey);if(previous&&!sameManifest(previous,manifest))return true;
-      this.offers.set(offerKey,manifest);this.emit({t:'track-offer',from:peer,...manifest});if(this.wanted.get(key)?.peer===peer)this.task(this.begin(key));
+      this.offers.set(offerKey,manifest);this.emit({t:'track-offer',from:peer,...manifest});
+      const wanted=this.wanted.get(key);if(wanted&&(wanted.peer===peer||wanted.discover))this.task(this.begin(key));
     }else if(m.t==='track-query'&&validKey(m)){
       const item=this.registered.get(keyOf(m))??this.completed.get(keyOf(m));if(item)this.offer(peer,item);
     }else if(m.t==='track-read')this.task(this.startSend(peer,m));
@@ -151,27 +163,44 @@ export class TrackTransfers {
   }
   writeChunk(s,bytes){
     const {id,peer}=s;
+    const attempt=this.downloads.get(s.key);
     s.queue=s.queue.then(async()=>{
       if(s.closed||this.closed)return;let at=0;
       while(at<bytes.length){const {bytesWritten}=await s.handle.write(bytes,at,bytes.length-at,s.written+at);if(!bytesWritten)throw Error('Cannot write temporary track');at+=bytesWritten;}
       if(s.closed||this.closed)return;s.hash.update(bytes);s.written+=bytes.length;this.receivedBytes+=bytes.length;s.queuedBytes-=bytes.length;--s.queuedPackets;s.last=performance.now();
+      this.reportProgress(attempt,s.last);
       if(s.written===s.size){
         if(s.hash.digest('hex')!==s.expected)throw Error('Track checksum mismatch');
         await s.handle.close();s.handle=null;await fs.rename(s.partial,s.file);s.done=true;this.receiving.delete(id);
-        const d=this.downloads.get(s.key);if(d&&!d.closed&&d.parts.size===2&&[...d.parts.values()].every(p=>p.done)){
-          const item={manifest:d.manifest,source:d.parts.get('audio').file,analysis:d.parts.get('analysis').file,directory:d.directory,elapsedMs:performance.now()-d.started,reusedAudio:!!d.reusedAudio};
+        // A cancelled attempt can still finish a pending disk operation after
+        // reconnect. Only the attempt that queued the write can publish it.
+        if(s.closed||this.closed||this.downloads.get(s.key)!==attempt)return;
+        if(attempt.parts.size===2&&[...attempt.parts.values()].every(p=>p.done)){
+          const item={manifest:attempt.manifest,from:attempt.peer,source:attempt.parts.get('audio').file,analysis:attempt.parts.get('analysis').file,directory:attempt.directory,elapsedMs:performance.now()-attempt.started,reusedAudio:!!attempt.reusedAudio};
           this.completed.set(s.key,item);this.downloads.delete(s.key);this.ready(item,false);
         }
       }this.control(peer,{t:'track-ack',id,offset:s.written});this.disarm();
-    }).catch(e=>{this.task(this.failDownload(s.key,e.message));});
+    }).catch(e=>{if(this.downloads.get(s.key)===attempt)this.task(this.failDownload(s.key,e.message));});
   }
-  ready(item,cached){this.emit({t:'track-ready',...item.manifest,source:item.source,analysis:item.analysis,cached,reusedAudio:!!item.reusedAudio,elapsedMs:cached?0:item.elapsedMs,receivedBytes:this.receivedBytes,sentBytes:this.sentBytes,highWaterBytes:this.highWaterBytes});}
+  reportProgress(attempt,now){
+    if(now-attempt.progressAt<PROGRESS_INTERVAL_MS)return;
+    const {identity,analysisHash,size,analysisSize}=attempt.manifest;
+    const audio=attempt.reusedAudio?size:attempt.parts.get('audio')?.written??0;
+    const analysis=attempt.parts.get('analysis')?.written??0;
+    // This is a local worker event. Readiness still requires both hashes.
+    const percent=Math.min(99,Math.floor(100*(audio+analysis)/(size+analysisSize)));
+    if(percent<=attempt.percent)return;
+    attempt.percent=percent;
+    attempt.progressAt=now;
+    this.emit({t:'track-progress',from:attempt.peer,requestedFrom:attempt.requestedFrom,identity,analysisHash,percent});
+  }
+  ready(item,cached){this.emit({t:'track-ready',...item.manifest,from:item.from,source:item.source,analysis:item.analysis,cached,reusedAudio:!!item.reusedAudio,elapsedMs:cached?0:item.elapsedMs,receivedBytes:this.receivedBytes,sentBytes:this.sentBytes,highWaterBytes:this.highWaterBytes});}
   async stopSend(id){const s=this.sending.get(id);if(!s)return;s.closed=true;this.sending.delete(id);clearTimeout(s.paceTimer);s.paceResolve?.();s.paceTimer=s.paceResolve=null;this.disarm();if(s.handle){await s.handle.close().catch(()=>{});s.handle=null;}}
   async failDownload(key,message,report=true){
     const d=this.downloads.get(key);if(!d)return;d.closed=true;this.downloads.delete(key);
     for(const s of d.parts.values()){s.closed=true;s.held?.clear();if(s.id){this.receiving.delete(s.id);this.control(s.peer,{t:'track-cancel',id:s.id});}}
     await Promise.allSettled([...d.parts.values()].map(async s=>{await s.queue;if(s.handle){await s.handle.close().catch(()=>{});s.handle=null;}}));
-    if(d.directory)await fs.rm(d.directory,{recursive:true,force:true});if(report&&!this.closed)this.emit({t:'track-error',operation:'receive',from:d.peer,identity:d.manifest.identity,analysisHash:d.manifest.analysisHash,message});this.disarm();
+    if(d.directory)await fs.rm(d.directory,{recursive:true,force:true});if(report&&!this.closed&&!this.downloads.has(key)&&!this.completed.has(key))this.emit({t:'track-error',operation:'receive',from:d.peer,requestedFrom:d.requestedFrom,identity:d.manifest.identity,analysisHash:d.manifest.analysisHash,message});this.disarm();
   }
   async release({identity,analysisHash}){
     if(!validKey({identity,analysisHash}))throw Error('Invalid track release');const key=keyOf({identity,analysisHash});this.wanted.delete(key);this.registered.delete(key);await this.failDownload(key,'Released',false);

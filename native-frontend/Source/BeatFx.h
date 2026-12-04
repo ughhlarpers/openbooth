@@ -6,7 +6,23 @@
 namespace syzygy {
 // UI/state only. The preserved Rust graph renders every effect.
 class EffectChoice final : public juce::ComboBox {
+    double encoderRemainder=0;
 public:
+    void resetEncoder(){encoderRemainder=0;}
+    void setSelectedId(int id,juce::NotificationType notification=juce::sendNotificationAsync){
+        resetEncoder();
+        juce::ComboBox::setSelectedId(id,notification);
+    }
+    void stepEncoder(double delta){
+        if(!std::isfinite(delta))return;
+        const int current=getSelectedId();
+        const double travel=juce::jlimit(1.-current,static_cast<double>(getNumItems()-current),encoderRemainder+delta);
+        const auto steps=static_cast<int>(travel);
+        const int next=current+steps;
+        if(next!=current)setSelectedId(next,juce::sendNotificationSync);
+        // A room can reject the requested selection while applying its snapshot.
+        encoderRemainder=getSelectedId()==next?travel-steps:0.;
+    }
     void step(float delta){if(delta!=0)setSelectedId(juce::jlimit(1,17,getSelectedId()+(delta>0?1:-1)),juce::sendNotificationSync);}
     void mouseWheelMove(const juce::MouseEvent&,const juce::MouseWheelDetails& wheel) override {step(wheel.deltaY);}
 };
@@ -42,7 +58,8 @@ public:
         tap.onClick=[this,notify]{const auto now=juce::Time::getMillisecondCounterHiRes();const auto delta=now-lastTap;lastTap=now;
             if(delta<150||delta>3000){taps.clear();return;}taps.push_back(delta);if(taps.size()>7)taps.erase(taps.begin());
             auto sorted=taps;std::sort(sorted.begin(),sorted.end());automatic.setToggleState(false,juce::dontSendNotification);bpm.setEnabled(true);manualBpm=juce::jlimit(20.,400.,60000/sorted[sorted.size()/2]);bpm.setValue(manualBpm,juce::dontSendNotification);notify();};
-        effect.onChange=beats.onChange=source.onChange=notify;time.onValueChange=depth.onValueChange=notify;bpm.onValueChange=[this,notify]{if(!automatic.getToggleState())manualBpm=bpm.getValue();notify();};
+        effect.onChange=[this,notify]{effect.resetEncoder();notify();};
+        beats.onChange=source.onChange=notify;time.onValueChange=depth.onValueChange=notify;bpm.onValueChange=[this,notify]{if(!automatic.getToggleState())manualBpm=bpm.getValue();notify();};
         earlier.onClick=[this]{beats.setSelectedId(juce::jmax(1,beats.getSelectedId()-1),juce::sendNotificationSync);};
         later.onClick=[this]{beats.setSelectedId(juce::jmin(12,beats.getSelectedId()+1),juce::sendNotificationSync);};
         for(size_t i=0;i<assign.size();++i){auto& b=assign[i];addAndMakeVisible(b);b.setButtonText(i==4?"MASTER":juce::String::charToString(static_cast<juce::juce_wchar>('A'+i)));b.setClickingTogglesState(true);
@@ -74,9 +91,47 @@ public:
     double effectiveBpm()const{return automatic.getToggleState()?automaticBpm:bpm.getValue();}
     void updateTempo(double value){automaticBpm=value;if(automatic.getToggleState())bpm.setValue(value,juce::dontSendNotification);}
     void paint(juce::Graphics& g)override{g.setColour(juce::Colour(0xff191b1e));g.fillRoundedRectangle(getLocalBounds().toFloat(),5);}
-    void resized()override{auto r=getLocalBounds().reduced(6);auto row=r.removeFromTop(28);title.setBounds(row.removeFromLeft(75));effect.setBounds(row.removeFromLeft(160).reduced(2));on.setBounds(row.removeFromLeft(65).reduced(2));
-        for(auto& b:assign)b.setBounds(row.removeFromLeft(58).reduced(2));for(auto& b:frequency)b.setBounds(row.removeFromLeft(50).reduced(2));
-        auto knobs=row.removeFromRight(168);const int knobHeight=getWidth()>=1250?60:28;timeLabel.setBounds(knobs.removeFromLeft(42));time.setBounds(knobs.removeFromLeft(38).withHeight(knobHeight));depthLabel.setBounds(knobs.removeFromLeft(50));depth.setBounds(knobs.removeFromLeft(38).withHeight(knobHeight));
-        row=r.removeFromTop(28);source.setBounds(row.removeFromLeft(120).reduced(2));automatic.setBounds(row.removeFromLeft(60).reduced(2));bpm.setBounds(row.removeFromLeft(105).reduced(2));tap.setBounds(row.removeFromLeft(55).reduced(2));earlier.setBounds(row.removeFromLeft(32).reduced(2));beats.setBounds(row.removeFromLeft(125).reduced(2));later.setBounds(row.removeFromLeft(32).reduced(2));color.setBounds(row.reduced(4,0));}
+    static int preferredHeight(int width,bool libraryShowing){return width<1000&&!libraryShowing?100:72;}
+    void resized()override{
+        const bool threeRows=getHeight()>=96;
+        constexpr int rowHeight=28,knobWidth=168,tempoWidth=529,colorWidth=472;
+        auto remaining=getLocalBounds().reduced(6);
+        auto top=remaining.removeFromTop(rowHeight);
+        auto bottom=remaining.removeFromTop(rowHeight);
+        const auto fit=[](int available,int wanted){return juce::jlimit(0.,1.,static_cast<double>(available)/wanted);};
+        const auto take=[](juce::Rectangle<int>& row,int width,double scale){
+            return row.removeFromLeft(static_cast<int>(width*scale));
+        };
+        const int topKnobs=threeRows?0:juce::jmin(knobWidth,top.getWidth()*knobWidth/(740+knobWidth));
+        auto knobs=top.removeFromRight(topKnobs);
+        const double topScale=fit(top.getWidth(),740);
+        title.setBounds(take(top,75,topScale));
+        effect.setBounds(take(top,160,topScale).reduced(2));
+        on.setBounds(take(top,65,topScale).reduced(2));
+        for(auto& button:assign)button.setBounds(take(top,58,topScale).reduced(2));
+        for(auto& button:frequency)button.setBounds(take(top,50,topScale).reduced(2));
+
+        const int colorSpace=threeRows?0:juce::jmin(colorWidth,bottom.getWidth()*colorWidth/(tempoWidth+colorWidth));
+        const double bottomScale=fit(bottom.getWidth()-colorSpace,tempoWidth+(threeRows?knobWidth:0));
+        source.setBounds(take(bottom,120,bottomScale).reduced(2));
+        automatic.setBounds(take(bottom,60,bottomScale).reduced(2));
+        bpm.setBounds(take(bottom,105,bottomScale).reduced(2));
+        tap.setBounds(take(bottom,55,bottomScale).reduced(2));
+        earlier.setBounds(take(bottom,32,bottomScale).reduced(2));
+        beats.setBounds(take(bottom,125,bottomScale).reduced(2));
+        later.setBounds(take(bottom,32,bottomScale).reduced(2));
+
+        if(threeRows)knobs=bottom;
+        const auto knobScale=threeRows?bottomScale:fit(knobs.getWidth(),knobWidth);
+        const int knobHeight=getWidth()>=1250?60:rowHeight;
+        const float labelHeight=knobScale<.85?10.f:14.f;
+        timeLabel.setFont(juce::FontOptions(labelHeight));
+        depthLabel.setFont(juce::FontOptions(labelHeight));
+        timeLabel.setBounds(take(knobs,42,knobScale));
+        time.setBounds(take(knobs,38,knobScale).withHeight(knobHeight));
+        depthLabel.setBounds(take(knobs,50,knobScale));
+        depth.setBounds(take(knobs,38,knobScale).withHeight(knobHeight));
+        color.setBounds((threeRows?remaining.removeFromTop(rowHeight):bottom).reduced(4,0));
+    }
 };
 }

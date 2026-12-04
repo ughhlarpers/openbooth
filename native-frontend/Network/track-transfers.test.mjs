@@ -35,8 +35,19 @@ test('actual service transfers exact audio + authoritative analysis, cache hits 
   const h=await setup();try{
     const f=await fixture(h,'track');h.transfers[1].request({peer:'aaaa',...f.manifest});await wait(()=>ready(h,f.manifest));const r=ready(h,f.manifest);
     assert.deepEqual(await fs.readFile(r.source),f.audio);assert.deepEqual(await fs.readFile(r.analysis),f.analysis);assert.equal(r.cached,false);
+    const progress=h.events[1].filter(e=>e.t==='track-progress');
+    assert.ok(progress.length>0);
+    for(const [index,event] of progress.entries()){
+      assert.equal(event.from,'aaaa');
+      assert.equal(event.identity,f.manifest.identity);
+      assert.equal(event.analysisHash,f.manifest.analysisHash);
+      assert.ok(Number.isInteger(event.percent)&&event.percent>(progress[index-1]?.percent??0)&&event.percent<100);
+      assert.ok(h.events[1].indexOf(event)<h.events[1].indexOf(r));
+    }
+    assert.ok(!h.events[0].some(e=>e.t==='track-progress'||e.data?.t==='track-progress'));
     assert.equal(h.transfers[1].receivedBytes,f.audio.length+f.analysis.length);assert.ok(r.highWaterBytes<=8*65536&&r.highWaterBytes>0);
     const bytes=h.transfers[1].receivedBytes;h.transfers[1].request({peer:'aaaa',...f.manifest});await wait(()=>h.events[1].some(e=>e.t==='track-ready'&&e.cached));assert.equal(h.transfers[1].receivedBytes,bytes);
+    assert.equal(h.events[1].filter(e=>e.t==='track-progress').length,progress.length);
     await wait(()=>!h.transfers[0].sending.size);assert.equal(h.transfers[0].timer,null);assert.equal(h.transfers[1].timer,null);
     assert.ok(h.service.metrics().traffic.binaryRelayPayloadBytes>=bytes);await h.transfers[1].release(f.manifest);assert.deepEqual(await fs.readdir(h.transfers[1].directory),[]);
     assert.deepEqual(await fs.readFile(f.source),f.audio);assert.deepEqual(await fs.readFile(f.file),f.analysis);assert.ok(!h.events.flat().some(e=>e.t==='error'||e.t==='track-error'));
@@ -73,6 +84,63 @@ test('reconnect re-requests wanted data and close removes partial session files'
   }finally{await h.close();}
 });
 
+test('a cancelled download write cannot fail the replacement after reconnect',async()=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'SyzygyRetryRace-')),events=[];
+  const guest=await TrackTransfers.create({root,sendControl(){},sendBinary(){},emit:e=>events.push(e)});
+  let finishWrite,writeStarted;
+  const blocked=new Promise(resolve=>{finishWrite=resolve;});
+  const started=new Promise(resolve=>{writeStarted=resolve;});
+  const audio=Buffer.from('audio fixture'),analysis=Buffer.from('analysis fixture');
+  const manifest={identity:hash(audio),analysisHash:hash(analysis),size:audio.length,analysisSize:analysis.length,extension:'.wav'};
+  const key=manifest.identity+':'+manifest.analysisHash;
+  const offer={t:'track-offer',v:1,...manifest};
+  const sendPart=(part,bytes)=>{
+    const header=Buffer.alloc(20);
+    header.write('SYT1');
+    Buffer.from(part.id,'hex').copy(header,4);
+    guest.binary('aaaa',Buffer.concat([header,bytes]));
+  };
+  try{
+    guest.membership('joined',['aaaa']);
+    guest.message('aaaa',offer);
+    guest.request({peer:'aaaa',...manifest});
+    await wait(()=>guest.downloads.get(key)?.parts.size===2);
+    const old=guest.downloads.get(key);
+    const oldAudio=old.parts.get('audio');
+    oldAudio.handle.write=async()=>{
+      writeStarted();
+      await blocked;
+      throw Error('Late write failure from the cancelled download');
+    };
+    sendPart(oldAudio,audio);
+    await started;
+
+    guest.membership('reconnecting',[]);
+    guest.membership('joined',['aaaa']);
+    guest.message('aaaa',offer);
+    await wait(()=>guest.downloads.get(key)?.parts.size===2);
+    const replacement=guest.downloads.get(key);
+    assert.notEqual(replacement,old);
+    finishWrite();
+    await oldAudio.queue;
+    assert.equal(guest.downloads.get(key),replacement,'late failure must keep the replacement active');
+
+    sendPart(replacement.parts.get('audio'),audio);
+    sendPart(replacement.parts.get('analysis'),analysis);
+    await wait(()=>events.some(e=>e.t==='track-ready'));
+    const result=events.find(e=>e.t==='track-ready');
+    assert.deepEqual(await fs.readFile(result.source),audio);
+    assert.deepEqual(await fs.readFile(result.analysis),analysis);
+    await wait(async()=>!(await fs.readdir(guest.directory)).includes(path.basename(old.directory)));
+    assert.deepEqual(await fs.readdir(guest.directory),[path.basename(replacement.directory)]);
+    assert.ok(!events.some(e=>e.t==='track-error'));
+  }finally{
+    finishWrite();
+    await guest.close();
+    await fs.rmdir(root);
+  }
+});
+
 test('registration rejects mismatched identity and oversized/untrusted manifests',async()=>{
   const h=await setup();try{
     const f=await fixture(h,'limits',10000);await assert.rejects(h.transfers[0].register({source:f.source,analysis:f.file,identity:'0'.repeat(64)}),/Audio changed/);
@@ -96,6 +164,7 @@ test('closing during the first chunk removes partial files and prevents late rea
     h.clients[1].onBinary=(from,bytes)=>{const used=receive(from,bytes);if(!closing)closing=h.transfers[1].close();return used;};
     h.transfers[1].request({peer:'aaaa',...f.manifest});await wait(()=>!!closing);await h.transfers[1].close();await assert.rejects(fs.stat(folder),{code:'ENOENT'});await closing;
     assert.equal(ready(h,f.manifest),undefined);assert.equal(h.transfers[1].receiving.size,0);assert.equal(h.transfers[1].timer,null);assert.deepEqual(await fs.readFile(f.source),f.audio);
+    assert.ok(!h.events[1].some(e=>e.t==='track-progress'));
   }finally{await h.close();}
 });
 

@@ -7,8 +7,11 @@
 #include <optional>
 #include <array>
 namespace syzygy {
-struct MidiTarget {juce::String id,label;bool button=false,encoder=false,jog=false;};
+struct MidiTarget {juce::String id,label;bool button=false,encoder=false,jog=false,pickup=false;};
 inline std::vector<MidiTarget> midiTargets(){std::vector<MidiTarget> out;
+    const auto addPickup=[&out](juce::String id,juce::String label){
+        out.push_back({.id=std::move(id),.label=std::move(label),.pickup=true});
+    };
     for(int d=0;d<4;++d){const auto prefix="d"+juce::String(d)+"@cdj-3000x:";const auto label="Deck "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+d))+" / ";
         out.push_back({"midi:cdj-deck-"+juce::String(d),"CDJ player / Assign to deck "+juce::String::charToString(static_cast<juce::juce_wchar>('A'+d)),true});
         for(auto* key:{"play","cue","sync","master","temporeset","temporange","mastertempo","quantize","reloop","loopin","loopout","nudgeback","nudgefwd","jog/touch","jogmode/toggle","beatloop4","beatloop8","beatjumpl","beatjumpr","screen/view=grid","screen/grid=back","screen/grid=forward","screen/grid=reset"})out.push_back({prefix+key,label+key,true});
@@ -17,16 +20,38 @@ inline std::vector<MidiTarget> midiTargets(){std::vector<MidiTarget> out;
             out.push_back({prefix+"screen/jump="+size.argument,label+"Jump forward "+size.label,true});
             out.push_back({prefix+"screen/jump=-"+size.argument,label+"Jump back "+size.label,true});
         }
-        out.push_back({prefix+"tempo",label+"Pitch"});out.push_back({prefix+"jog",label+"Jog side / bend",false,false,true});out.push_back({prefix+"jogtop",label+"Jog top / scratch",false,false,true});
+        addPickup(prefix+"tempo",label+"Pitch");out.push_back({prefix+"jog",label+"Jog side / bend",false,false,true});out.push_back({prefix+"jogtop",label+"Jog top / scratch",false,false,true});
         for(int h=0;h<8;++h)out.push_back({prefix+"hotcue"+juce::String(h),label+"Hot cue "+juce::String(h+1),true});
-        for(auto* key:{"trim","eqHi","eqMid","eqLo","color","fader","cue"})out.push_back({"mx@djm-a9:ch"+juce::String(d)+"."+key,label+key,juce::String(key)=="cue"});
+        const auto channel="mx@djm-a9:ch"+juce::String(d)+".";
+        for(auto* key:{"trim","eqHi","eqMid","eqLo","color","fader"})addPickup(channel+key,label+key);
+        out.push_back({channel+"cue",label+"cue",true});
         out.push_back({"midi:d"+juce::String(d)+".cue-set",label+"Set main cue at playhead",true});
+        out.push_back({"midi:d"+juce::String(d)+".browse",label+"Browse library for this deck",true});
+        out.push_back({"midi:d"+juce::String(d)+".jump-size",label+"Beat jump length",false,true});
         for(auto* key:{"auto-loop","loop-half","loop-double","loop-size","quantize-division"})out.push_back({"midi:d"+juce::String(d)+"."+key,label+key,juce::String(key)!="loop-size"&&juce::String(key)!="quantize-division",juce::String(key)=="loop-size"||juce::String(key)=="quantize-division"});}
     for(auto* key:{"left","right","pair"})out.push_back({"midi:deck-"+juce::String(key),"Deck bank / "+juce::String(key),true});
-    out.push_back({"control:master.gain","Master level"});
-    for(auto* key:{"hpa.mix","hpa.level","fx.depth","fx.time","fx.select"})out.push_back({"mx@djm-a9:"+juce::String(key),key});
-    for(auto* key:{"fx.onoff","fx.beatl","fx.beatr","fx.tap","fx.autotap","fx.freqHi","fx.freqMid","fx.freqLow","fx.ch0","fx.ch1","fx.ch2","fx.ch3","fx.mst"})out.push_back({"mx@djm-a9:"+juce::String(key),key,true});
-    out.push_back({"mx@djm-a9:scfx.param","Color FX / Parameter"});for(const auto* name:{"space","dubecho","crush","sweep","noise","filter"})out.push_back({"mx@djm-a9:scfx."+juce::String(name),"Color FX / "+juce::String(name),true});
+    out.push_back({"midi:library.step","Library / Select track",false,true});
+    out.push_back({"midi:library.load","Library / Load selected track",true});
+    addPickup("control:master.gain","Master level");
+    addPickup("mx@djm-a9:hpa.mix","Headphones / Cue mix");
+    addPickup("mx@djm-a9:hpa.level","Headphones / Level");
+    addPickup("mx@djm-a9:fx.depth","Beat FX / Depth");
+    addPickup("mx@djm-a9:fx.time","Beat FX / Time");
+    out.push_back({"mx@djm-a9:fx.select","Beat FX / Select effect"});
+#if defined(SYZYGY_SOURCE_ONLY)
+    addPickup("mx@djm-a9:xf.pos","Crossfader");
+    out.push_back({"mx@djm-a9:xf.curve","Crossfader curve"});
+    for(int d=0;d<4;++d)out.push_back({"mx@djm-a9:ch"+juce::String(d)+".xfassign","Channel "+juce::String(d+1)+" crossfader route"});
+#endif
+    for(const auto& [key,label]:std::initializer_list<std::pair<const char*,const char*>>{
+        {"onoff","On or off"},{"beatl","Shorter beat"},{"beatr","Longer beat"},{"tap","Tap tempo"},
+        {"autotap","Auto tempo"},{"freqHi","High band"},{"freqMid","Mid band"},{"freqLow","Low band"},
+        {"ch0","Channel A"},{"ch1","Channel B"},{"ch2","Channel C"},{"ch3","Channel D"},{"mst","Master"}})
+        out.push_back({"mx@djm-a9:fx."+juce::String(key),"Beat FX / "+juce::String(label),true});
+    addPickup("mx@djm-a9:scfx.param","Color FX / Parameter");
+    for(const auto& [key,label]:std::initializer_list<std::pair<const char*,const char*>>{
+        {"space","Space"},{"dubecho","Dub Echo"},{"crush","Crush"},{"sweep","Sweep"},{"noise","Noise"},{"filter","Filter"}})
+        out.push_back({"mx@djm-a9:scfx."+juce::String(key),"Color FX / "+juce::String(label),true});
     for(int i=0;i<17;++i)out.push_back({"mx@djm-a9:fx.effect."+juce::String(i),"Beat FX / Select effect "+juce::String(i+1),true});
     for(int i=0;i<5;++i)out.push_back({"mx@djm-a9:fx.route."+juce::String(i),i==4?"Beat FX / Route to master":"Beat FX / Route to channel "+juce::String(i+1),true});
     return out;}
@@ -43,15 +68,32 @@ class MidiRouter {
     struct Held {juce::String target;std::optional<MidiPacket> modifier;};
     std::map<size_t,Held> held;
     // Physical presses survive cancellation of their routed action.
-    struct ButtonPress {size_t binding;int threshold;bool invert;};
+    struct ButtonPress {std::optional<size_t> binding;int threshold;bool invert;};
     using InputKey=std::pair<juce::String,juce::String>;
     std::map<InputKey,ButtonPress> physicalPresses;
     std::map<InputKey,int> values;
-    std::map<size_t,std::pair<int,int>> pairs;
+    struct ControlPair {
+        int coarse=-1,fine=-1;
+        bool awaitingFineForPickup=false;
+        bool complete() const {return coarse>=0&&fine>=0;}
+        int value() const {return (coarse<<7)|fine;}
+    };
+    std::map<size_t,ControlPair> pairs;
     std::map<size_t,bool> pressed;
-    std::map<size_t,int> positions;
+    std::map<size_t,int> positions; // jog positions and pickup, where -1 means no sample yet
     // Keep ownership through a deck reassignment so only affected gestures end.
     std::set<std::pair<size_t,juce::String>> activeJogTargets;
+
+    juce::String routeWithBank(const juce::String& value,const std::array<int,2>& bank)const{
+        if(!layered)return value;
+        for(int side=0;side<2;++side){
+            const auto from=juce::String(side),to=juce::String(bank[static_cast<size_t>(side)]);
+            if(value.startsWith("d"+from+"@"))return "d"+to+value.substring(2);
+            if(value.startsWith("midi:d"+from+"."))return "midi:d"+to+value.substring(7);
+            if(value.startsWith("mx@djm-a9:ch"+from+"."))return "mx@djm-a9:ch"+to+value.substring(13);
+        }
+        return value;
+    }
 
     static int assignedCdjDeck(const MidiBinding& binding){
         if(!binding.fixedDeck||binding.inputId.isEmpty()
@@ -61,11 +103,60 @@ class MidiRouter {
         return juce::isPositiveAndBelow(deck,4)?deck:-1;
     }
 
+    static bool belongsToInput(const MidiBinding& binding,const juce::String& inputId,bool legacyInput){
+        return binding.inputId.isEmpty()?legacyInput:binding.inputId==inputId;
+    }
+
+    static double normalizedAxisValue(const MidiBinding& binding,int raw,int maximum){
+        auto normalized=static_cast<double>(raw)/maximum;
+        if(binding.mode=="center-7bit")
+            normalized=raw<63?.5*raw/63.:raw>65?.5+.5*(raw-65)/62.:.5;
+        return binding.invert?1.-normalized:normalized;
+    }
+
+    bool armPickup(size_t index){
+        const auto& b=bindings[index];
+        if(b.mode!="absolute"&&b.mode!="cc14"&&b.mode!="center-7bit")return false;
+        const auto* control=target(b.target);
+        if(!control||!control->pickup)
+            return false;
+        positions[index]=-1;
+        return true;
+    }
+
+    bool consumePickup(size_t index,const MidiBinding& binding,const juce::String& target,int raw,int maximum){
+        const auto pending=positions.find(index);
+        if(pending==positions.end())return false;
+        if(!pickupPosition){
+            positions.erase(pending);
+            return false;
+        }
+        const auto destination=pickupPosition(target);
+        const auto distance=normalizedAxisValue(binding,raw,maximum)-destination;
+        const int previous=pending->second;
+        const bool crossed=previous>=0&&(normalizedAxisValue(binding,previous,maximum)-destination)*distance<=0.;
+        if(!crossed&&std::abs(distance)>.5/maximum){
+            pending->second=raw;
+            if(previous<0)output(target,"pickup");
+        }else{
+            positions.erase(pending);
+            output(target,"pickup-complete");
+        }
+        return true;
+    }
+
     template<class Predicate>
-    void releaseBindings(Predicate belongs){
+    void releaseBindings(Predicate belongs,bool keepPendingPickup=false){
         std::erase_if(pairs,[&](const auto& entry){return belongs(entry.first);});
         std::erase_if(pressed,[&](const auto& entry){return belongs(entry.first);});
-        std::erase_if(positions,[&](const auto& entry){return belongs(entry.first);});
+        for(auto it=positions.begin();it!=positions.end();){
+            if(!belongs(it->first)){++it;continue;}
+            if(keepPendingPickup&&bindings[it->first].mode!="jog-position14"){
+                // A missing input does not cancel pickup or supply a crossing sample.
+                it->second=-1;
+                ++it;
+            }else it=positions.erase(it);
+        }
         for(auto it=activeJogTargets.begin();it!=activeJogTargets.end();){
             if(!belongs(it->first)){++it;continue;}
             const auto targetId=it->second;
@@ -80,6 +171,15 @@ class MidiRouter {
         }
     }
 
+    template<class Map>
+    static void shiftRowsAfterRemoval(Map& rows,size_t removed){
+        for(auto it=rows.upper_bound(removed);it!=rows.end();){
+            auto row=rows.extract(it++);
+            --row.key();
+            rows.insert(std::move(row));
+        }
+    }
+
     void assignCdjDeck(const juce::String& inputId,int channel,int destination){
         const auto initiatingPlayer=[&](const MidiBinding& b){return b.inputId==inputId&&b.source.channel==channel;};
         const auto current=std::find_if(bindings.begin(),bindings.end(),[&](const auto& b){
@@ -91,55 +191,85 @@ class MidiRouter {
         const auto affected=[&](const MidiBinding& b){
             return assignedCdjDeck(b)>=0&&(initiatingPlayer(b)||assignedCdjDeck(b)==destination);
         };
-        // End held transport/jog on their previous decks. Keep physical button
-        // ownership so their pending releases cannot operate the new deck.
-        releaseBindings([&](size_t i){return affected(bindings[i]);});
-        for(auto& binding:bindings){
+        auto draft=profileDraft();
+        for(auto& binding:draft.bindings){
             if(!affected(binding))continue;
             const int next=initiatingPlayer(binding)?destination:oldDeck;
             binding.target="d"+juce::String(next)+binding.target.substring(2);
         }
+        if(persistDeckAssignment&&!persistDeckAssignment(draft.save()))return;
+
+        // Release gestures on their old decks only after the new routes are saved.
+        // Keep physical button ownership so pending releases cannot operate a new deck.
+        releaseBindings([&](size_t i){return affected(bindings[i]);});
+        bindings.swap(draft.bindings);
+        for(size_t i=0;i<bindings.size();++i)if(affected(draft.bindings[i]))armPickup(i);
         if(onCdjDeckAssigned)onCdjDeckAssigned(destination);
     }
 public:
     struct Event {juce::String target,kind;double value=0;};
     std::vector<MidiBinding> bindings;
+    std::set<int> cdjDecksForInput(const juce::String& input)const{
+        std::set<int> decks;
+        for(const auto& binding:bindings){
+            if(binding.inputId!=input)continue;
+            const int deck=assignedCdjDeck(binding);
+            if(deck>=0)decks.insert(deck);
+        }
+        return decks;
+    }
     bool layered=false;
     std::array<int,2> layers{0,1};
     juce::String name="My controller";
     std::function<void(const Event&)> emit;
+    std::function<bool(const juce::var&)> persistDeckAssignment;
     std::function<void(int)> onCdjDeckAssigned;
-    const MidiTarget* target(const juce::String& id)const{static const auto all=midiTargets();for(const auto& t:all)if(t.id==id)return &t;return nullptr;}
-    juce::String route(juce::String value)const{if(!layered)return value;for(int d=0;d<2;++d){const auto n=juce::String(d),r=juce::String(layers[static_cast<size_t>(d)]);
-        if(value.startsWith("d"+n+"@"))return "d"+r+value.substring(2);
-        if(value.startsWith("midi:d"+n+"."))return "midi:d"+r+value.substring(7);
-        if(value.startsWith("mx@djm-a9:ch"+n+"."))return "mx@djm-a9:ch"+r+value.substring(13);}
-        return value;}
+    std::function<double(const juce::String&)> pickupPosition;
+    static const MidiTarget* target(const juce::String& id){static const auto all=midiTargets();for(const auto& t:all)if(t.id==id)return &t;return nullptr;}
+    juce::String route(const juce::String& value)const{return routeWithBank(value,layers);}
     juce::String bindingTarget(const MidiBinding& binding)const{return binding.fixedDeck?binding.target:route(binding.target);}
     void output(const juce::String& targetId,const juce::String& kind,double value=0){if(emit)emit({targetId,kind,value});}
-    void releaseAll(bool keepModifierState=false){auto jogs=std::move(activeJogTargets);activeJogTargets.clear();for(const auto& jog:jogs)output(jog.second,"up");auto old=std::move(held);held.clear();for(const auto& [id,h]:old)output(h.target,"up");if(!keepModifierState){values.clear();physicalPresses.clear();}pairs.clear();pressed.clear();positions.clear();}
+    void releaseAll(){auto jogs=std::move(activeJogTargets);activeJogTargets.clear();for(const auto& jog:jogs)output(jog.second,"up");auto old=std::move(held);held.clear();for(const auto& [id,h]:old)output(h.target,"up");values.clear();physicalPresses.clear();pairs.clear();pressed.clear();positions.clear();}
+    void armInputPickup(const juce::String& inputId,bool legacyInput){
+        for(size_t i=0;i<bindings.size();++i)
+            if(belongsToInput(bindings[i],inputId,legacyInput))armPickup(i);
+    }
+    void armPickupFrom(size_t first){
+        for(size_t i=first;i<bindings.size();++i)armPickup(i);
+    }
     void releaseInput(const juce::String& inputId,bool legacyInput){
-        const auto belongs=[&](size_t index){
-            const auto& owner=bindings[index].inputId;
-            return owner.isEmpty()?legacyInput:owner==inputId;
-        };
+        const auto belongs=[&](size_t index){return belongsToInput(bindings[index],inputId,legacyInput);};
         std::erase_if(values,[&](const auto& entry){return entry.first.first==inputId;});
         std::erase_if(physicalPresses,[&](const auto& entry){return entry.first.first==inputId;});
-        releaseBindings(belongs);
+        releaseBindings(belongs,true);
     }
-    void switchBank(const juce::String& which){releaseAll(true);if(which=="left")layers[0]=layers[0]==0?2:0;else if(which=="right")layers[1]=layers[1]==1?3:1;else {const bool upper=layers[0]==0&&layers[1]==1;layers={upper?2:0,upper?3:1};}}
+    void switchBank(const juce::String& which){
+        auto next=layers;
+        if(which=="left")next[0]=layers[0]==0?2:0;
+        else if(which=="right")next[1]=layers[1]==1?3:1;
+        else next=layers==std::array<int,2>{0,1}?std::array<int,2>{2,3}:std::array<int,2>{0,1};
+        // The held actions still own their original destinations. Preserve
+        // physical press and modifier state until the controller releases them.
+        const auto moved=[&](size_t i){
+            const auto& binding=bindings[i];
+            return !binding.fixedDeck&&route(binding.target)!=routeWithBank(binding.target,next);
+        };
+        releaseBindings(moved);
+        for(size_t i=0;i<bindings.size();++i)if(moved(i))armPickup(i);
+        layers=next;
+    }
     static double relative(const juce::String& mode,int v){if(mode=="relative-offset")return v-64;if(mode=="relative-signed")return v<64?v:-(v-64);return v<64?v:v-128;}
     void accept(const MidiPacket& m,const juce::String& inputId={},bool legacyInput=true){
-        const auto belongs=[&](const MidiBinding& binding){
-            return binding.inputId.isEmpty()?legacyInput:binding.inputId==inputId;
-        };
+        const auto belongs=[&](const MidiBinding& binding){return belongsToInput(binding,inputId,legacyInput);};
         const InputKey key{inputId,m.key()};
         values[key]=m.value;
         for(auto it=held.begin();it!=held.end();)if(belongs(bindings[it->first])&&it->second.modifier&&*it->second.modifier==m&&m.value<it->second.modifier->value){output(it->second.target,"up");pressed[it->first]=false;it=held.erase(it);}else ++it;
         if(const auto press=physicalPresses.find(key);press!=physicalPresses.end()){
             const auto owner=press->second;if((m.value>=owner.threshold)!=owner.invert)return;
-            physicalPresses.erase(press);pressed[owner.binding]=false;
-            if(const auto active=held.find(owner.binding);active!=held.end()){const auto targetId=active->second.target;held.erase(active);output(targetId,"up");}return;
+            physicalPresses.erase(press);
+            if(!owner.binding)return;
+            pressed[*owner.binding]=false;
+            if(const auto active=held.find(*owner.binding);active!=held.end()){const auto targetId=active->second.target;held.erase(active);output(targetId,"up");}return;
         }
         std::optional<size_t> selected;
         for(size_t i=0;i<bindings.size();++i){const auto& b=bindings[i];const bool match=b.source==m||(b.lsb>=0&&m.type==1&&b.source.channel==m.channel&&m.number==b.lsb);if(!belongs(b)||!match)continue;
@@ -161,8 +291,22 @@ public:
                 output(routed,"down");if(b.mode=="trigger")output(routed,"up");else held[i]={routed,b.modifier};}
             else if(!down&&held.contains(i)){output(held[i].target,"up");held.erase(i);}return;}
         int value=m.value,max=m.type==2?16383:127;
-        if(b.lsb>=0){auto it=pairs.find(i);if(it==pairs.end())it=pairs.emplace(i,std::pair{-1,-1}).first;auto& pair=it->second;if(m.number==b.source.number)pair.first=m.value;else pair.second=m.value;
-            if(pair.first<0||pair.second<0)return;value=(pair.first<<7)|pair.second;max=16383;}
+        if(b.lsb>=0){
+            auto& pair=pairs[i];
+            const bool coarseMessage=m.number==b.source.number;
+            const bool hadValue=pair.complete();
+            max=16383;
+            // During pickup, give a coarse update's fine message a chance to
+            // arrive. A second coarse message completes a coarse-only move
+            // using the last fine value before processing the new move.
+            if(coarseMessage&&pair.awaitingFineForPickup)
+                consumePickup(i,b,routed,pair.value(),max);
+            if(coarseMessage)pair.coarse=m.value;
+            else pair.fine=m.value;
+            pair.awaitingFineForPickup=coarseMessage&&hadValue&&b.mode=="cc14"&&positions.contains(i)&&pickupPosition;
+            if(!pair.complete()||pair.awaitingFineForPickup)return;
+            value=pair.value();
+        }
         if(b.mode.startsWith("jog-")){
             if(routed.endsWith(":jogtop")){const auto touch=routed.upToLastOccurrenceOf(":",true,false)+"jog/touch";bool hasTouch=false,touched=false;for(const auto& binding:bindings)hasTouch|=belongs(binding)&&bindingTarget(binding)==touch;for(const auto& [id,h]:held)touched|=belongs(bindings[id])&&h.target==touch;
                 if(hasTouch&&!touched)routed=routed.dropLastCharacters(6)+"jog";}
@@ -172,10 +316,8 @@ public:
             const auto delta=relative(b.mode=="jog-offset"?"relative-offset":b.mode=="jog-signed"?"relative-signed":"relative-2c",value)*sign*b.sensitivity;if(delta)output(routed,"rel",delta);return;
         }
         if(b.mode=="absolute"||b.mode=="cc14"||b.mode=="center-7bit"){
-            auto normalized=static_cast<double>(value)/max;
-            if(b.mode=="center-7bit")
-                normalized=value<63?.5*value/63.:value>65?.5+.5*(value-65)/62.:.5;
-            output(routed,"abs",b.invert?1.-normalized:normalized);
+            if(!consumePickup(i,b,routed,value,max))
+                output(routed,"abs",normalizedAxisValue(b,value,max));
         }
         else {const auto delta=relative(b.mode,value)*b.sensitivity*(b.invert?-1:1);if(delta)output(routed,"rel",delta);}
     }
@@ -186,11 +328,65 @@ public:
         if(b.source.type<0||b.source.type>2||b.source.channel<0||b.source.channel>15||b.source.number<0||b.source.number>127||b.threshold<1||b.threshold>127||!std::isfinite(b.sensitivity)||b.sensitivity<.05||b.sensitivity>8)throw std::runtime_error("Invalid MIDI mapping range");
         if((b.mode=="cc14"||(b.mode=="jog-position14"&&b.source.type==1))&&(b.lsb<0||b.lsb>127||b.lsb==b.source.number))throw std::runtime_error("14-bit CC requires a distinct LSB controller");
         if(b.modifier){const auto& m=*b.modifier;if(m.type<0||m.type>1||m.channel<0||m.channel>15||m.number<0||m.number>127||m.value<1||m.value>127||m==b.source)throw std::runtime_error("Invalid modifier button");}}
-    void bind(MidiBinding b){validate(b);std::optional<size_t> replace;
+    size_t bind(MidiBinding b){validate(b);std::optional<size_t> replace;
         for(size_t i=0;i<bindings.size();++i){const auto& old=bindings[i];const bool sameModifier=(!old.modifier&&!b.modifier)||(old.modifier&&b.modifier&&*old.modifier==*b.modifier);if(old.inputId!=b.inputId||!sameModifier||old.source.type!=b.source.type||old.source.channel!=b.source.channel)continue;
             if(old.source==b.source&&old.lsb==b.lsb){replace=i;continue;}
             for(int n:{b.source.number,b.lsb})if(n>=0&&(n==old.source.number||n==old.lsb))throw std::runtime_error("MIDI source overlaps an existing 14-bit mapping");}
-        if(!replace&&bindings.size()>=512)throw std::runtime_error("512 mappings is the limit");releaseAll();if(replace)bindings[*replace]=std::move(b);else bindings.push_back(std::move(b));}
+        if(!replace&&bindings.size()>=512)throw std::runtime_error("512 mappings is the limit");
+        if(replace){
+            // Replacing an existing row preserves all unrelated binding indices
+            // and their active control state.
+            releaseBindings([&](size_t index){return index==*replace;});
+            bindings[*replace]=std::move(b);
+            return *replace;
+        }
+        bindings.push_back(std::move(b));
+        return bindings.size()-1;
+    }
+    void bindLearned(MidiBinding binding){
+        const auto index=bind(std::move(binding));
+        if(!pickupPosition||!armPickup(index))return;
+        const auto& learned=bindings[index];
+        // Learn consumes the MSB of a 14-bit CC. Wait for a complete pair.
+        if(learned.lsb>=0)return;
+        const int raw=learned.source.value;
+        const int maximum=learned.source.type==2?16383:127;
+        const auto routed=bindingTarget(learned);
+        const auto destination=pickupPosition(routed);
+        if(std::abs(normalizedAxisValue(learned,raw,maximum)-destination)<=.5/maximum){
+            positions.erase(index);
+            return;
+        }
+        positions[index]=raw;
+        output(routed,"pickup");
+    }
+    bool removeBinding(size_t index){
+        if(index>=bindings.size())return false;
+        releaseBindings([&](size_t row){return row==index;});
+        // A deleted button still owns its physical press until it is released.
+        for(auto& [key,press]:physicalPresses){
+            if(press.binding==index)press.binding.reset();
+            else if(press.binding&&*press.binding>index)--*press.binding;
+        }
+        shiftRowsAfterRemoval(held,index);
+        shiftRowsAfterRemoval(pairs,index);
+        shiftRowsAfterRemoval(pressed,index);
+        shiftRowsAfterRemoval(positions,index);
+        for(auto it=activeJogTargets.lower_bound({index,{}});it!=activeJogTargets.end();){
+            auto row=activeJogTargets.extract(it++);
+            --row.value().first;
+            activeJogTargets.insert(std::move(row));
+        }
+        bindings.erase(bindings.begin()+static_cast<std::ptrdiff_t>(index));
+        return true;
+    }
+    MidiRouter profileDraft() const {
+        MidiRouter draft;
+        draft.bindings=bindings;
+        draft.name=name;
+        draft.layered=layered;
+        return draft;
+    }
     juce::var save()const{juce::Array<juce::var> rows;const auto packet=[](const MidiPacket& m){return object({{"type",m.type==0?"note":m.type==1?"cc":"pb"},{"channel",m.channel},{"number",m.number},{"threshold",m.value}});};
         for(size_t i=0;i<bindings.size();++i){const auto& b=bindings[i];auto row=packet(b.source);auto* o=row.getDynamicObject();o->setProperty("id",juce::String(static_cast<int>(i)));o->setProperty("target",b.target);if(b.inputId.isNotEmpty())o->setProperty("inputId",b.inputId);o->setProperty("mode",b.mode);o->setProperty("threshold",b.threshold);o->setProperty("sensitivity",b.sensitivity);o->setProperty("invert",b.invert);if(b.fixedDeck)o->setProperty("fixedDeck",true);if(b.lsb>=0)o->setProperty("lsb",b.lsb);if(b.modifier)o->setProperty("modifier",packet(*b.modifier));rows.add(row);}
         return object({{"schemaVersion",1},{"profile",object({{"name",name},{"deckRouting",layered?"layered":"fixed"},{"device",object({{"name","Select MIDI input in Syzygy"}})},{"bindings",rows}})}});}
