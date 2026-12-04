@@ -229,6 +229,52 @@ def main():
             host.command(t="play", deck=0)
             wait_for(lambda: playback(False), "both decks paused after queued launch")
 
+            def spare(booth):
+                return booth.report()["decks"][1]
+
+            first_files = len(guest.report()["transferEvents"])
+            guest.batch(
+                dict(t="hold-room-registration"),
+                dict(t="load", deck=1, source=str(original), preparation=prepared("Old first load", 120)),
+            )
+            wait_for(lambda: any(event["t"] == "track-registered" and event["identity"] == original_id
+                                 for event in guest.report()["transferEvents"][first_files:]),
+                     "empty-deck file registration is held")
+            assert not spare(host)["identity"] and not spare(guest)["ready"]
+            swap_id = "fixture-spare-deck-selection"
+            guest.batch(
+                dict(t="library-resolve", root=root, map={"3": dict(contentId=swap_id,
+                     preparation=dict(prepared("New first load", 128), audio=str(valid)))}),
+                dict(t="library-hold"),
+                dict(t="library-load", deck=1, root=root, id=3, contentId=swap_id),
+                dict(t="release-room-registration"),
+            )
+            wait_for(lambda: guest.report()["commandId"] == len(guest.commands) and
+                     guest.report()["pendingPublications"] == 0, "late first registration consumed")
+            assert not spare(guest)["identity"], "Superseded first file stayed on the guest deck"
+            assert not any(f.get("deck") == 1 and f.get("identity") == original_id
+                           for f in guest.report()["session"]["deckFacts"]), "Superseded first file reached the room"
+            guest.command(t="library-release")
+            wait_for(lambda: all(spare(booth)["ready"] and spare(booth)["identity"] == valid_id for booth in booths),
+                     "newer library choice wins on the empty deck")
+            spare_fields = ("identity", "nativeTrackId", "gridBpm", "gridOrigin", "cueBank", "publishCalls")
+
+            def spare_snapshot():
+                return {booth.name: {key: spare(booth)[key] for key in spare_fields} for booth in booths}
+
+            checks["librarySupersedesFirstFile"] = spare_snapshot()
+            guest.batch(
+                dict(t="library-resolve", root=root, map={"4": dict(contentId="missing-selection",
+                     preparation=dict(prepared("Missing selection", 128), audio=str(out / "missing.wav")))}),
+                dict(t="library-load", deck=1, root=root, id=4, contentId="missing-selection"),
+            )
+            wait_for(lambda: spare(guest)["metadata"].startswith("Load failed") and
+                     spare(guest)["metadataTooltip"] == "Library audio file is no longer available",
+                     "missing shared library audio reported on the deck", seconds=3)
+            assert spare_snapshot() == checks["librarySupersedesFirstFile"]
+            assert snapshot() == library_replacement and playback(False)
+            checks["missingSharedLibraryAudioKeepsDeck"] = spare_snapshot()
+
             guest.command(t="load", deck=0, source=str(exit_candidate))
             wait_for(lambda: "Preparing replacement" in guest.report()["message"], "leave candidate staged")
             guest.command(t="leave-room")

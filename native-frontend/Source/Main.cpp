@@ -1673,15 +1673,26 @@ public:
                                   const File& root,int id,const String& contentId){
         if(!canStartDeckLoad(index,true))return;
         auto& d=decks[index];
-        status.setText(id?"Resolving library selection...":"Preparing M4A for the room...",dontSendNotification);
         cancelLoadPreflight(index);
-        // This selection already supersedes any file waiting to replace the
-        // current deck. Do not let it commit while library lookup is pending.
-        if(d.stagingReplacement){
+        // A first load may already be awaiting registration without having
+        // installed a room deck. Retire its generation before the lookup.
+        if(localPreparing[index]){
+            if(cancelled[index])cancelled[index]->store(true);
+            beginDeckLoad(index);
+            localPreparing[index]=false;
+            d.analysisInFlight=false;
+            d.loadSource=File{};
+            d.loadError.clear();
+            d.title.setText("No track loaded",dontSendNotification);
+            d.metadata.setText({},dontSendNotification);
+            d.metadata.setTooltip({});
+            reconcileSharedDeck(index);
+        }else if(d.stagingReplacement){
             if(cancelled[index])cancelled[index]->store(true);
             d.stagingReplacement=false;
             d.loadSource=File{};
         }
+        status.setText(id?"Resolving library selection...":"Preparing M4A for the room...",dontSendNotification);
         auto cancel=std::make_shared<std::atomic_bool>(false);
         loadPreflightCancel[index]=cancel;
         ++loadPreflightStarts[index];
@@ -1732,7 +1743,7 @@ public:
                     safe->status.setText("Replacement cancelled because the deck is in use",dontSendNotification);
                     return;
                 }
-                if(!error.isEmpty()){safe->status.setText(error,dontSendNotification);return;}
+                if(!error.isEmpty()){safe->reportDeckLoadError(index,error);return;}
                 if(!converted){safe->load(index,audio,preparation);return;}
                 if(safe->cancelled[index])safe->cancelled[index]->store(true);
                 safe->decks[index].loadSource=converted->source;
