@@ -203,7 +203,9 @@ void Booth::reconcileSharedDeck(size_t i){
             if(audioReady)upload(i);
         }
         sharedAdmissionBlocked[i].clear();
-        applySharedCues(i);applySharedGrid(i);applySharedTransport(i);return;
+        applySharedCues(i);applySharedGrid(i);applySharedTransport(i);
+        if(needsInstall&&decks[i].autoCueOnLoad)generateAutoCues(i);
+        return;
     }
     auto& deck=decks[i];
     const String label="Preparing shared track...";
@@ -365,5 +367,10 @@ void Booth::applySharedCues(size_t i){
     decks[i].applyHotBank(decks[i].track->hotCues);
     const auto point=shared->cues.winner(load,-1);const auto origin=decks[i].track->grid.origin;
     decks[i].applyCuePoint(point.isObject()?static_cast<double>(point["cue"]["timeSec"]):(origin>=0&&origin<decks[i].track->duration?origin:0.));
-    for(size_t slot=0;slot<8;++slot)if(facts[static_cast<int>(slot)].isObject())decks[i].applyHotSlot(slot,facts[static_cast<int>(slot)]["cue"]);
+    auto& deck=decks[i];
+    for(size_t slot=0;slot<8;++slot)if(facts[static_cast<int>(slot)].isObject())deck.applyHotSlot(slot,facts[static_cast<int>(slot)]["cue"]);
+    for(size_t slot=0;slot<deck.suggestions.size();++slot)
+        deck.suggestions[slot]=shared->cues.winner(load,8+static_cast<int>(slot))["cue"];
+    deck.refreshHot();
+    deck.resized();
 }
