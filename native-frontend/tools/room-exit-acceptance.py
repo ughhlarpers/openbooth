@@ -21,7 +21,7 @@ def report(n):
 def d(n):return report(n)['decks'][0]
 def j(n):return report(n)['jogRuntime'][0]
 def state(n):return report(n)['session']
-def wait(test,seconds=10):
+def wait(test,seconds=10,label='room exit condition'):
  end=time.monotonic()+seconds
  while time.monotonic()<end:
   try:
@@ -29,7 +29,7 @@ def wait(test,seconds=10):
    if v:return v
   except (OSError,json.JSONDecodeError,KeyError,TypeError):pass
   time.sleep(.025)
- raise AssertionError('Timed out waiting for room exit condition')
+ raise AssertionError(f'Timed out waiting for {label}')
 def command(n,c):
  commands[n].append({'id':len(commands[n])+1,'command':c});p=out/(n+'.commands.json');tmp=p.with_suffix('.tmp');tmp.write_text(json.dumps(commands[n]),encoding='utf-8');end=time.monotonic()+2
  while True:
@@ -92,12 +92,28 @@ try:
  wait(lambda:len(report('b')['session']['deckFacts'])>10)
  command('a',dict(t='cue-edit',deck=0,slot=1,cue=dict(timeSec=3.,comment='Retain on exit',color=dict(r=30,g=200,b=100))))
  wait(lambda:report('b')['decks'][0]['cueBank'][1] is not None)
- # Leave while a SYNC correction tail is still pending.
- command('b',dict(t='seek',deck=1,position=report('b')['decks'][1]['position']+.17));midi('b',1,'sync');wait(lambda:not sync('b',1));midi('b',1,'sync');wait(lambda:report('b')['decks'][1]['transportAtNow'].get('slide')==1)
- capture('pendingBeforeExit');before=report('b');command('b',dict(t='room-ui',action='show'));wait(lambda:report('b')['roomPanel'] is not None);leave_started=time.monotonic();command('b',dict(t='leave-room'));wait(lambda:state('b')['phase']=='offline' and not report('b')['sharedTracksEnabled']);assert report('b')['roomPanel']['connection']==report('b')['roomPanel']['toolbar']=='Offline Solo';capture('leftRoom');evidence['leaveTiming']={'elapsedMs':(time.monotonic()-leave_started)*1000,'messageLoop':report('b')['messageLoop']};
+ # Prepare the Room panel before starting the short correction. Reopening it
+ # after observing slide 1 can let slide 2 land before Leave is processed.
+ command('b',dict(t='room-ui',action='show'))
+ wait(lambda:report('b')['roomPanel'] is not None,label='the Room panel before the correction')
+ command('b',dict(t='seek',deck=1,position=report('b')['decks'][1]['position']+.17))
+ midi('b',1,'sync');wait(lambda:not sync('b',1));midi('b',1,'sync')
+ def correction_started():
+  guest=report('b')
+  return guest if guest['decks'][1]['transportAtNow'].get('slide')==1 else None
+ before=wait(correction_started,label='the start of the shared SYNC correction')
+ leave_started=time.monotonic()
+ command('b',dict(t='leave-room'))
+ evidence['pendingBeforeExit']={'a':report('a'),'b':before}
+ wait(lambda:state('b')['phase']=='offline' and not report('b')['sharedTracksEnabled'])
+ assert report('b')['roomPanel']['connection']==report('b')['roomPanel']['toolbar']=='Offline Solo'
+ capture('leftRoom')
+ evidence['leaveTiming']={'elapsedMs':(time.monotonic()-leave_started)*1000,'messageLoop':report('b')['messageLoop']}
  if a.replace_future_loop:command('b',dict(t='loop-resize',deck=2,factor=.5));wait(lambda:report('b')['decks'][2]['loop']['end']==5.)
  phaseBefore=before['fxGrid'];phaseAfter=report('b')['fxGrid'];phaseExpected=phaseBefore['phase']+(phaseAfter['nativeAt']-phaseBefore['nativeAt'])*1e-9*phaseAfter['bps'];assert abs(phaseAfter['phase']-phaseExpected)<.02,(phaseBefore,phaseAfter,phaseExpected);assert all(report('b')['decks'][i]['ready'] for i in range(4));assert report('b')['privateCue']==before['privateCue'] and report('b')['master']==before['master'] and report('b')['phonesLevel']==before['phonesLevel'] and report('b')['phonesMix']==before['phonesMix'];assert report('b')['recording']
- wait(lambda:report('b')['decks'][1]['localTransport']['slide']==2);sample('correctionTailAfterExit');wait(lambda:report('b')['decks'][3]['nativePlaying'] and report('b')['decks'][3]['localTransport']['pos']==7.,seconds=5);capture('firstFutureTransport');wait(lambda:report('b')['decks'][3]['nativePlaying'] and report('b')['decks'][3]['localTransport']['pos']==8.,seconds=3);capture('secondFutureTransport');wait(lambda:not report('b')['decks'][3]['nativePlaying'] and abs(report('b')['decks'][3]['position']-9.)<.02,seconds=3);assert report('b')['decks'][2]['loop']['end']==(5. if a.replace_future_loop else 8.);
+ wait(lambda:report('b')['decks'][1]['localTransport']['slide']==2,label='the imported SYNC correction tail after Leave')
+ sample('correctionTailAfterExit')
+ wait(lambda:report('b')['decks'][3]['nativePlaying'] and report('b')['decks'][3]['localTransport']['pos']==7.,seconds=5,label='the first imported transport position');capture('firstFutureTransport');wait(lambda:report('b')['decks'][3]['nativePlaying'] and report('b')['decks'][3]['localTransport']['pos']==8.,seconds=3,label='the second imported transport position');capture('secondFutureTransport');wait(lambda:not report('b')['decks'][3]['nativePlaying'] and abs(report('b')['decks'][3]['position']-9.)<.02,seconds=3,label='the imported transport stop');assert report('b')['decks'][2]['loop']['end']==(5. if a.replace_future_loop else 8.);
  if a.replace_future_loop:
   positions=[]
   for _ in range(12):positions.append(report('b')['decks'][2]['position']);time.sleep(.04)
