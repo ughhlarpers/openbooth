@@ -4346,9 +4346,22 @@ public:
             booth->midiPanel->pick.onClick();booth->midiPicker.keyPressed(KeyPress(KeyPress::escapeKey));const bool cancel=!booth->midiPicker.isVisible();
             booth->fxOpen=true;booth->fx.setVisible(true);booth->resized();
             {FileOutputStream png(out.getSiblingFile(out.getFileNameWithoutExtension()+"-color-panel.png"));PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);}
-            const auto colorPoint=booth->getLocalArea(&booth->fx.color.parameter,booth->fx.color.parameter.getLocalBounds()).getCentre();const auto colorBefore=booth->fx.color.parameter.getValue();booth->midiPanel->pick.onClick();booth->midiPicker.hoverAt(colorPoint);const bool colorHighlight=booth->midiPicker.hovered>=0;booth->midiPicker.selectAt(colorPoint);booth->midiPanel->enqueue({1,0,23,95});booth->midiPanel->drain();const bool colorSilent=booth->fx.color.parameter.getValue()==colorBefore;booth->midiPanel->enqueue({1,0,23,127});booth->midiPanel->drain();
+            const auto colorPoint=booth->getLocalArea(&booth->fx.color.parameter,booth->fx.color.parameter.getLocalBounds()).getCentre();
+            const auto colorBefore=booth->fx.color.parameter.getValue();
+            booth->midiPanel->pick.onClick();booth->midiPicker.hoverAt(colorPoint);
+            const bool colorHighlight=booth->midiPicker.hovered>=0;
+            booth->midiPicker.selectAt(colorPoint);
+            const auto sendColor=[&](int value){booth->midiPanel->enqueue({1,0,23,value});booth->midiPanel->drain();};
+            sendColor(95);
+            const bool colorSilent=booth->fx.color.parameter.getValue()==colorBefore;
+            sendColor(127);
+            const bool colorPickupHeld=booth->fx.color.parameter.getValue()==colorBefore;
+            sendColor(40);
+            const bool colorCrossingSilent=booth->fx.color.parameter.getValue()==colorBefore;
+            sendColor(127);
             const auto selectorPoint=booth->getLocalArea(&booth->fx.color.select[0],booth->fx.color.select[0].getLocalBounds()).getCentre();booth->midiPanel->pick.onClick();booth->midiPicker.selectAt(selectorPoint);booth->midiPanel->enqueue({0,0,24,127});booth->midiPanel->drain();const bool selectSilent=booth->fx.color.selectedType==5;booth->midiPanel->enqueue({0,0,24,0});booth->midiPanel->drain();booth->midiPanel->enqueue({0,0,24,127});booth->midiPanel->drain();
-            const bool colorPicker=colorHighlight&&colorSilent&&selectSilent&&booth->fx.color.parameter.getValue()==1&&booth->fx.color.selectedType==0&&booth->midiPanel->router.bindings.size()==3;
+            const bool colorPicker=colorHighlight&&colorSilent&&colorPickupHeld&&colorCrossingSilent
+                &&selectSilent&&booth->fx.color.parameter.getValue()==1&&booth->fx.color.selectedType==0&&booth->midiPanel->router.bindings.size()==3;
             auto& deck=booth->decks[0];
             booth->midiPanel->pick.onClick();
             const auto panelPoint=booth->getLocalArea(&deck.deckPanel,deck.deckPanel.getLocalBounds()).getCentre();
@@ -4626,6 +4639,7 @@ public:
                 {"pickDoesNotChangeControl",noAction},{"mappingLearned",bound},{"learnDoesNotChangeControl",learnSilent},
                 {"learnWaitsForPickup",learnWaitsForPickup},{"learnCrossingIsSilent",learnCrossingIsSilent},
                 {"mappedControlWorks",acts},{"escapeCancels",cancel},{"soundColorPicker",colorPicker},
+                {"soundColorPickupHeld",colorPickupHeld},{"soundColorPickupCrossingSilent",colorCrossingSilent},
                 {"deckBankPicker",deckBankPicker},{"channelLevelPicker",levelPicker},{"loopSizePicker",sizePicker},
                 {"autoLoopPicker",autoLoopPicker},{"quantizedLoopCatch",caught},{"loopResize",resized},{"loopExit",exited},
                 {"fxNavigationDuringPick",fxNavigation},{"beatJumpLengthPicker",jumpPicker},{"pickerInstructionsClearOfControls",clearFooter},
