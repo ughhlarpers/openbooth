@@ -1038,15 +1038,20 @@ struct MidiInputTests {
                 check("Inverted CC Learn arms pickup without applying its value",
                       learnPanel->router.bindings.size()==1
                       &&learnPanel->router.bindings[0].invert
-                      &&events.size()==1&&events.back().kind=="pickup"&&live==.5);
+                      &&events.size()==1&&events.back().kind=="pickup"
+                      &&events.back().target=="mx@djm-a9:ch0.fader"&&live==.5);
                 sendLearn({1,0,7,0});
                 check("Inverted CC holds on same-side movement",live==.5&&events.size()==1);
                 sendLearn({1,0,7,127});
                 check("Inverted CC holds through the crossing",
-                      live==.5&&events.size()==2&&events.back().kind=="pickup-complete");
-                sendLearn({1,0,7,127});
-                check("Inverted CC applies the next movement",
-                      events.size()==3&&events.back().kind=="abs"&&events.back().value==0.&&live==0.);
+                      live==.5&&events.size()==2&&events.back().kind=="pickup-complete"
+                      &&events.back().target=="mx@djm-a9:ch0.fader");
+                sendLearn({1,0,7,32});
+                check("Inverted CC applies the next distinct movement",
+                      events.size()==3&&events.back().kind=="abs"
+                      &&events.back().target=="mx@djm-a9:ch0.fader"
+                      &&std::abs(events.back().value-(1.-32./127.))<1e-9
+                      &&std::abs(live-(1.-32./127.))<1e-9);
                 learnPanel->profileFile.deleteFile();
             }
             {
@@ -1061,13 +1066,18 @@ struct MidiInputTests {
                 check("Pitch-bend Learn arms pickup without applying its value",
                       learnPanel->router.bindings.size()==1
                       &&learnPanel->router.bindings[0].source.type==2
-                      &&events.size()==1&&events.back().kind=="pickup"&&live==.5);
+                      &&events.size()==1&&events.back().kind=="pickup"
+                      &&events.back().target=="d0@cdj-3000x:tempo"&&live==.5);
                 sendLearn({2,0,0,0});
                 check("Pitch bend holds through the crossing",
-                      live==.5&&events.size()==2&&events.back().kind=="pickup-complete");
-                sendLearn({2,0,0,0});
-                check("Pitch bend applies the next movement",
-                      events.size()==3&&events.back().kind=="abs"&&events.back().value==0.&&live==0.);
+                      live==.5&&events.size()==2&&events.back().kind=="pickup-complete"
+                      &&events.back().target=="d0@cdj-3000x:tempo");
+                sendLearn({2,0,0,4000});
+                check("Pitch bend applies the next distinct movement",
+                      events.size()==3&&events.back().kind=="abs"
+                      &&events.back().target=="d0@cdj-3000x:tempo"
+                      &&std::abs(events.back().value-4000./16383.)<1e-9
+                      &&std::abs(live-4000./16383.)<1e-9);
                 learnPanel->profileFile.deleteFile();
             }
             {
@@ -1095,24 +1105,31 @@ struct MidiInputTests {
                       &&events.size()==1&&events.back().kind=="pickup"
                       &&events.back().target=="mx@djm-a9:ch0.fader"&&live0==.5&&live2==.5);
                 sendLearn({1,0,7,0});
-                const auto beforeSwitch=events.size();
                 learnPanel->router.switchBank("left");
                 check("Bank switch clears the pending sample without moving either deck",
                       learnPanel->router.layers==std::array<int,2>{2,1}
-                      &&events.size()==beforeSwitch&&live0==.5&&live2==.5);
+                      &&events.size()==1&&events[0].kind=="pickup"
+                      &&events[0].target=="mx@djm-a9:ch0.fader"&&live0==.5&&live2==.5);
                 sendLearn({1,0,7,127});
                 check("Banked CC waits on the new deck",
-                      live0==.5&&live2==.5&&events.size()>=2&&events.back().kind=="pickup"
-                      &&events.back().target=="mx@djm-a9:ch2.fader");
+                      live0==.5&&live2==.5&&events.size()==2
+                      &&events[1].kind=="pickup"&&events[1].target=="mx@djm-a9:ch2.fader");
                 sendLearn({1,0,7,127});
-                check("Banked CC holds on same-side movement",live0==.5&&live2==.5);
+                check("Banked CC holds on same-side movement",
+                      live0==.5&&live2==.5&&events.size()==2
+                      &&events[1].kind=="pickup"&&events[1].target=="mx@djm-a9:ch2.fader");
                 sendLearn({1,0,7,0});
                 check("Banked CC holds through the crossing",
-                      live0==.5&&live2==.5&&events.size()>=3&&events.back().kind=="pickup-complete");
-                sendLearn({1,0,7,0});
-                check("Banked CC applies the next movement to the new deck only",
-                      live0==.5&&live2==0.&&events.size()>=4&&events.back().kind=="abs"
-                      &&events.back().target=="mx@djm-a9:ch2.fader"
+                      live0==.5&&live2==.5&&events.size()==3
+                      &&events[2].kind=="pickup-complete"&&events[2].target=="mx@djm-a9:ch2.fader");
+                sendLearn({1,0,7,32});
+                check("Banked CC applies the next distinct movement to the new deck only",
+                      live0==.5&&std::abs(live2-32./127.)<1e-9&&events.size()==4
+                      &&events[0].kind=="pickup"&&events[0].target=="mx@djm-a9:ch0.fader"
+                      &&events[1].kind=="pickup"&&events[1].target=="mx@djm-a9:ch2.fader"
+                      &&events[2].kind=="pickup-complete"&&events[2].target=="mx@djm-a9:ch2.fader"
+                      &&events[3].kind=="abs"&&events[3].target=="mx@djm-a9:ch2.fader"
+                      &&std::abs(events[3].value-32./127.)<1e-9
                       &&std::none_of(events.begin(),events.end(),[](const auto& event){
                           return event.kind=="abs"&&event.target=="mx@djm-a9:ch0.fader";
                       }));
