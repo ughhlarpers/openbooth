@@ -32,8 +32,8 @@ def command(name,message):
         except PermissionError:
             if time.monotonic()>end:raise
             time.sleep(.025)
-def launch(name,mode,code=None):
-    config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'name':name,'peer':name*4,'durationMs':20000,'direct':False,'iceServers':[]}),encoding='utf-8')
+def launch(name,mode,code=None,duration_ms=20000):
+    config=out/(name+'.config.json');config.write_text(json.dumps({'service':url,'mode':mode,'code':code,'name':name,'peer':name*4,'durationMs':duration_ms,'direct':False,'iceServers':[]}),encoding='utf-8')
     commands[name]=[];env={**os.environ,'SYZYGY_NATIVE_PREVIEW_HOME':str(out/(name+'-profile'))}
     proc=subprocess.Popen([str(exe),'--room-transport-probe',str(config),str(out/(name+'.json'))],env=env,creationflags=process_flags);clients[name]=proc
     wait(lambda:state(name,lambda s:s['phase']=='joined'));return proc
@@ -67,13 +67,44 @@ try:
     command('b',{'t':'stop'});wait(lambda:state('c',lambda s:s['role']=='host'))
     helper=next(e['processId'] for e in events('c') if e.get('t')=='ready');verify_helper_exit(clients['c'],helper)
     with urllib.request.urlopen(url+'/health',timeout=3) as response:assert json.load(response)['sessionProtocol']==21
-    for name in ('a','b'):assert clients[name].wait(timeout=25)==0 and report(name)['status']=='CAPTURED'
+    termination = {}
+    for name in ('a', 'b'):
+        try:
+            exit_code = clients[name].wait(timeout=25)
+        except subprocess.TimeoutExpired:
+            exit_code = None
+        termination[name] = {'exitCode': exit_code, 'status': None}
+        try:
+            termination[name]['status'] = report(name).get('status')
+        except (OSError, json.JSONDecodeError) as exc:
+            termination[name]['reportError'] = type(exc).__name__
+    (out/'graceful-termination.json').write_text(json.dumps(termination, indent=2), encoding='utf-8')
+    assert all(row == {'exitCode': 0, 'status': 'CAPTURED'} for row in termination.values()), termination
     for name in clients:
         r=report(name);assert not r['audioDeviceOpened'] and not r['midiDeviceOpened'] and not r['chromium'] and not r['errorObserved'],(name,r)
         assert all(e.get('path')=='relay' for e in r['events'] if e.get('phase')=='joined')
         assert all(not any(k in e for k in ('secret','creator','pkey')) for e in r['events'])
-    result={'status':'PASS','protocol':21,'nativeProcesses':3,'transport':'Authenticated WebSocket application relay; not TURN or direct P2P',
-            'checks':['host/join by code','membership and names','authenticated sender / forwarded-author payload preserved','200003 binary bytes exact','identity-preserving reconnect','explicit authority handoff','new join after handoff','authority succession after disconnect','helper exits on native parent crash','service survives DJ clients'],
+    blocked = launch('d', 'host', duration_ms=5000)
+    command('d', {'t': 'stop'})
+    wait(lambda: state('d', lambda s: s['phase'] == 'offline'))
+    destination = out/'d.json'
+    prior_report = out/'d-before-write-failure.json'
+    destination.replace(prior_report)
+    destination.mkdir()  # Force file replacement to fail at the original path.
+    try:
+        exit_code = blocked.wait(timeout=9)
+    except subprocess.TimeoutExpired:
+        exit_code = None
+    rejected = {
+        'exitCode': exit_code,
+        'previousStatus': json.loads(prior_report.read_text(encoding='utf-8')).get('status'),
+        'targetIsDirectory': destination.is_dir(),
+    }
+    (out/'report-write-failure.json').write_text(json.dumps(rejected, indent=2), encoding='utf-8')
+    assert rejected == {'exitCode': 1, 'previousStatus': 'RUNNING', 'targetIsDirectory': True}, rejected
+    assert all(report(name).get('probeWriterOffUiThread') is True for name in ('a', 'b'))
+    result={'status':'PASS','protocol':21,'nativeProcesses':4,'transport':'Authenticated WebSocket application relay; not TURN or direct P2P',
+            'checks':['host/join by code','membership and names','authenticated sender / forwarded-author payload preserved','200003 binary bytes exact','identity-preserving reconnect','explicit authority handoff','new join after handoff','authority succession after disconnect','helper exits on native parent crash','service survives DJ clients','failed final report exits with a failure status'],
             'scope':f'Same {platform.system()} computer, isolated ephemeral loopback service; no audio/MIDI devices, shared musical clock/scheduler or public service requests',
             'roomService':url,'sharedPlayback':'NOT IMPLEMENTED by transport acceptance'}
     (out/'result.json').write_text(json.dumps(result,indent=2),encoding='utf-8');print(json.dumps(result,indent=2))

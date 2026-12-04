@@ -2841,17 +2841,61 @@ public:
             catch(const std::exception& e){syzygy::writeJson(File(args[2]),syzygy::object({{"status","FAIL"},{"message",String(e.what())}}));setApplicationReturnValue(1);quit();}return;
         }
         if(args.size()==3&&args[0]=="--room-transport-probe"){
-            try{const auto config=syzygy::readJson(File(args[1]));if(!config.isObject())throw std::runtime_error("Invalid room probe configuration");const File out(args[2]);out.getParentDirectory().createDirectory();const auto controls=out.withFileExtension("commands.json");
-                auto events=std::make_shared<Array<var>>();auto last=std::make_shared<int>(0);auto failed=std::make_shared<bool>(false);
-                const auto write=[out,events,failed](const String& state){syzygy::writeJson(out,syzygy::object({{"status",state},{"audioDeviceOpened",false},{"midiDeviceOpened",false},{"chromium",false},{"events",*events},{"errorObserved",*failed}}));};
-                roomProbe=std::make_unique<syzygy::RoomBridge>();roomProbe->onMessage=[events,failed,write](const var& message){if(message["t"].toString()=="error")*failed=true;if(events->size()<2048)events->add(message);write("RUNNING");};
-                roomProbe->start(nodeFile(),resources().getChildFile("Network/room-client.mjs"));auto initial=config.clone();initial.getDynamicObject()->setProperty("t","start");if(!roomProbe->send(initial))throw std::runtime_error("Cannot queue room request");
-                const auto started=Time::getMillisecondCounterHiRes();const auto duration=jlimit(1000,60000,config["durationMs"].isVoid()?15000:static_cast<int>(config["durationMs"]));
-                testTimer=std::make_unique<CallbackTimer>();testTimer->action=[this,write,controls,last,started,duration]{
-                    if(controls.existsAsFile()&&controls.getSize()<8*1024*1024)try{const auto commands=syzygy::readJson(controls);if(auto* rows=commands.getArray())for(const auto& row:*rows){const int id=row["id"];if(id>*last){*last=id;if(!roomProbe->send(row["command"]))roomProbe->onMessage(syzygy::object({{"t","error"},{"message","Room command queue rejected input"}}));}}}catch(...){}
-                    if(Time::getMillisecondCounterHiRes()-started>=duration){testTimer->stopTimer();roomProbe->stop();write("CAPTURED");quit();}
-                };testTimer->startTimer(25);write("RUNNING");
-            }catch(const std::exception& e){syzygy::writeJson(File(args[2]),syzygy::object({{"status","FAIL"},{"message",String(e.what())}}));setApplicationReturnValue(1);quit();}return;
+            const File out(args[2]);
+            try{
+                const auto config=syzygy::readJson(File(args[1]));
+                if(!config.isObject())throw std::runtime_error("Invalid room probe configuration");
+                if(out.getParentDirectory().createDirectory().failed())
+                    throw std::runtime_error("Cannot create room probe output directory");
+                const auto controls=out.withFileExtension("commands.json");
+                auto events=std::make_shared<Array<var>>();
+                auto failed=std::make_shared<bool>(false);
+                auto stateWriter=std::make_shared<syzygy::ProbeStateWriter>(out);
+                const auto post=[stateWriter,events,failed](const String& status){
+                    stateWriter->post(syzygy::object({{"status",status},{"audioDeviceOpened",false},
+                        {"midiDeviceOpened",false},{"chromium",false},{"events",*events},{"errorObserved",*failed}}));
+                };
+                roomProbe=std::make_unique<syzygy::RoomBridge>();
+                roomProbe->start(nodeFile(),resources().getChildFile("Network/room-client.mjs"));
+                auto initial=config.clone();
+                initial.getDynamicObject()->setProperty("t","start");
+                if(!roomProbe->send(initial))throw std::runtime_error("Cannot queue room request");
+                roomProbe->onMessage=[events,failed,post](const var& message){
+                    if(message["t"].toString()=="error")*failed=true;
+                    if(events->size()<2048)events->add(message);
+                    post("RUNNING");
+                };
+                const auto started=Time::getMillisecondCounterHiRes();
+                const auto duration=jlimit(1000,60000,config["durationMs"].isVoid()?15000:static_cast<int>(config["durationMs"]));
+                testTimer=std::make_unique<CallbackTimer>();
+                testTimer->action=[this,post,stateWriter,controls,started,duration,last=0]() mutable {
+                    if(controls.existsAsFile()&&controls.getSize()<8*1024*1024)try{
+                        const auto commands=syzygy::readJson(controls);
+                        if(auto* rows=commands.getArray())for(const auto& row:*rows){
+                            const int id=row["id"];
+                            if(id<=last)continue;
+                            last=id;
+                            if(!roomProbe->send(row["command"]))
+                                roomProbe->onMessage(syzygy::object({{"t","error"},{"message","Room command queue rejected input"}}));
+                        }
+                    }catch(...){}
+                    if(Time::getMillisecondCounterHiRes()-started<duration)return;
+                    testTimer->stopTimer();
+                    roomProbe->stop();
+                    post("CAPTURED");
+                    if(!stateWriter->stop())setApplicationReturnValue(1);
+                    quit();
+                };
+                post("RUNNING");
+                testTimer->startTimer(25);
+            }catch(const std::exception& e){
+                setApplicationReturnValue(1);
+                const auto failure=syzygy::object({{"status","FAIL"},{"message",String(e.what())}});
+                // The output itself may be the reason the probe could not start.
+                (void)out.replaceWithText(JSON::toString(failure));
+                quit();
+            }
+            return;
         }
         if(args.size()==2&&args[0]=="--gesture-tests"){const File out(args[1]);out.getParentDirectory().createDirectory();const auto result=syzygy::gestureTests();syzygy::writeJson(out,result);if(result["status"].toString()!="PASS")setApplicationReturnValue(1);quit();return;}
         if(args.size()==2&&args[0]=="--probe-writer-test"){
