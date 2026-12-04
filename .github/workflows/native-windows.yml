@@ -131,6 +131,14 @@ jobs:
             $proc.Kill()
             throw 'Audio output diagnostics test exceeded 15 seconds'
           }
+          if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
+          $env:SYZYGY_NATIVE_PREVIEW_HOME = Join-Path $dir 'startup-profile'
+          $out = Join-Path $dir 'startup.json'
+          $proc = Start-Process -FilePath $exe -ArgumentList @('--audio-preferences-test', ('"' + $out + '"'), 'startup') -WindowStyle Hidden -PassThru
+          if (-not $proc.WaitForExit(15000)) {
+            $proc.Kill()
+            throw 'Audio startup test exceeded 15 seconds'
+          }
           exit $proc.ExitCode
       - name: Verify native playback, private CUE and recording recovery
         run: |

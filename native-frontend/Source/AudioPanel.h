@@ -15,7 +15,7 @@ public:
         for(auto* c:std::initializer_list<juce::Component*>{&title,&outputLabel,&routingLabel,&status,&note,&output,&routing,&refreshDevices,&enable})addAndMakeVisible(c);
         title.setText("Audio",juce::dontSendNotification);title.setFont(juce::Font(juce::FontOptions(20.f,juce::Font::bold)));
         outputLabel.setText("Output device",juce::dontSendNotification);routingLabel.setText("Listening setup",juce::dontSendNotification);
-        note.setText("PLAY opens audio automatically. Change the device or listening setup while audio is off.\n\nPrivate headphone CUE needs at least four output channels. Disabling audio stops local playback and recording; the room keeps running.",juce::dontSendNotification);
+        note.setText("The selected output opens on launch. To change the device or listening setup, disable audio here first.\n\nPrivate headphone CUE needs at least four output channels. Disabling audio stops local playback and recording; the room keeps running.",juce::dontSendNotification);
         note.setJustificationType(juce::Justification::topLeft);status.setJustificationType(juce::Justification::topLeft);
         refreshDevices.setButtonText("Refresh devices");setSize(520,410);
     }

@@ -400,8 +400,20 @@ public:
         g.setFont(face);
         g.drawFittedText(label,bounds,Justification::centred,lines,.8f);
     }
-    Skin() { setColour(TextButton::buttonColourId, Colour(0xff25282b));
-        setColour(TextButton::textColourOffId, Colour(0xffd5d8dc));
+    void drawButtonBackground(Graphics& g, Button& button, const Colour& base, bool hover, bool down) override {
+        const auto bounds=button.getLocalBounds().toFloat().reduced(.5f);
+        const auto face=base.interpolatedWith(Colour(0xff182b37),.18f);
+        const auto top=down?face.darker(.18f):hover?face.brighter(.22f):face.brighter(.07f);
+        g.setGradientFill(ColourGradient(top,bounds.getTopLeft(),face.darker(.14f),bounds.getBottomLeft(),false));
+        g.fillRoundedRectangle(bounds,6);
+        g.setColour(button.hasKeyboardFocus(false)?Colour(0xff71ddcd):face.brighter(.40f));
+        g.drawRoundedRectangle(bounds,6,1);
+    }
+    Skin() { setColour(TextButton::buttonColourId, Colour(0xff273b49));
+        setColour(TextButton::textColourOffId, Colour(0xffe3edf5));
+        setColour(ComboBox::backgroundColourId,Colour(0xff172832));
+        setColour(ComboBox::outlineColourId,Colour(0xff4a6372));
+        setColour(PopupMenu::backgroundColourId,Colour(0xff182732));
         setColour(Slider::thumbColourId, Colour(0xffe7463d));
         setColour(Slider::rotarySliderFillColourId, Colour(0xffe7463d)); }
     void drawLinearSlider(Graphics& g,int x,int y,int width,int height,float position,float,float,Slider::SliderStyle style,Slider& slider)override {
@@ -426,8 +438,8 @@ public:
         };
         g.setColour(Colour(0xff0c0e10));g.fillEllipse(circle(1.f));
         const auto cap=circle(.69f);
-        g.setGradientFill(ColourGradient(Colour(0xff3e4248),cap.getTopLeft(),
-                                        Colour(0xff1a1d21),cap.getBottomRight(),false));
+        g.setGradientFill(ColourGradient(Colour(0xff435b68),cap.getTopLeft(),
+                                        Colour(0xff142431),cap.getBottomRight(),false));
         g.fillEllipse(cap);
         g.setColour(Colour(0xff535860));g.drawEllipse(cap,1.f);
         const auto angle=start+position*(end-start),ring=radius*.86f;
@@ -794,7 +806,12 @@ struct Deck : Component, FileDragAndDropTarget, DragAndDropTarget {
             playing?"Pause this deck before loading":"Release to load: "+draggedTitle;
         g.setColour(color);g.drawFittedText(caption,box.reduced(8),Justification::centredLeft,1);
     }
-    void paint(Graphics& g)override{g.setColour(Colour(0xff16181a));g.fillRoundedRectangle(getLocalBounds().toFloat(),5);g.setColour(Colour(0xff35383c));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(.5f),5,1);}
+    void paint(Graphics& g)override{
+        const auto bounds=getLocalBounds().toFloat();
+        g.setGradientFill(ColourGradient(Colour(0xff20303c),bounds.getTopLeft(),Colour(0xff121d27),bounds.getBottomLeft(),false));
+        g.fillRoundedRectangle(bounds,9);
+        g.setColour(Colour(0xff354a58));g.drawRoundedRectangle(bounds.reduced(.5f),9,1);
+    }
     void showTransferRetry(bool visible) {
         if (retryTransfer.isVisible()==visible) return;
         retryTransfer.setVisible(visible);
@@ -965,7 +982,8 @@ public:
     bool recordingResultFileAvailable=false;
     double recordingRate=0;
     var lastRecordingReport;
-    TextButton libraryButton{"LIBRARY"},audioButton{"Enable audio"},audioSettingsButton{"AUDIO"},layoutButton{"1 DECK"};
+    TextButton libraryButton{"LIBRARY"},audioButton{"Enable audio"},audioSettingsButton{"AUDIO"},layoutButton{"4 DECKS"};
+    ComboBox deckPair;
     Label audioSummary;
     ComboBox deckFocus;
     std::unique_ptr<syzygy::AudioWindow> audioWindow;
@@ -1061,8 +1079,9 @@ public:
     void registerRoomTrack(const std::shared_ptr<Track>&,syzygy::Grid,Array<var>,Publication);
     void roomPublicationFailed(const Publication&,const String&);
     bool sharedTrackMode()const{return sharedTracks&&shared&&shared->active();}
-    bool libraryOpen=false,singleDeck=false,audioReady=false;
+    bool libraryOpen=false,singleDeck=false,pairDecks=false,audioReady=false;
     bool silentLiveCheck=false;
+    bool startAudioAfterScan=false;
     int focused=0;
     uint64_t libraryGeneration=0;
     std::shared_ptr<std::atomic_bool> libraryCatalogueCancel;
@@ -1242,6 +1261,8 @@ public:
         fx.changed=[this]{if(sharedTrackMode())publishSharedFx();else applyFx();};
         fx.color.changed=[this]{if(sharedTrackMode())publishSoundColorFx();else applySoundColorFx();};
         addAndMakeVisible(heading);heading.setText("SYZYGY",dontSendNotification);
+        heading.setFont(FontOptions(21.f,Font::bold));heading.setColour(Label::textColourId,Colour(0xffb9fff2));
+        heading.setBorderSize({0,9,0,0});
         addAndMakeVisible(status);status.setText("Offline Solo | Load a track and press PLAY | ROOM opens the shared booth",dontSendNotification);
         addAndMakeVisible(libraryButton);addChildComponent(audioButton);addAndMakeVisible(audioSettingsButton);addAndMakeVisible(audioSummary);addAndMakeVisible(layoutButton);addAndMakeVisible(library);
         libraryButton.onClick=[this]{
@@ -1261,7 +1282,16 @@ public:
                 midiPicker.grabKeyboardFocus();
             }
         };
-        layoutButton.onClick=[this]{setSingleDeck(!singleDeck);};
+        layoutButton.setTooltip("Switch between four, two and one visible decks");
+        layoutButton.onClick=[this]{
+            if(singleDeck)setDeckView(4);
+            else if(pairDecks)setDeckView(1);
+            else setDeckView(2);
+        };
+        addChildComponent(deckPair);
+        deckPair.setTitle("Visible deck pair");
+        deckPair.addItemList({"DECKS A / B","DECKS C / D"},1);
+        deckPair.onChange=[this]{focusDeck(deckPair.getSelectedId()==2?2:0);resized();};
         addChildComponent(deckFocus);
         deckFocus.setTitle("Focused deck");
         deckFocus.setTooltip("Choose which deck to show in the one-deck view");
@@ -1272,7 +1302,7 @@ public:
             resized();
         };
         audioSettingsButton.onClick=[this]{showAudio();};
-        audioButton.onClick=[this]{if(engine.running())stopAudio();else openAudio();};
+        audioButton.onClick=[this]{if(engine.running()||startAudioAfterScan)stopAudio();else openAudio();};
         libraryWatch.action=[this]{pollLibraryStamp();};library.refreshRequested=[this]{refreshDrives();};library.openRequested=[this](File root){openUsb(root);};
         library.loadRequested=[this](File root,int id,int deck,String contentId){focusDeck(deck);loadUsb(static_cast<size_t>(deck),root,id,contentId);resized();};
         library.chooseRequested=[this]{libraryChooser=std::make_unique<FileChooser>("Locate Rekordbox collection",File{},"*.db");libraryChooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles,[safe=Component::SafePointer<Booth>(this)](const FileChooser& picker){if(!safe)return;const auto file=picker.getResult();if(!file.existsAsFile())return;auto roots=safe->library.roots;const auto found=std::find(roots.begin(),roots.end(),file);const auto id=found==roots.end()?static_cast<int>(roots.size()+1):static_cast<int>(found-roots.begin()+1);if(found==roots.end())roots.push_back(file);safe->library.setRoots(std::move(roots));safe->library.drives.setSelectedId(id);});};
@@ -1786,7 +1816,7 @@ public:
         if(sharedTrackMode()){startSharedLoadPreflight(index,{}, {},root,id,contentId);return;}
         load(index,{}, {},root,id,contentId);}
     bool libraryNeedsDeckFocus() const {
-        return !singleDeck&&(getHeight()<740||(fxOpen&&getHeight()<850))
+        return !singleDeck&&!pairDecks&&(getHeight()<740||(fxOpen&&getHeight()<850))
             &&std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
     }
     void showLibrary(){
@@ -1919,10 +1949,10 @@ public:
     }
     var audioState(){const auto state=engine.snapshot();return syzygy::object({{"running",engine.running()},{"ready",audioReady},{"device",state.device},{"rate",state.rate},{"channels",state.channels},{"outputProblem",outputChoiceProblem()}});}
     void refreshAudioSummary(){
-        const bool running=engine.running();const auto state=engine.snapshot();audioButton.setButtonText(audioReady?"Disable audio":running?"Cancel opening":"Enable audio");
+        const bool running=engine.running();const auto state=engine.snapshot();audioButton.setButtonText(audioReady?"Disable audio":running||startAudioAfterScan?"Cancel opening":"Enable audio");
         outputDevice.setEnabled(!running);routing.setEnabled(!running);refreshDevice.setEnabled(!running&&!scanningOutputs);
         const auto problem=outputChoiceProblem();
-        const String text=audioReady?"Output: "+state.device:running?"Opening output...":problem.isNotEmpty()?problem:"Audio off / PLAY to start";
+        const String text=audioReady?"Output: "+state.device:running?"Opening output...":startAudioAfterScan?"Checking audio output...":problem.isNotEmpty()?problem:"Audio off / PLAY to start";
         audioSummary.setText(text,dontSendNotification);audioSummary.setTooltip(text);
         if(audioWindow)audioWindow->panel->refresh();
     }
@@ -1977,6 +2007,7 @@ public:
         }
     }
     void stopAudio(){
+        startAudioAfterScan=false;
         if(cancelRoomEntry())refreshRoom();
         for(size_t i=0;i<4;++i){cancelLoadPreflight(i);cancelAudioPlay(i);}for(size_t i=0;i<4;++i)flushSharedGrid(i);finishSharedJogForStop();ScopedValueSetter<bool> suppress(applyingShared,true);sharedJog={};localJog={};appliedTransport={};submittedTransports={};submittedLoops={};for(size_t i=0;i<4;++i)resetSharedServo(i);if(shared)shared->clock.audioLive=false;for(auto& d:decks){d.wave.endGesture();d.jog.end(Time::getMillisecondCounterHiRes(),true);}finishRecording();recordButton.setEnabled(false);stopTimer();++audioEpoch;engine.stop();audioReady=false;outputDevice.setEnabled(true);routing.setEnabled(true);refreshDevice.setEnabled(true);for(auto& c:channels)c.meter.update(0);masterMeter.update(0);for(auto& a:displayAnchors)a.valid=false;refreshAudioSummary();for(auto& d:decks){d.cueHeld=false;d.cueWasPlaying=false;d.playing=false;d.wave.setMoving(false);d.engineReady=false;d.play.setButtonText("PLAY");d.load.setEnabled(true);d.usb.setEnabled(true);d.unload.setEnabled(true);}for(size_t i=0;i<4;++i){soloImported[i]=false;soloLoopStages[i].clear();decks[i].playbackRate=decks[i].nominalRate=rate[i].getValue();soloTimeline.reset(static_cast<int>(i),decks[i].generation,decks[i].wave.position,rate[i].getValue());soloProjectedAt[i]=0;}for(size_t i=0;i<4;++i)installPendingAnalysis(i);refreshSyncControls();status.setText("Native audio stopped",dontSendNotification);}
     void applyChannel(size_t i){if(!engine.running())return;auto& c=channels[i];const auto node="strip"+String(static_cast<int>(i));
@@ -2156,7 +2187,7 @@ public:
         midiWindow->setVisible(true);
         midiWindow->toFront(true);
     }
-    void beginMidiPick(bool show=true){midiPicker.entries.clear();midiPicker.navigation={&layoutButton,&deckFocus,&fxButton,&libraryButton};const auto add=[this](Component& c,const String& target){
+    void beginMidiPick(bool show=true){midiPicker.entries.clear();midiPicker.navigation={&layoutButton,&deckFocus,&deckPair,&fxButton,&libraryButton};const auto add=[this](Component& c,const String& target){
         const auto* mapping=syzygy::MidiRouter::target(target);
         midiPicker.entries.push_back({&c,target,mapping?mapping->label:String{}});
     };
@@ -2378,8 +2409,9 @@ public:
             outputDevice.setSelectedId(unavailableId,dontSendNotification);
         }
     }
-    void scanOutputs(){
-        if(scanningOutputs)return;
+    void scanOutputs(bool openWhenReady=false){
+        startAudioAfterScan|=openWhenReady;
+        if(scanningOutputs){refreshAudioSummary();return;}
         scanningOutputs=true;
         refreshDevice.setButtonText("Refreshing...");
         refreshAudioSummary();
@@ -2391,11 +2423,12 @@ public:
             const auto names=scan?scan():syzygy::outputDevices();
            #endif
             MessageManager::callAsync([safe,names]{
-                if(!safe)return;
+                if(!safe||safe->closing->load())return;
                 safe->outputNames=names;
                 safe->updateOutputChoices();
                 safe->scanningOutputs=false;
                 safe->refreshDevice.setButtonText("Refresh devices");
+                if(std::exchange(safe->startAudioAfterScan,false))safe->openAudio();
                 safe->refreshAudioSummary();
             });
         }),true);
@@ -2677,7 +2710,15 @@ public:
             MessageManager::callAsync([safe,message,success,output]{if(safe){safe->render.setEnabled(true);safe->status.setText(message,dontSendNotification);if(safe->afterRender)safe->afterRender(success,output);}});
         }),true);
     }
-    void paint(Graphics& g) override {g.fillAll(Colour(0xff101113));}
+    void paint(Graphics& g) override {
+        g.fillAll(Colour(0xff0c131a));
+        auto panel=getLocalBounds().reduced(8).removeFromTop(76).toFloat();
+        g.setGradientFill(ColourGradient(Colour(0xff253641),panel.getTopLeft(),Colour(0xff14222c),panel.getBottomLeft(),false));
+        g.fillRoundedRectangle(panel,9);
+        g.setColour(Colour(0xff344856));
+        g.drawRoundedRectangle(panel.reduced(.5f),9,1);
+        g.drawHorizontalLine(static_cast<int>(panel.getY())+34,panel.getX()+10,panel.getRight()-10);
+    }
     void paintOverChildren(Graphics& g)override{remoteCursors.paint(g);}
     bool keyPressed(const KeyPress& key)override{return midiPicker.isVisible()&&midiPicker.keyPressed(key);}
     void closeGridEditorsExcept(int deck){
@@ -2698,12 +2739,14 @@ public:
             library.target.setSelectedId(focused+1,dontSendNotification);
         }
     }
-    void setSingleDeck(bool enabled){
-        singleDeck=enabled;
-        layoutButton.setButtonText(singleDeck?"4 DECKS":"1 DECK");
+    void setDeckView(int count){
+        singleDeck=count==1;
+        pairDecks=count==2;
+        layoutButton.setButtonText(String(count)+(singleDeck?" DECK":" DECKS"));
         if(singleDeck)focusDeck(focused);
         resized();
     }
+    void setSingleDeck(bool enabled){setDeckView(enabled?1:4);}
     void resized() override {
         if(midiPicker.isVisible()){midiPicker.hovered=-1;midiPicker.repaint();}
         midiPicker.setBounds(getLocalBounds());auto area=getLocalBounds().reduced(8);auto top=area.removeFromTop(34);heading.setBounds(top.removeFromLeft(110));programmeButton.setBounds(top.removeFromRight(80).reduced(2));recordButton.setBounds(top.removeFromRight(95).reduced(2));
@@ -2714,7 +2757,12 @@ public:
             deckFocus.setBounds(top.removeFromRight(92).reduced(2));
             deckFocus.setSelectedId(focused+1,dontSendNotification);
         }else deckFocus.setBounds({});
-        audioSummary.setBounds(top.reduced(16,2));
+        deckPair.setVisible(pairDecks);
+        if(pairDecks){
+            deckPair.setBounds(top.removeFromRight(104).reduced(2));
+            deckPair.setSelectedId(focused/2+1,dontSendNotification);
+        }else deckPair.setBounds({});
+        audioSummary.setBounds(top.reduced(8,2));
         auto monitor=area.removeFromTop(42);performanceButton.setBounds(monitor.removeFromRight(66).reduced(2,7));roomButton.setBounds(monitor.removeFromRight(75).reduced(2,7));roomState.setBounds(monitor.removeFromRight(190).reduced(3,8));masterLabel.setBounds(monitor.removeFromLeft(60));master.setBounds(monitor.removeFromLeft(42));phonesLabel.setBounds(monitor.removeFromLeft(78));phonesLevel.setBounds(monitor.removeFromLeft(42));mixLabel.setBounds(monitor.removeFromLeft(78));phonesMix.setBounds(monitor.removeFromLeft(42));masterMeter.setBounds(monitor.reduced(10,13));
         const bool collapseLibrary=libraryNeedsDeckFocus();
         if(fxOpen){
@@ -2727,10 +2775,10 @@ public:
         status.setBounds(footer);
         midiPicker.instructionBounds=footer;
         const bool gridEditing=std::any_of(decks.begin(),decks.end(),[](const Deck& d){return d.gridOpen;});
-        const bool compactBooth=!singleDeck&&getHeight()<740;
+        const bool compactBooth=!singleDeck&&!pairDecks&&getHeight()<740;
         library.setVisible(libraryOpen&&!collapseLibrary);updateLibraryWatch();
         if(libraryOpen&&!collapseLibrary){
-            const bool compactLibrary=compactBooth||(!singleDeck&&(gridEditing||fxOpen)&&getHeight()<850);
+            const bool compactLibrary=compactBooth||(!singleDeck&&!pairDecks&&(gridEditing||fxOpen)&&getHeight()<850);
             const bool narrowFocus=singleDeck&&syzygy::UsbBrowser::narrowToolbar(area.getWidth());
             const int libraryHeight=compactBooth&&fxOpen?100:compactLibrary?120:narrowFocus?200:210;
             const int heightLimit=area.getHeight()/(narrowFocus?2:3);
@@ -2743,7 +2791,20 @@ public:
         for(auto& d:decks)d.wave.directWhileMoving=singleDeck;
         if(singleDeck){for(size_t i=0;i<4;++i){const bool visible=static_cast<int>(i)==focused;decks[i].setVisible(visible);channels[i].setVisible(visible);rate[i].setVisible(visible);tempoRange[i].setVisible(visible);tempoReset[i].setVisible(visible);mt[i].setVisible(visible);}
             auto strip=area.removeFromRight(170);channels[static_cast<size_t>(focused)].setBounds(strip);place(static_cast<size_t>(focused),area);return;}
-        const int middle=jlimit(252,360,area.getWidth()/4),gap=8,w=(area.getWidth()-middle-gap*2)/2;
+        const int middle=jlimit(252,370,area.getWidth()/4),gap=8,w=(area.getWidth()-middle-gap*2)/2;
+        if(pairDecks){
+            const auto first=static_cast<size_t>(focused/2*2);
+            for(size_t i=0;i<4;++i){
+                const bool visible=i==first||i==first+1;
+                for(auto* c:std::initializer_list<Component*>{&decks[i],&channels[i],&rate[i],&tempoRange[i],&tempoReset[i],&mt[i]})
+                    c->setVisible(visible);
+                if(!visible)continue;
+                const auto col=static_cast<int>(i-first);
+                place(i,{area.getX()+col*(w+middle+gap*2),area.getY(),w,area.getHeight()});
+                channels[i].setBounds(area.getX()+w+gap+col*(middle/2),area.getY(),middle/2,area.getHeight());
+            }
+            return;
+        }
         const int deckSpace=area.getHeight()-gap;
         const bool topGrid=decks[0].gridOpen||decks[1].gridOpen;
         const bool bottomGrid=decks[2].gridOpen||decks[3].gridOpen;
@@ -2769,7 +2830,7 @@ public:
 #include "Inpulse500Tests.h"
 class Window : public DocumentWindow {
 public:
-    Window(bool visible=true):DocumentWindow("Syzygy Development "+String(SYZYGY_VERSION),Colour(0xff151719),DocumentWindow::allButtons){
+    Window(bool visible=true,bool normalLaunch=false):DocumentWindow("Syzygy Development "+String(SYZYGY_VERSION),Colour(0xff151719),DocumentWindow::allButtons){
         setUsingNativeTitleBar(true);setContentOwned(new Booth(),true);setResizable(true,false);
         const auto& desktop=Desktop::getInstance();
         const auto* display=desktop.getDisplays().getDisplayForPoint(desktop.getMainMouseSource().getScreenPosition().roundToInt());
@@ -2777,7 +2838,11 @@ public:
             const auto bounds=fittedWindowBounds(display->userArea,windowFrame(*this),{1440,900});
             if(!bounds.isEmpty()){
                 setBounds(bounds);
-                if(bounds.getWidth()<1024||bounds.getHeight()<620)
+                if(normalLaunch){
+                    auto& booth=*static_cast<Booth*>(getContentComponent());
+                    if(bounds.getWidth()<1024||bounds.getHeight()<620)booth.setDeckView(1);
+                    else if(bounds.getHeight()<800)booth.setDeckView(2);
+                }else if(bounds.getWidth()<1024||bounds.getHeight()<620)
                     static_cast<Booth*>(getContentComponent())->setSingleDeck(true);
             }
         }else centreWithSize(1440,900);
@@ -2976,7 +3041,7 @@ public:
             Array<var> names;for(const auto& name:syzygy::outputDevices())names.add(name);
             syzygy::writeJson(File(args[1]),syzygy::object({{"status",names.isEmpty()?"FAIL":"PASS"},{"audioDeviceOpened",false},{"outputs",names}}));if(names.isEmpty())setApplicationReturnValue(1);quit();return;
         }
-        window=std::make_unique<Window>(!(args.size()==3&&args[0]=="--shared-mixer-probe"));
+        window=std::make_unique<Window>(!(args.size()==3&&args[0]=="--shared-mixer-probe"),args.isEmpty());
         if(args.isEmpty()&&syzygy::MidiPanel::startupInputFile().existsAsFile()){
             auto* booth=static_cast<Booth*>(window->getContentComponent());
             booth->ensureMidiPanel();
@@ -3033,6 +3098,50 @@ public:
                 quit();return;
             }
            #endif
+            if(action=="startup"){
+                struct StartupChecks { int attempts=0, step=0; bool opened=false, retained=false, cancelled=false; };
+                const auto checks=std::make_shared<StartupChecks>();
+                booth->audioPreferences.device=wanted;
+                booth->outputScannerForTest=[wanted]{return StringArray{wanted};};
+                booth->audioStarter=[booth,out,checks]{
+                    ++checks->attempts;
+                    booth->startSimulation(out.withFileExtension("ipc.json"),2);
+                    return true;
+                };
+                const auto deadline=Time::getMillisecondCounterHiRes()+10000;
+                booth->scanOutputs(true);
+                testTimer=std::make_unique<CallbackTimer>();
+                testTimer->action=[this,booth,out,wanted,other,checks,deadline]{
+                    if(checks->step==0&&booth->audioReady){
+                        checks->opened=checks->attempts==1&&booth->outputDevice.getText()==wanted
+                            &&std::none_of(booth->decks.begin(),booth->decks.end(),[](const Deck& deck){return deck.track||deck.playing;});
+                        booth->stopAudio();
+                        booth->outputScannerForTest=[other]{return StringArray{other};};
+                        booth->scanOutputs(true);
+                        checks->step=1;
+                    }else if(checks->step==1&&!booth->scanningOutputs){
+                        checks->retained=checks->attempts==1&&!booth->engine.running()
+                            &&booth->audioPreferences.device==wanted&&booth->outputChoiceProblem().contains("Saved output unavailable");
+                        booth->outputScannerForTest=[wanted]{return StringArray{wanted};};
+                        booth->scanOutputs(true);
+                        booth->audioButton.onClick();
+                        checks->step=2;
+                    }else if(checks->step==2&&!booth->scanningOutputs){
+                        checks->cancelled=checks->attempts==1&&!booth->engine.running();
+                        checks->step=3;
+                    }
+                    if(checks->step!=3&&Time::getMillisecondCounterHiRes()<deadline)return;
+                    const bool ok=checks->opened&&checks->retained&&checks->cancelled;
+                    syzygy::writeJson(out,syzygy::object({{"status",ok?"PASS":"FAIL"},{"audioDeviceOpened",false},
+                        {"openedWithoutTrackOrPlay",checks->opened},{"missingSavedDeviceRetained",checks->retained},
+                        {"cancelledBeforeOpen",checks->cancelled},{"openAttempts",checks->attempts}}));
+                    testTimer->stopTimer();
+                    if(!ok)setApplicationReturnValue(1);
+                    quit();
+                };
+                testTimer->startTimer(15);
+                return;
+            }
             if(action=="refresh"){
                 struct LibraryWorkerGate{
                     std::atomic<bool> waiting{false};
@@ -5387,7 +5496,36 @@ public:
                     PNGImageFormat().writeImageToStream(browser.createComponentSnapshot(browser.getLocalBounds()),png);
                 }
             }
-            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
+            booth->libraryOpen=false;
+            booth->fxOpen=false;
+            booth->fx.setVisible(false);
+            for(auto& d:booth->decks){d.gridOpen=false;d.grid.setVisible(false);}
+            booth->setSize(1200,720);
+            booth->focusDeck(0);
+            booth->setDeckView(2);
+            const auto pairVisible=[booth](size_t first){
+                for(size_t i=0;i<booth->decks.size();++i){
+                    const bool shown=i==first||i==first+1;
+                    if(booth->decks[i].isVisible()!=shown||booth->channels[i].isVisible()!=shown)return false;
+                    if(shown&&(booth->decks[i].wave.getHeight()<220||booth->decks[i].play.getHeight()<36))return false;
+                }
+                return booth->deckPair.isVisible()&&!booth->deckFocus.isVisible();
+            };
+            const bool pairAB=pairVisible(0);
+            const auto pairImage=out.getSiblingFile("two-deck-booth.png");
+            {
+                FileOutputStream png(pairImage);
+                PNGImageFormat().writeImageToStream(booth->createComponentSnapshot(booth->getLocalBounds()),png);
+            }
+            booth->deckPair.setSelectedId(2,sendNotificationSync);
+            const bool pairCD=pairVisible(2);
+            booth->layoutButton.onClick();
+            const bool pairToSingle=booth->singleDeck&&booth->focused==2&&booth->decks[2].isVisible()&&!booth->deckPair.isVisible();
+            booth->layoutButton.onClick();
+            const bool pairToFour=!booth->singleDeck&&!booth->pairDecks&&std::all_of(booth->decks.begin(),booth->decks.end(),[](const Deck& d){return d.isVisible();});
+            const bool pairLayout=pairAB&&pairCD&&pairToSingle&&pairToFour&&pairImage.getSize()>0;
+            pass&=pairLayout;
+            syzygy::writeJson(out,syzygy::object({{"status",pass?"PASS":"FAIL"},{"audioDeviceOpened",false},{"pairLayout",pairLayout},{"pairAB",pairAB},{"pairCD",pairCD},{"pairToSingle",pairToSingle},{"pairToFour",pairToFour},{"rows",rows},{"libraryLayouts",libraryLayouts},{"uiTypeface",uiFont},{"titleTypeface",titleFont},{"titleStyle",titleFace->getStyle()},{"transportSymbols",transportSymbols},{"gridRowFollowsDeck",gridRowFollowsDeck},{"ejectRestoresDropHint",ejectRestoresDropHint},{"focusSwitchesAllDecks",focusSwitchesAllDecks},{"fitsWorkArea",fitsWorkArea},{"deckBrowseShowsLibrary",deckBrowseShowsLibrary},{"toolbarReopensLibrary",toolbarReopensLibrary},{"toolbarClosesVisibleLibrary",toolbarClosesVisibleLibrary},{"visibleJogEditsGrid",visibleJogEditsGrid},{"hiddenJogUsesTransport",hiddenJogUsesTransport},{"midiFollowsOpenedGrid",midiFollowsOpenedGrid},{"deckPreviewOffBooth",previewOffBooth},{"deckPreviewInPerformance",previewInDiagnostics},
                 {"performanceReadings",syzygy::object({{"offline",offlineReadings},{"measured",numericReadings},{"reconnecting",recoveringReadings}})}}));
             if(!pass)setApplicationReturnValue(1);quit();return;
         }
@@ -5579,7 +5717,7 @@ public:
                 if(Time::getMillisecondCounterHiRes()-started>20000){testTimer->stopTimer();setApplicationReturnValue(1);quit();}};
             testTimer->startTimer(20);return;
         }
-        if(args.isEmpty()){auto* booth=static_cast<Booth*>(window->getContentComponent());booth->scanOutputs();}
+        if(args.isEmpty()){auto* booth=static_cast<Booth*>(window->getContentComponent());booth->scanOutputs(true);}
         if(args.size()==2 && args[0]=="--idle-probe") {
             const File out(args[1]);Timer::callAfterDelay(30000,[this,out]{
                 syzygy::writeJson(out,syzygy::object({{"nativeJUCE",true},{"chromium",false},{"audioDeviceOpened",false}}));quit();});
