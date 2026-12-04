@@ -28,14 +28,25 @@ inline std::vector<MidiTarget> midiTargets(){std::vector<MidiTarget> out;
     out.push_back({"midi:library.step","Library / Select track",false,true});
     out.push_back({"midi:library.load","Library / Load selected track",true});
     out.push_back({"control:master.gain","Master level"});
-    for(auto* key:{"hpa.mix","hpa.level","fx.depth","fx.time","fx.select"})out.push_back({"mx@djm-a9:"+juce::String(key),key});
+    out.push_back({"mx@djm-a9:hpa.mix","Headphones / Cue mix"});
+    out.push_back({"mx@djm-a9:hpa.level","Headphones / Level"});
+    out.push_back({"mx@djm-a9:fx.depth","Beat FX / Depth"});
+    out.push_back({"mx@djm-a9:fx.time","Beat FX / Time"});
+    out.push_back({"mx@djm-a9:fx.select","Beat FX / Select effect"});
 #if defined(SYZYGY_SOURCE_ONLY)
     out.push_back({"mx@djm-a9:xf.pos","Crossfader"});
     out.push_back({"mx@djm-a9:xf.curve","Crossfader curve"});
     for(int d=0;d<4;++d)out.push_back({"mx@djm-a9:ch"+juce::String(d)+".xfassign","Channel "+juce::String(d+1)+" crossfader route"});
 #endif
-    for(auto* key:{"fx.onoff","fx.beatl","fx.beatr","fx.tap","fx.autotap","fx.freqHi","fx.freqMid","fx.freqLow","fx.ch0","fx.ch1","fx.ch2","fx.ch3","fx.mst"})out.push_back({"mx@djm-a9:"+juce::String(key),key,true});
-    out.push_back({"mx@djm-a9:scfx.param","Color FX / Parameter"});for(const auto* name:{"space","dubecho","crush","sweep","noise","filter"})out.push_back({"mx@djm-a9:scfx."+juce::String(name),"Color FX / "+juce::String(name),true});
+    for(const auto& [key,label]:std::initializer_list<std::pair<const char*,const char*>>{
+        {"onoff","On or off"},{"beatl","Shorter beat"},{"beatr","Longer beat"},{"tap","Tap tempo"},
+        {"autotap","Auto tempo"},{"freqHi","High band"},{"freqMid","Mid band"},{"freqLow","Low band"},
+        {"ch0","Channel A"},{"ch1","Channel B"},{"ch2","Channel C"},{"ch3","Channel D"},{"mst","Master"}})
+        out.push_back({"mx@djm-a9:fx."+juce::String(key),"Beat FX / "+juce::String(label),true});
+    out.push_back({"mx@djm-a9:scfx.param","Color FX / Parameter"});
+    for(const auto& [key,label]:std::initializer_list<std::pair<const char*,const char*>>{
+        {"space","Space"},{"dubecho","Dub Echo"},{"crush","Crush"},{"sweep","Sweep"},{"noise","Noise"},{"filter","Filter"}})
+        out.push_back({"mx@djm-a9:scfx."+juce::String(key),"Color FX / "+juce::String(label),true});
     for(int i=0;i<17;++i)out.push_back({"mx@djm-a9:fx.effect."+juce::String(i),"Beat FX / Select effect "+juce::String(i+1),true});
     for(int i=0;i<5;++i)out.push_back({"mx@djm-a9:fx.route."+juce::String(i),i==4?"Beat FX / Route to master":"Beat FX / Route to channel "+juce::String(i+1),true});
     return out;}
@@ -175,7 +186,7 @@ public:
     std::function<bool(const juce::var&)> persistDeckAssignment;
     std::function<void(int)> onCdjDeckAssigned;
     std::function<double(const juce::String&)> pickupPosition;
-    const MidiTarget* target(const juce::String& id)const{static const auto all=midiTargets();for(const auto& t:all)if(t.id==id)return &t;return nullptr;}
+    static const MidiTarget* target(const juce::String& id){static const auto all=midiTargets();for(const auto& t:all)if(t.id==id)return &t;return nullptr;}
     juce::String route(const juce::String& value)const{return routeWithBank(value,layers);}
     juce::String bindingTarget(const MidiBinding& binding)const{return binding.fixedDeck?binding.target:route(binding.target);}
     void output(const juce::String& targetId,const juce::String& kind,double value=0){if(emit)emit({targetId,kind,value});}
