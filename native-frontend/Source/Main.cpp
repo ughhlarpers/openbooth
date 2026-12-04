@@ -3231,9 +3231,34 @@ public:
 #include "BoothServo.h"
 #include "Inpulse500Tests.h"
 class Window : public DocumentWindow {
+#if JUCE_WINDOWS
+    bool darkenCaption(){
+        // Windows 11 supports explicit caption colors independent of the
+        // user's system theme. Keep native window controls when available.
+        static const auto dwm=::LoadLibraryExW(L"dwmapi.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        using SetAttribute=HRESULT (WINAPI *)(HWND,DWORD,LPCVOID,DWORD);
+        static const auto setAttribute=dwm?reinterpret_cast<SetAttribute>(
+            ::GetProcAddress(dwm,"DwmSetWindowAttribute")):nullptr;
+        auto* peer=getPeer();
+        if(!setAttribute||!peer)return false;
+        const auto handle=static_cast<HWND>(peer->getNativeHandle());
+        constexpr DWORD immersiveDarkMode=20,captionColour=35,captionText=36;
+        const BOOL dark=TRUE;
+        const COLORREF background=RGB(21,23,25),foreground=RGB(231,233,235);
+        setAttribute(handle,immersiveDarkMode,&dark,sizeof(dark));
+        return SUCCEEDED(setAttribute(handle,captionColour,&background,sizeof(background)))
+            &&SUCCEEDED(setAttribute(handle,captionText,&foreground,sizeof(foreground)));
+    }
+#endif
 public:
     Window(bool visible=true,bool normalLaunch=false):DocumentWindow("Syzygy Development "+String(SYZYGY_VERSION),Colour(0xff151719),DocumentWindow::allButtons){
         setUsingNativeTitleBar(true);setContentOwned(new Booth(),true);setResizable(true,false);
+       #if JUCE_WINDOWS
+        if(!darkenCaption()){
+            setUsingNativeTitleBar(false);
+            setColour(DocumentWindow::textColourId,Colour(0xffe7e9eb));
+        }
+       #endif
         const auto& desktop=Desktop::getInstance();
         const auto* display=desktop.getDisplays().getDisplayForPoint(desktop.getMainMouseSource().getScreenPosition().roundToInt());
         if(visible&&display){
