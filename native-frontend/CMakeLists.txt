@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SyzygyNative VERSION 0.10.1 LANGUAGES CXX)
+project(SyzygyNative VERSION 0.10.2 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(JUCE_SOURCE_DIR "" CACHE PATH "Pinned JUCE 8.0.12 checkout")
 if(NOT EXISTS "${JUCE_SOURCE_DIR}/modules/juce_core/juce_core.h")

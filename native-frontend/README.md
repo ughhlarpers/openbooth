@@ -1,10 +1,10 @@
-# OpenBooth native Windows preview
+# OpenBooth Windows guide
 
-Extract the whole ZIP and launch **OpenBooth.exe**. Keep the other files beside it. OpenBooth starts in **Offline Solo** and opens the saved audio output. A fresh profile prefers speakers 1–2 and headphones 3–4 on the default device. A stereo device uses speakers 1–2 and displays why private CUE is unavailable. The preview uses a native JUCE interface and the audio engine listed in `build-evidence.json`.
+Run the x64 installer or extract the whole portable ZIP and launch **OpenBooth.exe**. Keep the other portable files beside it. OpenBooth starts in **Offline Solo** and opens the saved audio output. A fresh profile prefers speakers 1–2 and headphones 3–4 on the default device. A stereo device uses speakers 1–2 and displays why private CUE is unavailable. The preview uses a native JUCE interface and the audio engine listed in `build-evidence.json`.
 
 ## Start a set
 
-1. Load an audio file onto a paused deck, or use **BROWSE** to open the library and drag a track onto it. To pick a local file, choose the target deck and select **OPEN FILE** inside Browse. Use the deck-count button to open View and choose an automatic, one-, two-, or four-deck layout. Choose A/B or C/D in the two-deck view. Hidden decks keep playing.
+1. Load an audio file onto a paused deck, or use **LIBRARY** at the bottom center to open the library and drag a track onto it. To pick a local file, choose the target deck and select **OPEN FILE** inside the library. Use the deck-count button to open View and choose an automatic, one-, two-, or four-deck layout. Choose A/B or C/D in the two-deck view. Hidden decks keep playing.
 2. Open **Settings → Audio** to choose the output device and listening setup while audio is off. For ordinary speakers or a two-channel interface, choose **Stereo output**. For private headphone monitoring, choose **Speakers 1-2 / headphones 3-4** on an output that exposes at least four channels.
 3. Press **PLAY** when you’re ready. If you disabled audio, **PLAY** opens the selected output again. Use the channel **LEVEL** knobs to mix and **MASTER** for local speaker level.
 4. Use a deck's **CUE** for transport cueing. Use the mixer channel's **CUE** for private headphones, **CUE LEVEL** for headphone volume, and **CUE / MIX** to blend cue with the programme.
@@ -13,14 +13,14 @@ Extract the whole ZIP and launch **OpenBooth.exe**. Keep the other files beside 
 
 ## Library and beatgrids
 
-- **BROWSE** toggles the library for rekordbox USB exports and installed collections. If automatic discovery misses an installed collection, use **LOCATE** and select its `master.db`. OpenBooth opens the database, playlists, audio and analysis files read-only. You can hide the library for more deck space.
+- The bottom-center **LIBRARY** button toggles the library for rekordbox USB exports and installed collections. If automatic discovery misses an installed collection, use **LOCATE** and select its `master.db`. OpenBooth opens the database, playlists, audio and analysis files read-only. You can hide the library for more deck space.
 - The library **KEY** column names the reference deck. Filled badges are the same key and outlined badges show adjacent or relative Camelot keys. It follows the playing tempo master when it has a key, then another playing deck or the selected deck.
 - Drag a row onto a paused deck or choose a target deck and use **LOAD SELECTED**. From the search field, press Enter to focus the results, Up or Down to select, and Enter to load into the selected deck.
 - Scroll over a waveform or use **ZOOM − / +** to change the detail view. Hide those buttons under **View > Waveforms > Show zoom buttons**. Click or drag the overview to seek through the whole track.
 - OpenBooth reuses prepared grids, waveforms and cue metadata when available. A track without usable timing is analyzed locally. The analyzer can recognize a supported tempo change. For uncertain timing, keep the waveform and edit the grid manually.
 - **GRID** edits take effect as you make them, including during playback. Use **BEAT 1 HERE**, the grid offset buttons, and undo or reset. Convert a variable grid explicitly before scaling it as a constant tempo. Solo grid and cue changes persist in the local OpenBooth profile without modifying the source library.
 
-Local tracks share a decoded audio budget sized to installed RAM. A single long track can use the space available in that budget. Very long files with no imported timing load with a peak waveform and can be beatgridded manually.
+Tracks above 512 MiB of decoded audio play from disk with a small cache, leaving room for other decks. Local decode supports up to 2 GiB per track. Long files with no imported timing can use a peak waveform and a manually edited beatgrid.
 
 Source-engine decks accept WAV, MP3, FLAC, AIFF and Ogg, with sample rates from 8 to 192 kHz. Windows also supports AAC in M4A through Media Foundation. For room transfer, the sending Windows booth converts supported M4A audio to a temporary lossless WAV within the room's 512 MiB transfer limit.
 
@@ -32,7 +32,7 @@ Use the gear menu to switch between Dark and Light or open **Appearance and colo
 
 The preset picker in **Appearance and colors** includes OpenBooth, Midnight, Radar, Copper, Ultraviolet, Rosewood, Arctic, Daylight and High Contrast. To keep a palette, enter a name and choose **Save theme**. **Export** creates a portable `.openbooththeme` file with the current dark and light palettes. **Import** adds a shared theme to your local list and applies it.
 
-**Waveform color presets** changes just the waveform palette in the active mode. Choose Classic, Ocean, Ember, Aurora, Spectrum or Monochrome. Classic keeps the imported RGB waveform colors. Other presets can tint imported RGB waveforms without changing their shape. Use the color picker to edit the individual waveform bands or the imported RGB tint. Saved themes include these colors.
+**Waveform color presets** changes just the waveform palette in the active mode. Choose **RGB** to use imported RGB colors when available, **3Band** for separate low, mid, and high colors on three-band data, or **Blue** for a single blue hue. An RGB-only track keeps its imported colors in 3Band. Classic, Ocean, Ember, Aurora, Spectrum and Monochrome are also available. Use the color picker to edit the individual waveform bands or the imported RGB tint. Saved themes include these colors.
 
 - The deck panel selector switches between **Hot cues**, **Loops**, **Beat jump** and **Options**. **Options** includes eject and quantization controls. **Q** enables timing quantization. **SYNC** follows the tempo master, and **MASTER** selects the tempo leader. A quantized start may show **QUEUED**. Press it again to cancel the pending start.
 - Use an empty hot cue slot to set a cue and an occupied slot to trigger it. Ctrl replaces it and Shift deletes it. Shift and the deck's **CUE** set its main cue.
@@ -50,6 +50,8 @@ The preset picker in **Appearance and colors** includes OpenBooth, Midnight, Rad
 4. To learn a clickable loop encoder, map its turn to the loop-length selector in a relative mode, then map its press to **AUTO LOOP**. Relative encoders can also control beat jump length and library browsing.
 
 **Reconnect on launch** remembers explicitly connected inputs with stable system identifiers. A missing device stays listed with its saved assignments until it returns or you choose **CANCEL RECONNECT**. Unplugging releases held controls on that input. After learning or reconnecting an absolute pitch, mixer, FX depth/time, Color FX parameter, or headphone knob mapping, move the hardware control through the app's current value. The next movement takes control. Relative encoders respond immediately.
+
+To share a controller setup, select the connected controller and choose **EXPORT → Share selected controller**. On the other computer, connect and select the destination input, then choose **IMPORT** and the shared JSON file. The preset retains channels, deck targets, and modifier bindings and omits the original input ID. Existing mappings stay in place. OpenBooth reports conflicts before applying the preset. **Export complete booth mappings** still saves the whole setup.
 
 For troubleshooting, open **MIDI MONITOR**, select **START CAPTURE**, move the control, then select **STOP CAPTURE**. **COPY CAPTURE** copies the JSON report to the clipboard, including timestamped packets for note on, note off, control change and pitch bend, device labels, queue drops, and whether the capture limit was reached. An Inpulse 500 starter profile is also available in the MIDI panel.
 

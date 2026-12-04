@@ -322,9 +322,76 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
             status.setText("Added "+juce::String(added)+" "+label+" mappings."+hint,juce::dontSendNotification);
         }catch(const std::exception& e){status.setText(e.what(),juce::dontSendNotification);}
     }
+    juce::var controllerPreset(const juce::String& port) const {
+        if(port.isEmpty()||!findPort(port))throw std::runtime_error("Connect and select the controller to share");
+        MidiRouter preset;
+        preset.name=router.name;
+        preset.layered=router.layered;
+        for(auto binding:router.bindings){
+            if(binding.inputId!=port&&!(binding.inputId.isEmpty()&&port==legacyPort))continue;
+            binding.inputId.clear();
+            const auto count=preset.bindings.size();
+            preset.bind(std::move(binding));
+            if(preset.bindings.size()==count)
+                throw std::runtime_error("Resolve duplicate controls on this input before exporting");
+        }
+        if(preset.bindings.empty())throw std::runtime_error("The selected controller has no mappings to share");
+        auto result=preset.save();
+        result.getDynamicObject()->setProperty("format","openbooth-controller-v1");
+        return result;
+    }
+    void importControllerPreset(const juce::var& data,const juce::String& port){
+        if(port.isEmpty()||!findPort(port))throw std::runtime_error("Connect and select the MIDI input for this preset");
+        MidiRouter preset;
+        preset.load(data);
+        if(preset.bindings.empty())throw std::runtime_error("This controller preset has no mappings");
+        auto candidate=router.profileDraft();
+        const auto start=candidate.bindings.size();
+        if(start==0){
+            candidate.name=preset.name;
+            candidate.layered=preset.layered;
+        }else if(candidate.layered!=preset.layered
+            &&std::any_of(preset.bindings.begin(),preset.bindings.end(),[](const auto& b){return !b.fixedDeck;})){
+            throw std::runtime_error("Match the preset's deck bank setting before importing");
+        }
+        for(auto binding:preset.bindings){
+            if(binding.inputId.isNotEmpty())throw std::runtime_error("A portable preset must not contain a saved input ID");
+            if(port==legacyPort){
+                // An unassigned mapping still consumes messages from the first connected input.
+                for(const auto& existing:candidate.bindings){
+                    if(existing.inputId.isNotEmpty()||existing.source.type!=binding.source.type
+                        ||existing.source.channel!=binding.source.channel||existing.modifier!=binding.modifier)continue;
+                    for(int number:{binding.source.number,binding.lsb})
+                        if(number>=0&&(number==existing.source.number||number==existing.lsb))
+                            throw std::runtime_error("A preset control conflicts with an unassigned mapping");
+                }
+            }
+            binding.inputId=port;
+            const auto count=candidate.bindings.size();
+            candidate.bind(std::move(binding));
+            if(candidate.bindings.size()==count)
+                throw std::runtime_error("A preset control is already mapped on this input");
+        }
+        saveProfile(candidate.save());
+        router.bindings.swap(candidate.bindings);
+        router.name=std::move(candidate.name);
+        router.layered=candidate.layered;
+        router.armPickupFrom(start);
+        learning=0;
+        profileRevision.fetch_add(1,std::memory_order_relaxed);
+        name.setText(router.name,false);
+        layered.setToggleState(router.layered,juce::dontSendNotification);
+        refreshTable();
+        status.setText("Controller preset added to the selected input",juce::dontSendNotification);
+    }
     void importProfile(const juce::File& file){
         if(file.getSize()>1000000)throw std::runtime_error("MIDI profile exceeds 1 MB");
         const auto profile=readJson(file);
+        if(profile["format"].toString()=="openbooth-controller-v1"){
+            importControllerPreset(profile,selectedPort());
+            return;
+        }
+        if(!profile["format"].isVoid())throw std::runtime_error("Unsupported MIDI profile format");
         MidiRouter candidate;
         candidate.load(profile);
         // A failed save must leave the active mappings and held controls alone.
@@ -342,15 +409,28 @@ class MidiPanel final : public juce::Component, public juce::ListBoxModel, priva
         refreshTable();
         status.setText("Profile imported; select and connect its MIDI input",juce::dontSendNotification);
     }
-    void choose(bool save){
+    void showExportMenu(){
+        juce::PopupMenu menu;
+        menu.setLookAndFeel(&getLookAndFeel());
+        menu.addItem(1,"Export complete booth mappings");
+        menu.addItem(2,"Share selected controller",findPort(selectedPort())!=nullptr);
+        menu.showMenuAsync(juce::PopupMenu::Options{}.withTargetComponent(exportButton),
+            [safe=juce::Component::SafePointer<MidiPanel>(this)](int action){
+                if(!safe||action==0)return;
+                try{safe->choose(true,action==2);}
+                catch(const std::exception& e){safe->status.setText(e.what(),juce::dontSendNotification);}
+            });
+    }
+    void choose(bool save,bool share=false){
+        const auto output=save?(share?controllerPreset(selectedPort()):router.save()):juce::var{};
         chooser=std::make_unique<juce::FileChooser>(save?"Export MIDI profile":"Import MIDI profile",juce::File{},"*.json");
         const auto flags=save?(juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::warnAboutOverwriting)
                              :(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles);
-        chooser->launchAsync(flags,[safe=juce::Component::SafePointer<MidiPanel>(this),save](const juce::FileChooser& chooser){
+        chooser->launchAsync(flags,[safe=juce::Component::SafePointer<MidiPanel>(this),save,output](const juce::FileChooser& chooser){
             if(!safe||chooser.getResult()==juce::File{})return;
             try{
                 if(save){
-                    writeJson(chooser.getResult(),safe->router.save());
+                    writeJson(chooser.getResult(),output);
                     safe->status.setText("Profile exported",juce::dontSendNotification);
                 }else safe->importProfile(chooser.getResult());
             }catch(const std::exception& e){safe->status.setText(e.what(),juce::dontSendNotification);}
@@ -486,7 +566,7 @@ public:
             refreshTable();
             status.setText("MIDI mapping removed",juce::dontSendNotification);
         };
-        importButton.onClick=[this]{choose(false);};exportButton.onClick=[this]{choose(true);};
+        importButton.onClick=[this]{choose(false);};exportButton.onClick=[this]{showExportMenu();};
         device.setTooltip("Select each device and Connect. Old unassigned mappings use the first connected device.");learn.setTooltip("Select a target and input mode, then Learn. Learn SHIFT first for a chord. 14-bit CC learns MSB 0-31 with LSB +32.");
         monitor.onClick=[this]{showMonitor(!monitorVisible);};
         capture.onClick=[this]{toggleCapture();};
